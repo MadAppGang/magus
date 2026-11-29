@@ -3,17 +3,17 @@
 
 # designer
 
-UI design validation. Compares a rendered screen against its reference by pixel diff, then reviews the result for spacing, hierarchy and design-system consistency.
+Storybook-first UI design: designer:ui composes screens from shadcn library components with a story per state, designer:verify checks every iteration against one rule table, and designer:review measures a screen against its reference before a live-resolved vision model judges it.
 
 | | |
 |---|---|
-| Version | `0.14.0` |
+| Version | `1.0.0` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 3 |
-| Subagents | 2 |
-| Skills | 6 |
-| MCP server | no |
-| Hooks | no |
+| Subagents | 3 |
+| Skills | 1 |
+| MCP server | yes |
+| Hooks | yes |
 
 ## Install
 
@@ -30,19 +30,13 @@ For a team, press `s` to save your plugins as a profile and commit it. Everyone 
 
 Prefer to do it by hand? [Installing Magus](../../guides/install.md) has the manual path.
 
-## When to reach for it
-
-- Use when designer agents need browser screenshot capture and claude-in-chrome is unavailable — `browser-use-integration`
-- Use when reviewing UI against an established design system — `design-references`
-- Use when creating, validating, or parsing project design styles — `ui-style-format`
-
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `/designer:create-style` | \| |
-| `/designer:review` | Judge an implementation against its reference design — pixel diff, external vision model, and the project's review services. |
-| `/designer:ui` | Create a UI design from a brief — artboards per screen and state, tokens, component list — then optionally implement it and judge the result against the design |
+| `/designer:create-style` | Sets a project up for designer — shadcn, Storybook 10 with the addons verification needs, the rule-table ESLint config and design ids — or cuts its theme to the designer rules, or reports wh… |
+| `/designer:review` | Measures a built screen against its reference — image, HTML, URL, Storybook story or Claude Design component — then has a vision model judge the differences. |
+| `/designer:ui` | Designs screens in the project's Storybook from a brief — shadcn library components, a story per state — and verifies every iteration against the designer rules until it passes |
 
 ## Subagents
 
@@ -52,24 +46,22 @@ Dispatched with the Agent tool, each in its own context window.
 |---|---|
 | `designer:review` | \| |
 | `designer:ui` | \| |
+| `designer:verify` | \| |
 
 ## Skills
 
-| | How you get it |
+| Skill | What it covers |
 |---|---|
-| ● | Claude can reach for it on its own |
-| ○ | You invoke it by name |
+| `designer:shadcn` — [13 more docs](./designer-shadcn.md) | Adds, searches, styles and composes shadcn/ui components and registry items with the pinned shadcn CLI. |
 
-[Why a skill lands in one row or another](../../guides/skill-visibility.md)
+## MCP server
 
-| | Skill | What it covers |
-|---|---|---|
-| ● | `designer:browser-use-integration` | Detects the browser-use@magus plugin and captures screenshots of URL-based references. Use when designer agents need browser screenshot capture and claude-in-chrome is unavailable. |
-| ● | `designer:design-references` | Provides design system references — Material 3, Apple HIG, Tailwind UI, Ant Design, Shadcn/ui. Use when reviewing UI against an established design system. |
-| ● | `designer:review-services` | Judges a screen with an external vision model resolved live via claudish, and detects the project's review services (axe, Lighthouse, Percy, Chromatic, Applitools). |
-| ● | `designer:ui-analyse` | Reviews a UI screenshot — usability, WCAG, design-system consistency, design-vs-implementation diff. Prompting patterns, depth tiers and severity guidelines. Analysis only; |
-| ● | `designer:ui-style-format` | Specifies the UI design style file format and schema for .claude/design-style.md and .claude/design-references/. Use when creating, validating, or parsing project design styles. |
-| ○ | `designer:compare` | Provides the compare.ts CLI invocation pattern, semantic comparison prompt template, severity thresholds, and model selection guide for UI design comparison. |
+This plugin runs an MCP server; its tools appear as `mcp__*` once the plugin is enabled.
+
+## Hooks
+
+This plugin installs hooks. They run automatically and are the usual first place to look
+if its behaviour stops firing.
 
 ## Source
 

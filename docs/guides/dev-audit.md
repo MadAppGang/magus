@@ -21,7 +21,7 @@ reads how you asked and routes accordingly.
 | Scope | What it looks for | Reaches |
 |---|---|---|
 | **Code quality** | correctness, patterns, maintainability | `dev:reviewer` |
-| **UI / design** | implementation against a design spec | `designer:review`, or `dev:reviewer` if the designer plugin is not installed |
+| **UI / design** | an implementation measured against its reference design, or one screen on its own for usability and accessibility | `designer:review`, or `dev:reviewer` if the designer plugin is not installed |
 | **Design system** | token-only styling, one component library, variants over call-site restyling | the `/dev:design-system` command |
 | **Documentation** | accuracy, completeness, clarity | `dev:docs` |
 | **Security** | OWASP Top 10, auth bypass, injection, exposed data | `dev:reviewer` |
@@ -78,6 +78,12 @@ The verdict is in the specialist's own vocabulary. A design review or a
 documentation review is judged on its own reviewer's scale, not the code
 reviewer's; the aggregator computes the word from the review's own measure and
 never substitutes one scale for another.
+
+A design review's verdict is its measured severity — PASS, WARN, FAIL or CRITICAL —
+and the vision model's opinion sits beside it without replacing it. When nothing could
+be measured the verdict is BLOCKED or ERROR, with the reason. A Storybook story or a
+Claude Design link comes back BLOCKED from an audit: run `/designer:review`, which
+resolves those sources itself. A Figma frame needs exporting as PNG or HTML first.
 
 For the scopes that reach `dev:reviewer`, findings carry a severity — **CRITICAL**,
 **HIGH**, **MEDIUM**, **LOW** — and every finding cites a file and a line.

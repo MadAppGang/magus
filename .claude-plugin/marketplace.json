@@ -281,7 +281,7 @@
       "name": "dev",
       "source": "./plugins/dev",
       "description": "Universal development assistant. Detects the project stack and routes work to specialist agents for architecture, implementation, debugging, review and research, enforcing design-system guardrails on every UI change.",
-      "version": "9.9.1",
+      "version": "9.9.2",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -321,6 +321,14 @@
       "strict": true,
       "releases": [
         {
+          "version": "9.9.2",
+          "date": "2026-11-29",
+          "kinds": [
+            "Changed"
+          ],
+          "summary": "/dev:audit's UI scope follows designer 1.0.0's review contract"
+        },
+        {
           "version": "9.9.1",
           "date": "2026-11-26",
           "kinds": [
@@ -351,14 +359,6 @@
             "Fixed"
           ],
           "summary": "The team-gate skill names SHAPE_MISMATCH beside FAILED and EMPTY as a slot that is not a ballot"
-        },
-        {
-          "version": "9.8.0",
-          "date": "2026-11-19",
-          "kinds": [
-            "Changed"
-          ],
-          "summary": "Multimodel gates pass a reasoning effort to each external model, taken from the live claudish\u2026"
         }
       ]
     },
@@ -557,7 +557,7 @@
       "name": "setup",
       "source": "./plugins/setup",
       "description": "Project setup jobs in one plugin. Investigates a repository and provisions it \u2014 plugins, tools, framework best-practice references, and a seeded knowledge base \u2014 then installs the adaptive statusline and indexes every skill reachable from the project into browsable markdown.",
-      "version": "1.11.1",
+      "version": "1.11.2",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -577,6 +577,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "1.11.2",
+          "date": "2026-11-29",
+          "kinds": [
+            "Changed"
+          ],
+          "summary": "/setup:project describes designer@magus as Storybook-first design on shadcn and a measured\u2026"
+        },
         {
           "version": "1.11.1",
           "date": "2026-11-19",
@@ -608,14 +616,6 @@
             "Changed"
           ],
           "summary": "The status line takes light or dark from Claude Code's own theme"
-        },
-        {
-          "version": "1.8.1",
-          "date": "2026-11-07",
-          "kinds": [
-            "Changed"
-          ],
-          "summary": "/setup:project describes multimodel as task-typed team runs"
         }
       ]
     },
@@ -718,7 +718,7 @@
       "name": "browser-use",
       "source": "./plugins/browser-use",
       "description": "Full-platform browser automation through its own MCP server: navigation, clicks and typing, live-page JS eval, keyboard and focus, file screenshots, session export and a configurable agent LLM, on local or cloud browsers. Runs Playwright's own Chromium, never your real Chrome. Ships 6 skills.",
-      "version": "2.2.2",
+      "version": "2.2.3",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -740,6 +740,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "2.2.3",
+          "date": "2026-11-29",
+          "kinds": [
+            "Changed"
+          ],
+          "summary": "The debug-ui skill points pixel comparison at /designer:review, which captures pages itself, in\u2026"
+        },
         {
           "version": "2.2.2",
           "date": "2026-11-26",
@@ -774,22 +782,14 @@
             "Fixed"
           ],
           "summary": "The full MCP server starts only when a browser tool is called"
-        },
-        {
-          "version": "2.0.1",
-          "date": "2026-11-12",
-          "kinds": [
-            "Changed"
-          ],
-          "summary": "The retry agent's default model is claude-sonnet-5-5"
         }
       ]
     },
     {
       "name": "designer",
       "source": "./plugins/designer",
-      "description": "UI design validation. Compares a rendered screen against its reference by pixel diff, then reviews the result for spacing, hierarchy and design-system consistency.",
-      "version": "0.14.0",
+      "description": "Storybook-first UI design: designer:ui composes screens from shadcn library components with a story per state, designer:verify checks every iteration against one rule table, and designer:review measures a screen against its reference before a live-resolved vision model judges it.",
+      "version": "1.0.0",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -797,20 +797,30 @@
       },
       "category": "development",
       "keywords": [
-        "design",
         "ui",
-        "ux",
-        "pixel-diff",
-        "visual-comparison",
-        "accessibility",
-        "wcag",
+        "design",
         "design-review",
-        "figma",
-        "style-guide",
-        "design-system"
+        "design-system",
+        "storybook",
+        "shadcn",
+        "design-tokens",
+        "visual-regression",
+        "layout-lint",
+        "accessibility",
+        "vision-model",
+        "claude-design"
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "1.0.0",
+          "date": "2026-11-29",
+          "kinds": [
+            "Changed",
+            "Removed"
+          ],
+          "summary": "designer is rebuilt around Storybook and the project's own shadcn library"
+        },
         {
           "version": "0.14.0",
           "date": "2026-11-26",
@@ -842,11 +852,6 @@
             "Added"
           ],
           "summary": "The design judge and the review panel name their kind of work"
-        },
-        {
-          "version": "0.11.1",
-          "date": "2026-10-20",
-          "summary": "Sharp moves from ^0.33.0 to ^0.35.5, which closes the three high-severity Dependabot alerts\u2026"
         }
       ]
     },

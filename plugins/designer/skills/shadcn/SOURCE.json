@@ -1,0 +1,110 @@
+{
+  "schema": "designer.vendored-skill/1",
+  "repo": "shadcn-ui/ui",
+  "path": "skills/shadcn",
+  "commit": "0e5b2e621a9ee4cf6a604bbe6c5c0d5b70561eb4",
+  "syncedAt": "2026-11-27T22:19:03.571Z",
+  "license": "MIT",
+  "cliVersion": "4.23.1",
+  "overrides": [
+    {
+      "id": "description",
+      "what": "frontmatter description replaced: within the 250-character ceiling, with a Use when clause"
+    },
+    {
+      "id": "pinned-cli",
+      "what": "every shadcn@latest replaced by shadcn@<data/registries.json cli.version>, in allowed-tools and every vendored file"
+    },
+    {
+      "id": "no-load-command",
+      "what": "the load-time !`npx shadcn@latest info --json` block replaced by a sentence naming the command, so loading the skill runs nothing"
+    },
+    {
+      "id": "invocable",
+      "what": "user-invocable: false removed: the skill is listed and preloaded by designer:ui, so hiding it from the / menu saves nothing"
+    },
+    {
+      "id": "color-pair-tokens",
+      "what": "ColorPair's swatch passes its two tokens as CSS custom properties (--pair-background, --pair-foreground) and reads them through a .color-pair-swatch class appended to preview-states.css, instead of setting background-color and color in an inline style; toRgb's #fff backdrop default removed (both callers pass one)"
+    },
+    {
+      "id": "color-pair-snippet",
+      "what": "design-system-page.md's inline preview-states.css snippet gains the .color-pair-swatch rule, and its helpers table row for color-pair.tsx says ColorPair needs that rule"
+    }
+  ],
+  "bodySha256": "9ae6071cc887184cb89807e4c9549692592760f59b16be3cd54657b3444847d7",
+  "files": {
+    "assets/showcase/color-pair.tsx": {
+      "upstreamSha256": "6028f0b677912216822fdaf76ae6b8863c429916ed4a9626b73f4de4506f8ee4",
+      "sha256": "9ce6bd98275552e9c11e2b83a116dc7fee9af54b52ef5221b3de15f04788c070"
+    },
+    "assets/showcase/preview-states.css": {
+      "upstreamSha256": "8d9e3cec24dd01b11c5ba12196d0376a131797d9ad247ea624e66eb8bbf61b0e",
+      "sha256": "7e7f75a68dcbaecbc7990b19e4d6bce4a025c30a770d87da8792a63c3c56130d"
+    },
+    "assets/showcase/state-matrix.tsx": {
+      "upstreamSha256": "07794119fe05ff735358b3f8ca30a8297617ab64dfb3901dce4d89fe5f443458",
+      "sha256": "07794119fe05ff735358b3f8ca30a8297617ab64dfb3901dce4d89fe5f443458"
+    },
+    "cli.md": {
+      "upstreamSha256": "a381e35bf36fe7bb851952c13707e01e82434fd7a4a4e53f6df26c6370838904",
+      "sha256": "25daa476fe6a46d3eea19660c8f631876fe30dc363fd765b1d4c090fa71087e8"
+    },
+    "customization.md": {
+      "upstreamSha256": "a19e81c78843df255e85755e52659268d793845add845b34ad8091f62bff3af9",
+      "sha256": "a1acf750113acb6606d292eef68e6d60b6eaf48244a791752952ecd993bd04f9"
+    },
+    "design-system-page.md": {
+      "upstreamSha256": "c541d661af159548744be3e27f79e7da710ab83f9afd448a4346f7ff1531d328",
+      "sha256": "9f6e80fb98e5ff0bc5f70634c0cdac91fa2abdf40f39d6a7c970f0c421ce34b6"
+    },
+    "design-system.md": {
+      "upstreamSha256": "9ed11e93e7e80e34c8795d5ba82e5420ca905e8e9949fef79cbe9239184fd06b",
+      "sha256": "409e585e723dfeaab71705407e09ad2e3c579fd544412a9ef7343c3eda3896e6"
+    },
+    "LICENSE.md": {
+      "upstreamSha256": "1564074e13439397221ffd522e2e504d56561994a23d371aa5e3ad43e4f5423f",
+      "sha256": "1564074e13439397221ffd522e2e504d56561994a23d371aa5e3ad43e4f5423f"
+    },
+    "mcp.md": {
+      "upstreamSha256": "8d696b4e45b7d0e337367248513bd9acebe8f3bcfd7b748c775e5a337c8f38c8",
+      "sha256": "c8804705e12af5f0861c7f76a6f4d8294b0a0d2ebe0f8cc3a7510879b6252628"
+    },
+    "registry.md": {
+      "upstreamSha256": "4f239be36bd2b58e17047db1ca80ab7da00e15a8b73242e5e4d50d113c4caa05",
+      "sha256": "51e9c5e584ea302e01797a90790ea826d5cb676c094d3960e6126daa0199e9b1"
+    },
+    "rules/base-vs-radix.md": {
+      "upstreamSha256": "2b2deb47d004285220c1fc6b38bb2edc2d0ccbcdafd031b0b189d5d8ed0d1ba8",
+      "sha256": "cb8153b8e69641b49d0ba9419c01d0cfe87981b76910173bb669d6e5cbb35d15"
+    },
+    "rules/chat.md": {
+      "upstreamSha256": "4b4610d487ddc9751f3cfe0c554a06560ac723fcc2460abad77a1d3c7c9a4b95",
+      "sha256": "863622963d5c6c857f20a7fbeb59d3ea4a91cf1e3248af7816e3afccce5d086e"
+    },
+    "rules/composition.md": {
+      "upstreamSha256": "f282df828d83a91132a846ddb62eea149a7c7c94822e9ca88cfddf85af01aa41",
+      "sha256": "f282df828d83a91132a846ddb62eea149a7c7c94822e9ca88cfddf85af01aa41"
+    },
+    "rules/forms.md": {
+      "upstreamSha256": "29593e14381e34626f8e0e9c15c59f3394b92a0623af6a6ec94585400123853c",
+      "sha256": "29593e14381e34626f8e0e9c15c59f3394b92a0623af6a6ec94585400123853c"
+    },
+    "rules/icons.md": {
+      "upstreamSha256": "d4a58266648872d9ee07d0c2368843a1cb88b8253b7f528dd7bda9d68b6c2535",
+      "sha256": "d4a58266648872d9ee07d0c2368843a1cb88b8253b7f528dd7bda9d68b6c2535"
+    },
+    "rules/styling.md": {
+      "upstreamSha256": "f88fbd72dff862805b786dc7d7e4c74c83030fc278c5b97c993e4e665001798c",
+      "sha256": "f88fbd72dff862805b786dc7d7e4c74c83030fc278c5b97c993e4e665001798c"
+    },
+    "scripts/showcase-coverage.mjs": {
+      "upstreamSha256": "fb593e0806414d23b51354a46881f0b2873afc226bda0926a22f83cbd60af2fa",
+      "sha256": "fb593e0806414d23b51354a46881f0b2873afc226bda0926a22f83cbd60af2fa"
+    },
+    "SKILL.md": {
+      "upstreamSha256": "93951e5e83f616a3e046491c00d770bd54c0a64164706cd1191822a233d27592",
+      "sha256": "9ae6071cc887184cb89807e4c9549692592760f59b16be3cd54657b3444847d7"
+    }
+  }
+}

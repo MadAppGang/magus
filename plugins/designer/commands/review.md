@@ -1,136 +1,84 @@
 ---
 name: review
-description: Judge an implementation against its reference design — pixel diff, external vision model, and the project's review services. Give one image for a single-screen usability and accessibility audit.
-agent: review
+description: Measures a built screen against its reference — image, HTML, URL, Storybook story or Claude Design component — then has a vision model judge the differences. Give one source for a single-screen usability and accessibility review.
+argument-hint: "<reference> <implementation> [--viewport WxH] [--dpr N] [--masks masks.json] [--panel m1,m2] [--expect expect.json] [--codia] | <implementation> [--scope usability|accessibility|comprehensive]"
+allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Artifact
 ---
 
 <user_request>
   $ARGUMENTS
 </user_request>
 
-<instructions>
-  You are an orchestrator for the `designer:review` agent. Parse the arguments and
-  delegate the whole pipeline to it. You capture nothing and judge nothing yourself.
+<overview>
+  You resolve the inputs only this session can resolve, then hand the review to the
+  designer:review agent and return its report. Every script runs as
+  `CLAUDE_PLUGIN_DATA="${CLAUDE_PLUGIN_DATA}" bun "${CLAUDE_PLUGIN_ROOT}/scripts/<script>.ts" …`.
+</overview>
 
-  **Argument format**
-  ```
-  /designer:review <reference> <implementation> [--width N] [--height N] [--threshold N] [--panel <models>]
-  /designer:review <implementation> [--scope usability|accessibility|comprehensive]
-  ```
+<workflow>
+  <phase number="1" name="Arguments">
+    <steps>
+      <step>Two sources: the first is the reference, the second the implementation. One source:
+        a single-screen review of it. No source: ask for one.</step>
+      <step>Make `RUN_DIR="${SESSION_PATH:-$PWD/.designer/runs}/designer-review-$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 2)"`,
+        absolute; when `$PWD/.designer/` did not exist before, write `$PWD/.designer/.gitignore`
+        containing `*`. OUTPUT_DIR is `RUN_DIR/review`.</step>
+      <step>`doctor.ts --check`. Exit 2: ask once whether to install the missing items, then
+        `doctor.ts --fix`. Declined or still missing: stop and name them.</step>
+    </steps>
+  </phase>
 
-  - Two positional arguments: reference image, implementation image → compare mode
-  - One positional argument: implementation image → single-image audit
-  - Both must be local image files (PNG, JPG, WEBP). A Figma URL or a page URL is not
-    an input the agent can open: export the frame or capture the page first — with
-    browser-use@magus when installed (`designer:browser-use-integration`) — and pass
-    the file.
+  <phase number="2" name="Resolve each source">
+    <steps>
+      <step>`story:<id>`: `storybook.ts ensure --run "$RUN_DIR" --project "$PWD" --mode dev` → `url`. The
+        source becomes `<url>/iframe.html?id=<id>&viewMode=story`, trust `trusted-local`.
+        Remember to release the lease after the agent returns.</step>
+      <step>`claude-design:<url>[#<Component>]`: `SIDE` is `reference` for the first source and
+        `impl` for the second, so two Design Systems never share a tree or an artboard. Read
+        the Design System with the Artifact tool (`{action: "read", url, path}` for
+        `project/design-system.json`, then each file under the named component,
+        `project/tokens.json`, `project/components/bundle.js`, `project/components/bundle.css`
+        and each `libraries[].file`). Before writing any of them, run
+        `design-link.ts paths --read-dir "$RUN_DIR/read-$SIDE" -- <each path>`, every path after
+        the `--` and each one quoted as a single argument, and write each file, with the Write
+        tool, only to the `dest` it prints for that path. Any nonzero exit: stop, and name each
+        `refused` path with its reason; write nothing for this source. Then
+        `design-link.ts artboard "$RUN_DIR/read-$SIDE" <Component> --out "$RUN_DIR/artboard-$SIDE-<Component>.html" --url <url>`;
+        the source is that HTML file, trust `offline`. Without `#<Component>`, list the
+        components in `design-system.json` and ask which one.</step>
+      <step>A Figma link: say "Figma frames cannot be captured; export the frame as PNG or HTML
+        and pass the file" and stop.</step>
+      <step>Anything else (an image, an HTML file, a URL) passes through as given, trust
+        `untrusted`.</step>
+    </steps>
+  </phase>
 
-  **Options**
-  - `--width N` viewport width (default 1440, 100–3840)
-  - `--height N` viewport height (default 900, 100–2160)
-  - `--threshold N` pixel diff tolerance 0.0–1.0 (default 0.1)
-  - `--scope` single-image mode depth (default `comprehensive`)
-  - `--panel "<model>[,<model>…]"` compare mode only: the same comparison judged by
-    several external vision models as well, then merged (Step 3b)
-
-  **Examples**
-  ```
-  /designer:review ./designs/hero.png ./screenshots/hero-impl.png
-  /designer:review ./design/screens/checkout--default.png ./shots/checkout.png --width 375 --height 812
-  /designer:review ./screenshots/dashboard.png --scope accessibility
-  ```
-
-  **Step 1 — Parse**
-
-  ```
-  REFERENCE_SOURCE = first token when two positionals are present, else empty
-  IMPL_SOURCE      = the last positional token (required)
-  VIEWPORT_WIDTH, VIEWPORT_HEIGHT, THRESHOLD, REVIEW_SCOPE from the options
-  PANEL_MODELS     = the comma-separated list after --panel, else empty
-  ```
-
-  Errors: no positional → "ERROR: Missing required argument. Usage above."; a URL as
-  either positional → "ERROR: <arg> is a URL. Export or capture it to a PNG and pass the
-  file."; out-of-range option → "ERROR: Invalid <option>: must be <range>"; `--panel`
-  with one positional → "ERROR: --panel needs a reference and an implementation image."
-
-  **Step 2 — Output directory**
-
-  ```bash
-  RUN_ID="ui-val-$(date -u +%Y%m%d-%H%M%S)-$(head -c 2 /dev/urandom | xxd -p)"
-  if [ -n "${SESSION_PATH}" ]; then OUTPUT_DIR="${SESSION_PATH}/ui-validation/${RUN_ID}";
-  else OUTPUT_DIR=".ui-validation/${RUN_ID}"; fi
-  mkdir -p "${OUTPUT_DIR}"
-  ```
-
-  **Step 3 — Delegate**
-
-  ```
-  Agent: designer:review
-  REFERENCE_SOURCE: {REFERENCE_SOURCE or omit}
-  IMPL_SOURCE: {IMPL_SOURCE}
-  VIEWPORT_WIDTH: {VIEWPORT_WIDTH}
-  VIEWPORT_HEIGHT: {VIEWPORT_HEIGHT}
-  THRESHOLD: {THRESHOLD}
-  MASKS_JSON: []
-  REVIEW_SCOPE: {REVIEW_SCOPE}
-  OUTPUT_DIR: {OUTPUT_DIR}
-  RUN_ID: {RUN_ID}
-  ```
-
-  **Step 3b — Panel (only with `--panel`)**
-
-  Resolve each model the user named against the live catalog with claudish
-  `list_models` / `search_models`. A version the user names is a hard constraint: if it
-  is not listed, say so, show the listed alternatives, and run without the panel. Without
-  the claudish MCP tools, say the panel is unavailable and continue with the single review.
-
-  PANEL_DIR is `{OUTPUT_DIR}/panel` when OUTPUT_DIR is inside the working directory, and
-  `.ui-validation/{RUN_ID}/panel` otherwise: `team` only accepts a path inside it.
-
-  Write `{PANEL_DIR}/prompt.md` with the REFERENCE_SOURCE, IMPL_SOURCE, viewport,
-  threshold and MASKS_JSON lines from Step 3, plus `JUDGE: self`. Leave out OUTPUT_DIR and
-  RUN_ID: every slot then creates its own output directory, so no slot overwrites another
-  or the Step 3 review, and claudish captures each slot's returned report itself.
-  `JUDGE: self` makes each slot's model judge the images with its own read instead of
-  handing the verdict to designer:review's usual judge, which would give every slot the
-  same judge. Start the panel in the same message as the Step 3 dispatch:
-
-  ```
-  team(mode="run", task_type="design-review", path="{PANEL_DIR}",
-    models=[<the resolved model IDs>],
-    efforts=<per model, from the `frontend_ui` column — claudish:claudish-usage, "Reasoning effort per model">,
-    agent="designer:review",
-    input_file="{PANEL_DIR}/prompt.md",
-    require_pattern="Diff [Pp]ercentage.*[0-9.]+%",
-    min_output_bytes=400)
-  ```
-
-  `require_pattern` pins the Diff Percentage row, which every design review carries with
-  or without a vision model. Never pin "Overall Score": a review writes it only when
-  semantic analysis ran, so a pixel-only review would be rejected. Poll
-  `team(mode="status", path="{PANEL_DIR}")` until no slot is RUNNING; each completed
-  review is `{PANEL_DIR}/response-<slot>.md`.
-
-  Merge with `dev:aggregator`, which merges reviews and never reviews:
-
-  ```
-  Agent: dev:aggregator
-  REVIEWS: {OUTPUT_DIR}/summary.md                 (the Step 3 review; only it writes here)
-           {PANEL_DIR}/response-<slot>.md          (one line per completed slot)
-  THRESHOLDS: designer:review's PASS / WARN / FAIL / CRITICAL rows under
-              severity_thresholds in that agent's file, quoted at dispatch time
-  OUTPUT: {PANEL_DIR}/consolidated.md
-  ```
-
-  If `dev` is not installed, present the reviews side by side instead.
-
-  **Step 4 — Present**
-
-  Relay from the agent's completion message: the Severity and Diff Percentage rows, the
-  `Judged by` line (which model looked, or that it was judged locally and why), the top
-  issues, the review-services table, and the paths to `diff.json` and `summary.md`. With
-  a panel, also relay `consolidated.md`'s verdict and consensus levels, and name any slot
-  that failed. Do not soften a FAIL and do not restate a locally judged report as an
-  external verdict.
-</instructions>
+  <phase number="3" name="Review">
+    <steps>
+      <step>Dispatch designer:review in the foreground (`run_in_background: false`) with one
+        line each:
+        ```
+        REFERENCE_SOURCE: <resolved reference, if any>
+        REFERENCE_TRUST: <its trust>
+        IMPL_SOURCE: <resolved implementation>
+        IMPL_TRUST: <its trust>
+        VIEWPORT: <--viewport, if given>
+        DPR: <--dpr, if given>
+        MASKS_FILE: <--masks, if given>
+        EXPECT_FILE: <--expect, if given; else .claude/designer-expect.json when it exists and a source is a story>
+        PANEL_MODELS: <--panel, if given>
+        CODIA: <yes when --codia was given; omit otherwise>
+        REVIEW_SCOPE: <--scope, single mode only>
+        OUTPUT_DIR: <RUN_DIR/review>
+        ```
+      </step>
+      <step>`storybook.ts release --run "$RUN_DIR"` when a story was resolved.</step>
+      <step>Write `RUN_DIR/review/summary.md` with the Write tool: the agent's report from its
+        `# Design Review` heading to the end. The agent cannot write it, because Claude Code
+        refuses a report file written by a subagent. A BLOCKED or ERROR return measured
+        nothing: write no `summary.md`, and return its reason as the result.</step>
+      <step>Return the agent's report as it came, with the path of `summary.md`. The measured
+        severity is the verdict; the judge's verdict sits beside it.</step>
+    </steps>
+  </phase>
+</workflow>

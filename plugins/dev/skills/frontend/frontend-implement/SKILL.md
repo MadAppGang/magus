@@ -20,8 +20,8 @@ exists.
 
 | Related | Role |
 |---|---|
-| `designer:ui-analyse` (designer plugin) | produces the review this skill applies |
-| `designer:ui-style-format` (designer plugin) | schema of `.claude/design-style.md`, the direction when a project has one |
+| `/designer:review` (designer plugin) | produces a measured review this skill applies (`summary.md`) |
+| `.claude/designer.json` (designer plugin) | names the theme file and the component library, the direction when a project has one |
 | design-system guardrails (dev plugin, sibling folder) | the rules every change here obeys |
 
 ## Before you start
@@ -34,9 +34,9 @@ Collect the inputs:
 
 | Input | Usually comes from | If it is missing |
 |---|---|---|
-| The review | `/designer:review` (writes `summary.md`), the `designer:ui-analyse` patterns, or a human reviewer. Each issue has a location, a severity and a recommendation. | Get one first, for example `/designer:review <screenshot>`. This skill applies findings; it does not invent them. |
+| The review | `/designer:review` (writes `summary.md`), a `/designer:ui` run's `verify.json`, or a human reviewer. Each issue has a location, a severity and a recommendation. | Get one first, for example `/designer:review <screenshot>`. This skill applies findings; it does not invent them. |
 | The paths to change | the review's locations, or the caller | Trace them from the review's locations. Ask the caller only if a location matches more than one place. |
-| The direction | `.claude/design-style.md`, a `/designer:ui` output directory (its `tokens.css` and `components.md` are a contract), or the user's brief | Infer it from the product: audience, domain, existing brand assets. Record it in the log as an assumption. |
+| The direction | the theme file and component library `.claude/designer.json` names, a `/designer:ui` run's `plan.md` and its stories, or the user's brief | Infer it from the product: audience, domain, existing brand assets. Record it in the log as an assumption. |
 | Screenshots of the current state | the review, or the caller | Work from the code. |
 
 ## Map every change to its home
@@ -87,7 +87,7 @@ it, because the brief outranks this list.
 Swapping one item for another from the same list does not fix anything. Removing a default
 does not give you a design either. Every change should trace back to the direction.
 
-A review built on `designer:ui-analyse`'s anti-AI pattern raises issues in these same five
+A review that judges whether a UI looks generated raises issues in these same five
 areas, with remedies such as "gradients/texture", "micro-interactions" and "bespoke
 palette". Take those words as naming the area that needs work, not the technique to use.
 Gradients, glass and glow are all on the list above.

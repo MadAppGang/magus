@@ -185,7 +185,7 @@ Step 3: Report differences
   - Spacing differences
 ```
 
-**Limitation**: Browser Use does no pixel diff itself. With both PNGs on disk, a pixel diff is one command away (the designer plugin's `compare` skill runs one); otherwise the comparison is descriptive. For automated CI regression testing with pixel diff, use Playwright + Percy or BackstopJS instead.
+**Limitation**: Browser Use does no pixel diff itself. The designer plugin's `/designer:review <reference> <implementation>` measures one: it captures pages and HTML files itself, or takes PNGs on disk, and compares pixels, structure and computed layout; otherwise the comparison is descriptive. For automated CI regression testing with pixel diff, use Playwright + Percy or BackstopJS instead.
 
 ---
 

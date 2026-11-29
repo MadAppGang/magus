@@ -1,0 +1,53 @@
+{
+  "schema": "designer.companions/1",
+  "skillDirs": ["~/.claude/skills", ".claude/skills", ".agents/skills"],
+  "companions": [
+    {
+      "id": "baseline-ui",
+      "name": "baseline-ui",
+      "purpose": "Review pass after screens are composed: existing primitives and tokens first, no gradients, one accent, no unrequested animation.",
+      "source": "https://github.com/ibelick/ui-skills",
+      "license": "MIT",
+      "phase": "all",
+      "detect": { "skills": ["baseline-ui"], "plugins": [] },
+      "install": ["npx skills add https://github.com/ibelick/ui-skills --skill baseline-ui"],
+      "conflict": null
+    },
+    {
+      "id": "web-design-guidelines",
+      "name": "web-design-guidelines",
+      "purpose": "Accessibility and interaction craft review: states, tabular numerals, reduced motion.",
+      "source": "https://github.com/vercel-labs/agent-skills",
+      "license": "MIT",
+      "phase": "all",
+      "detect": { "skills": ["web-design-guidelines"], "plugins": [] },
+      "install": ["npx skills add vercel-labs/agent-skills --skill web-design-guidelines"],
+      "conflict": null
+    },
+    {
+      "id": "frontend-design",
+      "name": "frontend-design",
+      "purpose": "Visual direction while creating a theme's tokens.",
+      "source": "https://github.com/anthropics/skills",
+      "license": "Apache-2.0",
+      "phase": "theme",
+      "detect": { "skills": ["frontend-design"], "plugins": ["frontend-design@claude-plugins-official"] },
+      "install": [
+        "/plugin install frontend-design@claude-plugins-official",
+        "npx skills add https://github.com/anthropics/skills --skill frontend-design"
+      ],
+      "conflict": "Pushes a new typeface and palette per project: use it only while creating the theme, never while composing screens inside an existing one."
+    },
+    {
+      "id": "impeccable",
+      "name": "Impeccable",
+      "purpose": "Critique, audit and document commands, and an anti-slop detector.",
+      "source": "https://github.com/pbakaus/impeccable",
+      "license": "Apache-2.0",
+      "phase": "all",
+      "detect": { "skills": ["impeccable"], "plugins": ["impeccable"] },
+      "install": ["/plugin marketplace add pbakaus/impeccable", "/plugin install impeccable"],
+      "conflict": "Its bolder, overdrive and delight commands push custom styling, its hook runs a detector after UI edits, and it writes its own DESIGN.md; the project theme and the designer rules take precedence."
+    }
+  ]
+}

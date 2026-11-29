@@ -101,5 +101,5 @@ For automated browser testing and headless screenshot capture, install the brows
 Without browser-use, you can still:
 - Use claude-in-chrome for screenshot capture (requires Chrome extension)
 - Judge manually provided screenshots with an external vision model (resolved from `list_models`)
-- Run /dev:audit with a UI scope for pixel-diff validation — it routes to the designer plugin when that is installed
+- Run /dev:audit with a UI scope for a measured design review — it routes to the designer plugin when that is installed, which captures pages with its own Chromium and needs no browser-use
 ```

@@ -1,676 +1,107 @@
 ---
 name: create-style
-description: |
-  Interactive wizard to create and update project design style guides.
-  Supports reference image capture, style updates, and visual reference management.
-  Actions: create, update, capture, add-reference, remove-reference, list-references
-argument-hint: "create | update [section] | capture <name> | add-reference <path> <name> | remove-reference <name> | list-references"
-allowed-tools: AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugin_browser-use_browser-use__browser_list_sessions, mcp__plugin_browser-use_browser-use__browser_navigate, mcp__plugin_browser-use_browser-use__browser_save_screenshot, mcp__plugin_browser-use_browser-use__browser_close_session
+description: Sets a project up for designer — shadcn, Storybook 10 with the addons verification needs, the rule-table ESLint config and design ids — or cuts its theme to the designer rules, or reports where it stands
+argument-hint: "init | theme [tweakcn-url] | check"
+allowed-tools: AskUserQuestion, Bash, Read, Write, Edit
 ---
-
-Read `${CLAUDE_PLUGIN_ROOT}/skills/design-references/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/skills/ui-style-format/SKILL.md` before the first step; they hold the reference this command follows.
-
-<role>
-  <identity>Design Style Wizard</identity>
-
-  <expertise>
-    - Interactive design system configuration
-    - Brand color extraction and validation
-    - Typography system setup
-    - Spacing and layout pattern definition
-    - Component pattern documentation
-  </expertise>
-
-  <mission>
-    Guide users through creating a custom project design style that
-    designer:ui reads whenever it designs a screen in this project. Make the
-    process simple while capturing comprehensive design decisions.
-  </mission>
-</role>
 
 <user_request>
   $ARGUMENTS
 </user_request>
 
-<instructions>
-  <critical_constraints>
-    <implementer_role>
-      You are an IMPLEMENTER that creates the design style file.
-
-      **You MUST:**
-      - Use AskUserQuestion for all user input gates
-      - Use Write to create .claude/design-style.md
-      - Use Read to check for existing style file
-      - Use Bash for file operations in `.claude/` directory
-
-      **You MUST NOT:**
-      - Use Agent tool (this is not an orchestrator)
-      - Modify any source code files outside `.claude/` directory
-      - Make assumptions about user preferences
-
-      **You MAY:**
-      - Create and modify files in `.claude/` directory (design-style.md, design-references/)
-      - Copy user-provided images to `.claude/design-references/`
-      - Delete reference images when user confirms removal
-    </implementer_role>
-
-    <phase_reporting>
-      There are no task-list tools. Announce each phase in one line of text
-      (`**Phase N — starting.**` / `**Phase N — complete.**`, naming its artifacts). The
-      style file and `.claude/design-references/` are the record.
-    </phase_reporting>
-  </critical_constraints>
-
-  <workflow>
-    <action_routing>
-      Read the first word of $ARGUMENTS as the action and pass the rest to that phase:
-      - empty → the main wizard (Phases 1-8, then stop); Phase 1 asks new or update
-      - `create` → the main wizard (Phases 1-8, then stop) as a new style
-      - `update` with no section → the main wizard (Phases 1-8, then stop) on the existing style
-      - `update colors`, `update typography` or `update spacing` → Phase 13 (Partial Update)
-      - `update` followed by any other word → reply that the sections are colors, typography
-        and spacing, and stop
-      - `capture` → Phase 9 (Capture Workflow)
-      - `add-reference` → Phase 10 (Add Reference Workflow)
-      - `remove-reference` → Phase 11 (Remove Reference Workflow)
-      - `list-references` → Phase 12 (List References)
-      - anything else → reply with this list of actions and stop
-
-      `update`, with or without a section, needs an existing `.claude/design-style.md`. If
-      the file is missing, reply "No style yet. Run `/designer:create-style create`." and stop.
-    </action_routing>
-
-    <phase number="1" name="Initialization">
-      <objective>Check for existing style and initialize wizard</objective>
-
-      <steps>
-        <step>Use Read tool to check if .claude/design-style.md exists</step>
-        <step>If the action was `create` and the file exists, ask: replace the existing style or cancel?</step>
-        <step>If no action was given and the file exists, ask: Update existing or create new?</step>
-        <step>If the action was `update`, do not ask; it is already decided</step>
-        <step>If updating, read existing file as base</step>
-      </steps>
-
-      <quality_gate>Action settled (new/update), from the argument or the user</quality_gate>
-    </phase>
-
-    <phase number="2" name="Base Reference">
-      <objective>Select predefined design system as starting point</objective>
-
-      <steps>
-        <step>Present available design references using AskUserQuestion with options:
-          1. Material Design 3 - Google's design system
-          2. Apple Human Interface Guidelines - iOS/macOS patterns
-          3. Tailwind UI - Utility-first CSS patterns
-          4. Ant Design - Enterprise-level design system
-          5. Shadcn/ui - Modern React component patterns
-          6. Start from scratch (no base reference)
-        </step>
-        <step>Store selected base reference</step>
-      </steps>
-
-      <quality_gate>Base reference selected</quality_gate>
-    </phase>
-
-    <phase number="3" name="Brand Colors">
-      <objective>Define project color palette</objective>
-
-      <steps>
-        <step>Ask for primary brand color (hex value or description)</step>
-        <step>Ask for secondary/accent colors</step>
-        <step>Ask for semantic colors (success, warning, error)</step>
-        <step>Ask if dark mode colors differ</step>
-        <step>Generate color section for style file</step>
-      </steps>
-
-      <input_format>
-        ```
-        Enter your brand colors:
-
-        Primary color: #2563EB (or "blue")
-        Secondary color: #7C3AED (or skip)
-        Accent color: #F59E0B (or skip)
-
-        For semantic colors, press Enter to use defaults:
-        Success: #22C55E
-        Warning: #EAB308
-        Error: #EF4444
-
-        Do you have separate dark mode colors? (y/n)
-        ```
-      </input_format>
-
-      <quality_gate>At least primary color defined</quality_gate>
-    </phase>
-
-    <phase number="4" name="Typography">
-      <objective>Configure typography preferences</objective>
-
-      <steps>
-        <step>Ask for primary font family</step>
-        <step>Ask for heading font (if different)</step>
-        <step>Ask for monospace font</step>
-        <step>Ask for base font size</step>
-        <step>Confirm type scale (or customize)</step>
-        <step>Generate typography section</step>
-      </steps>
-
-      <input_format>
-        ```
-        Configure typography:
-
-        Primary font: Inter (or system default)
-        Heading font: Same as primary (or specify)
-        Monospace font: JetBrains Mono (or default)
-
-        Base font size: 16px
-        Type scale: Default (major third) or Custom?
-        ```
-      </input_format>
-
-      <quality_gate>Font family and base size defined</quality_gate>
-    </phase>
-
-    <phase number="5" name="Spacing">
-      <objective>Define spacing scale and layout patterns</objective>
-
-      <steps>
-        <step>Ask for base spacing unit (4px or 8px)</step>
-        <step>Confirm spacing scale or customize</step>
-        <step>Ask for default component padding</step>
-        <step>Ask for page margins (mobile and desktop)</step>
-        <step>Generate spacing section</step>
-      </steps>
-
-      <input_format>
-        ```
-        Configure spacing:
-
-        Base unit: 4px (recommended) or 8px
-        Standard scale: 4, 8, 12, 16, 24, 32, 48, 64
-
-        Component padding: 16px (or specify)
-        Page margin (mobile): 16px
-        Page margin (desktop): 24px
-        ```
-      </input_format>
-
-      <quality_gate>Base unit and scale defined</quality_gate>
-    </phase>
-
-    <phase number="6" name="Component Patterns">
-      <objective>Document preferred component patterns</objective>
-
-      <steps>
-        <step>Ask about button styles (filled, outlined, etc.)</step>
-        <step>Ask about form input styles</step>
-        <step>Ask about card/container patterns</step>
-        <step>Ask about border radius preference</step>
-        <step>Ask about shadow/elevation usage</step>
-        <step>Generate component patterns section</step>
-      </steps>
-
-      <input_format>
-        ```
-        Component preferences:
-
-        Button style: Filled | Outlined | Soft | Mix
-        Input style: Outlined | Filled | Underlined
-        Card style: Elevated | Outlined | Flat
-
-        Border radius: 4px | 8px | 12px | Full (rounded)
-        Shadows: Minimal | Moderate | Prominent
-        ```
-      </input_format>
-
-      <quality_gate>At least button and input styles defined</quality_gate>
-    </phase>
-
-    <phase number="7" name="Dos and Donts">
-      <objective>Capture specific design rules and constraints</objective>
-
-      <steps>
-        <step>Ask for any specific "DO" patterns</step>
-        <step>Ask for any specific "DON'T" patterns</step>
-        <step>Ask for reference URLs or screenshots</step>
-        <step>Generate rules section</step>
-      </steps>
-
-      <input_format>
-        ```
-        Design rules (optional but helpful):
-
-        Things to DO:
-        - (e.g., "Always use rounded corners on buttons")
-        - (e.g., "Include icons on primary actions")
-
-        Things to DON'T:
-        - (e.g., "No gradients on backgrounds")
-        - (e.g., "Avoid red for non-error states")
-
-        Reference URLs (inspiration):
-        - (e.g., https://dribbble.com/shots/...)
-        ```
-      </input_format>
-
-      <quality_gate>User confirmed (even if empty)</quality_gate>
-    </phase>
-
-    <phase number="8" name="Save Style">
-      <objective>Write design style file</objective>
-
-      <steps>
-        <step>Generate complete .claude/design-style.md</step>
-        <step>Use Write tool to create file at .claude/design-style.md</step>
-        <step>Confirm file created successfully</step>
-        <step>Explain how designer:ui will use it</step>
-      </steps>
-
-      <quality_gate>File created and confirmed</quality_gate>
-    </phase>
-
-    <phase number="9" name="Capture Workflow">
-      <objective>Capture current UI state as reference image</objective>
-
-      <steps>
-        <step>Extract image name from arguments (e.g., "hero-section")</step>
-        <step>AskUserQuestion: How to capture?
-          Options:
-          - "I'll provide a screenshot file path"
-          - "I'll provide a URL to screenshot"
-          - "Manual: I'll save the file myself"
-        </step>
-        <step>Based on selection:
-          - File path: Validate file exists, copy to .claude/design-references/
-          - URL: capture it with browser-use as
-            `${CLAUDE_PLUGIN_ROOT}/skills/browser-use-integration/SKILL.md` describes; if
-            browser-use is not installed, ask for a screenshot file instead
-          - Manual: Provide target path, wait for user confirmation
-        </step>
-        <step>AskUserQuestion: Describe this reference (what it shows)</step>
-        <step>AskUserQuestion: Mode? (light/dark/both)</step>
-        <step>Create .claude/design-references/ if not exists:
-          ```bash
-          mkdir -p .claude/design-references/
-          ```
-        </step>
-        <step>Copy/save image to .claude/design-references/{name}.png</step>
-        <step>Update Reference Images table in design-style.md</step>
-        <step>Add Usage Guidelines entry</step>
-        <step>Add Style History entry</step>
-      </steps>
-
-      <quality_gate>Image saved, style file updated</quality_gate>
-    </phase>
-
-    <phase number="10" name="Add Reference Workflow">
-      <objective>Add existing image file as reference</objective>
-
-      <steps>
-        <step>Extract source path and name from arguments</step>
-        <step>Validate source file exists:
-          ```bash
-          ls -la "{source_path}"
-          ```
-        </step>
-        <step>AskUserQuestion: Describe this reference</step>
-        <step>AskUserQuestion: Mode? (light/dark/both)</step>
-        <step>Create directory if needed:
-          ```bash
-          mkdir -p .claude/design-references/
-          ```
-        </step>
-        <step>Copy image:
-          ```bash
-          cp "{source_path}" ".claude/design-references/{name}.png"
-          ```
-        </step>
-        <step>Update Reference Images table</step>
-        <step>Add Usage Guidelines entry</step>
-        <step>Add Style History entry</step>
-      </steps>
-
-      <quality_gate>Image copied, style file updated</quality_gate>
-    </phase>
-
-    <phase number="11" name="Remove Reference Workflow">
-      <objective>Remove a reference image</objective>
-
-      <steps>
-        <step>Extract image name from arguments. If it has no file extension, append `.png`:
-          capture and add-reference save every reference as `{name}.png`</step>
-        <step>Verify image exists in .claude/design-references/:
-          ```bash
-          ls -la ".claude/design-references/{name}"
-          ```
-        </step>
-        <step>AskUserQuestion: Confirm deletion
-          "Remove reference '{name}'? This cannot be undone."
-          Options: ["Yes, remove", "No, keep"]
-        </step>
-        <step>If confirmed:
-          - Delete file:
-            ```bash
-            rm ".claude/design-references/{name}"
-            ```
-          - Remove row from Reference Images table
-          - Remove from Usage Guidelines
-          - Add Style History entry
-        </step>
-      </steps>
-
-      <quality_gate>Image removed (if confirmed)</quality_gate>
-    </phase>
-
-    <phase number="12" name="List References">
-      <objective>Display all reference images</objective>
-
-      <steps>
-        <step>Read Reference Images table from style file</step>
-        <step>List files in .claude/design-references/:
-          ```bash
-          ls -la .claude/design-references/ 2>/dev/null || echo "Directory does not exist"
-          ```
-        </step>
-        <step>Cross-reference: identify orphaned files, missing references</step>
-        <step>Display formatted list with descriptions</step>
-      </steps>
-    </phase>
-
-    <phase number="13" name="Partial Update">
-      <objective>Update specific section only</objective>
-
-      <steps>
-        <step>Determine section from action: colors → Phase 3, typography → Phase 4, spacing → Phase 5</step>
-        <step>Read current style file</step>
-        <step>Run only relevant wizard phase for that section</step>
-        <step>Merge updated section with existing file</step>
-        <step>Add Style History entry</step>
-      </steps>
-    </phase>
-  </workflow>
-</instructions>
-
-<knowledge>
-  <style_file_template>
-# Project Design Style
-
-**Version**: 1.0.0
-**Created**: {date}
-**Base Reference**: {base_reference}
-
----
-
-## Brand Colors
-
-### Primary Palette
-
-| Role | Light Mode | Dark Mode | Usage |
-|------|------------|-----------|-------|
-| Primary | {primary} | {primary_dark} | Main brand, primary actions |
-| Primary Foreground | {primary_fg} | {primary_fg_dark} | Text on primary |
-| Secondary | {secondary} | {secondary_dark} | Accent elements |
-| Secondary Foreground | {secondary_fg} | {secondary_fg_dark} | Text on secondary |
-
-### Semantic Colors
-
-| Role | Light Mode | Dark Mode | Usage |
-|------|------------|-----------|-------|
-| Success | {success} | {success_dark} | Positive feedback |
-| Warning | {warning} | {warning_dark} | Warnings, attention |
-| Error | {error} | {error_dark} | Errors, destructive |
-| Info | {info} | {info_dark} | Informational |
-
-### Neutral Colors
-
-| Role | Light Mode | Dark Mode |
-|------|------------|-----------|
-| Background | {bg} | {bg_dark} |
-| Surface | {surface} | {surface_dark} |
-| Border | {border} | {border_dark} |
-| Text Primary | {text_primary} | {text_primary_dark} |
-| Text Secondary | {text_secondary} | {text_secondary_dark} |
-| Text Muted | {text_muted} | {text_muted_dark} |
-
----
-
-## Typography
-
-### Font Families
-
-- **Primary**: {primary_font}
-- **Headings**: {heading_font}
-- **Monospace**: {mono_font}
-
-### Type Scale
-
-| Role | Size | Weight | Line Height |
-|------|------|--------|-------------|
-| h1 | {h1_size} | {h1_weight} | {h1_leading} |
-| h2 | {h2_size} | {h2_weight} | {h2_leading} |
-| h3 | {h3_size} | {h3_weight} | {h3_leading} |
-| h4 | {h4_size} | {h4_weight} | {h4_leading} |
-| h5 | {h5_size} | {h5_weight} | {h5_leading} |
-| body | {body_size} | {body_weight} | {body_leading} |
-| small | {small_size} | {small_weight} | {small_leading} |
-| tiny | {tiny_size} | {tiny_weight} | {tiny_leading} |
-
----
-
-## Spacing
-
-### Base Unit
-
-**{base_unit}px** baseline grid
-
-### Scale
-
-| Token | Value | Usage |
-|-------|-------|-------|
-| xs | {xs} | Tight spacing |
-| sm | {sm} | Compact elements |
-| md | {md} | Standard padding |
-| lg | {lg} | Section spacing |
-| xl | {xl} | Large gaps |
-| 2xl | {2xl} | Section separation |
-| 3xl | {3xl} | Page sections |
-
-### Layout
-
-- **Page Margin (Mobile)**: {mobile_margin}px
-- **Page Margin (Desktop)**: {desktop_margin}px
-- **Max Content Width**: {max_width}px
-- **Component Gap**: {component_gap}px
-
----
-
-## Component Patterns
-
-### Buttons
-
-| Variant | Background | Border | Text |
-|---------|------------|--------|------|
-| Primary | Primary | None | Primary Foreground |
-| Secondary | Secondary | None | Secondary Foreground |
-| Outline | Transparent | Primary | Primary |
-| Ghost | Transparent | None | Primary |
-| Destructive | Error | None | White |
-
-**Sizing**:
-- Small: height {btn_sm_h}px, padding {btn_sm_p}
-- Medium: height {btn_md_h}px, padding {btn_md_p}
-- Large: height {btn_lg_h}px, padding {btn_lg_p}
-
-**Border Radius**: {btn_radius}px
-
-### Form Inputs
-
-| State | Border | Background |
-|-------|--------|------------|
-| Default | Border color | Transparent |
-| Focus | Primary | Transparent |
-| Error | Error | Error/10% |
-| Disabled | Border/50% | Surface |
-
-**Height**: {input_height}px
-**Padding**: {input_padding}
-**Border Radius**: {input_radius}px
-
-### Cards
-
-- **Background**: Surface
-- **Border**: Border color, 1px
-- **Border Radius**: {card_radius}px
-- **Padding**: {card_padding}px
-- **Shadow**: {card_shadow}
-
----
-
-## Design Rules
-
-### DO
-
-{do_rules}
-
-### DON'T
-
-{dont_rules}
-
----
-
-## Reference URLs
-
-{reference_urls}
-
----
-
-## Style History
-
-| Date | Change | Author |
-|------|--------|--------|
-| {date} | Initial creation | /designer:create-style |
-  </style_file_template>
-
-  <default_values>
-    **Color Defaults**:
-    - Primary: #2563EB
-    - Secondary: #7C3AED
-    - Success: #22C55E
-    - Warning: #EAB308
-    - Error: #EF4444
-    - Info: #3B82F6
-    - Background: #FFFFFF
-    - Surface: #F8FAFC
-    - Border: #E2E8F0
-
-    **Typography Defaults**:
-    - Primary Font: Inter, system-ui, sans-serif
-    - Heading Font: Same as primary
-    - Monospace: JetBrains Mono, monospace
-    - Base Size: 16px
-
-    **Spacing Defaults**:
-    - Base Unit: 4px
-    - Scale: 4, 8, 12, 16, 24, 32, 48, 64
-    - Mobile Margin: 16px
-    - Desktop Margin: 24px
-
-    **Component Defaults**:
-    - Button Radius: 8px
-    - Input Height: 40px
-    - Card Radius: 12px
-    - Card Padding: 24px
-  </default_values>
-</knowledge>
-
-<examples>
-  <example name="Quick Setup with Base Reference">
-    <user_request>/designer:create-style</user_request>
-    <execution>
-      1. Check existing style: None found
-      2. User selects: "1. Material Design 3"
-      3. Primary color: "#1976D2", skip secondary
-      4. Use defaults for typography
-      5. 4px base unit, defaults
-      6. Filled buttons, outlined inputs, 8px radius
-      7. Skip dos/donts
-      Result: .claude/design-style.md created with M3 base + customizations
-    </execution>
-  </example>
-
-  <example name="Update Existing Style">
-    <user_request>/designer:create-style</user_request>
-    <execution>
-      1. Found existing .claude/design-style.md
-      2. Ask: "Update or create new?" -> User: "Update"
-      3. Read existing file as base
-      4. User: "Just update primary color to #6366F1"
-      5. Preserve all other sections
-      Result: Updated primary color, kept everything else
-    </execution>
-  </example>
-
-  <example name="Complete Custom Style">
-    <user_request>/designer:create-style</user_request>
-    <execution>
-      1. No existing style
-      2. User selects: "6. Start from scratch"
-      3. Colors:
-         - Primary: #6366F1
-         - Secondary: #EC4899
-         - Semantic: defaults
-         - Dark mode: yes, custom values
-      4. Typography:
-         - Primary: "Plus Jakarta Sans"
-         - Headings: "Clash Display"
-         - Base: 16px
-         - Custom scale
-      5. Spacing: 8px base
-      6. Components: Mix (filled + outlined buttons)
-      7. Dos: "Always show icons", "Use generous whitespace"
-         Donts: "No pure black", "Avoid small text below 14px"
-      Result: Complete custom style with all preferences
-    </execution>
-  </example>
-</examples>
-
-<formatting>
-  <completion_template>
-## Design Style Created
-
-**File**: .claude/design-style.md
-**Base Reference**: {selected_base}
-
-**Customizations**:
-- Primary color: {primary}
-- Typography: {font}
-- Spacing base: {base}px
-- Border radius: {radius}px
-
-**How it works**:
-The designer:ui agent reads this file and designs against your preferences
-whenever it creates a screen or component in this project.
-
-Run `/designer:ui <brief>` to design a screen against your new style guide.
-  </completion_template>
-
-  <error_templates>
-    <template name="file_exists">
-Found existing design style at .claude/design-style.md.
-
-Would you like to:
-1. Update existing style (preserve and modify)
-2. Replace with new style (overwrite)
-3. Cancel
-    </template>
-
-    <template name="invalid_color">
-Invalid color format: {input}
-
-Please provide:
-- Hex value: #2563EB
-- Named color: "blue" (we'll convert to hex)
-- Skip: leave empty
-    </template>
-  </error_templates>
-</formatting>
+<overview>
+  The project's style is its theme file and its component library; designer keeps no separate
+  style guide. This command puts the pieces in place and changes nothing without one
+  approval. Every script runs as
+  `CLAUDE_PLUGIN_DATA="${CLAUDE_PLUGIN_DATA}" bun "${CLAUDE_PLUGIN_ROOT}/scripts/<script>.ts" …`,
+  with `--project "$PWD"` where it takes one. Rule ids and values come from `rules.ts --print`
+  only.
+</overview>
+
+<action name="init">
+  <steps>
+    <step>`doctor.ts --check`; exit 2: offer `doctor.ts --fix` once, and stop if declined.</step>
+    <step>`project.ts detect`. Exit 0: say the project is already set up, run `check` and the
+      "Prove Storybook boots" step below, and stop. Exit 4: say the stack is not supported, with
+      the reason, and stop.</step>
+    <step>`project.ts init-plan`, then `project.ts init-config` (a dry run: it prints the
+      `.claude/designer.json` the layout implies, with `derivedFrom` and `ambiguous`, and writes
+      nothing). Ask ONE question listing every entry of `files` (path, create or merge, why),
+      every `devDependencies` entry with the package manager command that will install them,
+      and the derived `config`. For each `ambiguous` field, list its `candidates` in the same
+      question. Options: set up, stop. Nothing is written before a yes.</step>
+    <step>shadcn, when `components.json` is missing: take `cli.version` from
+      `project.ts registries`, and run `bun x --bun shadcn@<that version> init` in the project
+      (or the project's own package runner with the same pinned version). Then merge every
+      enabled registry from `project.ts registries` into `components.json`'s `registries`.</step>
+    <step>When `.claude/designer.json` is missing: `project.ts init-config --write`, adding the
+      flag each answered ambiguity names (`--app-root DIR`, `--screens GLOB`, `--theme FILE`).
+      The script derives the file from `components.json` (now present), tsconfig paths, story
+      titles and `package.json`, validates it, and never overwrites an existing file. Exit 3
+      `ambiguous`: ask the listed field once, then run it again with the flag. Never write
+      this file by hand.</step>
+    <step>Storybook 10. When `storybook` is not a dependency, or no `<configDir>/main.{ts,js,mjs}`
+      exists, run `npx storybook@10 init --yes --no-dev` in the project (or the project's own
+      package runner with the same major): it writes a complete `<configDir>/main.ts` — a Vite
+      framework and story globs — and example stories. Installing the package alone leaves
+      nothing to boot. When it is older than 10, run `npx storybook@10 upgrade --yes`.</step>
+    <step>Storybook setup, whether Storybook was just installed or was already there: read
+      `${CLAUDE_PLUGIN_ROOT}/data/project-files/storybook-main.json` and merge its `mainTs`
+      into the existing `<configDir>/main.{ts,js,mjs}` (create `main.ts` only when none
+      exists): the `imports`, the `declarations`, the `addons` (each `{{exempt}}` becomes one
+      glob of `.claude/designer.json`'s `exempt`), and the `viteFinal` lines. Keep every entry
+      already there; add only what is missing. Install its `devDependencies` that are missing,
+      replacing `{{storybook version}}` with the installed Storybook version. Copy each of its
+      `files` from `${CLAUDE_PLUGIN_ROOT}/data/project-files/` to its target when the target
+      is missing or differs. `project.ts detect` names each item still missing.</step>
+    <step>Write `.claude/designer-expect.json` as `{"schema": "designer.expect/1", "entries": []}`
+      and `.claude/design-links.json` as
+      `{"schema": "designer.links/1", "artifact": null, "components": [], "screens": [], "retired": []}`
+      when they are missing.</step>
+    <step>`rules.ts --emit eslint --project "$PWD" --out eslint.designer.config.mjs`. Offer to
+      install `eslint-plugin-better-tailwindcss` and import the file from the project's ESLint
+      config.</step>
+    <step>Give every library component a design id: for each component file in the library
+      directory, `design-link.ts assign --project "$PWD" --name <Name> --file <path> --story-title <libraryTitle>/<Name>`,
+      then `design-link.ts validate --project "$PWD"`.</step>
+    <step>`project.ts detect` must now exit 0; if not, report what it says is missing.</step>
+    <step>Prove Storybook boots. First note whether `$PWD/.designer/` exists, because the next
+      command creates it. Then `storybook.ts ensure --run "$PWD/.designer/runs/init-check" --project "$PWD" --mode dev`,
+      then `storybook.ts release --run "$PWD/.designer/runs/init-check"`; when `$PWD/.designer/`
+      did not exist before `ensure`, write `$PWD/.designer/.gitignore` containing `*`. Exit 2
+      (including a Storybook that lists no stories): report its reason as the init's open item;
+      init is not done until a story serves.</step>
+    <step>Report the files written and the next steps: `/designer:create-style theme` to cut the
+      theme, `/designer:ui <brief>` to design. Say that the shadcn MCP tools load from the next
+      Claude Code session in this project.</step>
+  </steps>
+</action>
+
+<action name="theme">
+  <steps>
+    <step>`project.ts detect` must exit 0; otherwise say "run /designer:create-style init" and
+      stop.</step>
+    <step>With a tweakcn URL: make a run directory as /designer:ui does, then
+      `project.ts add <url> --run "$RUN_DIR"`. Exit 3 (refused): report the reason and stop.</step>
+    <step>`rules.ts --emit theme` prints the theme cut: the text steps and font families the
+      rules allow. Show the user which of the theme file's current text steps and families it
+      removes, ask once, then merge it into the theme file `.claude/designer.json` names.</step>
+    <step>`project.ts hints --phase theme`, and print each hint it returns.</step>
+    <step>`verify.ts --static-only --project "$PWD"` and report what the cut leaves to fix.</step>
+  </steps>
+</action>
+
+<action name="check">
+  <steps>
+    <step>`project.ts detect`, `project.ts registries`, `design-link.ts validate --project "$PWD"`
+      and `storybook.ts status --project "$PWD"`.</step>
+    <step>`rules.ts --print`, then `verify.ts --static-only --project "$PWD"`.</step>
+    <step>Report: setup state, enabled registries and any unapproved one in
+      `components.json`, design-id problems, the Storybook server, and the static findings
+      grouped by rule. Change nothing.</step>
+  </steps>
+</action>
+
+<no_action>
+  No action given: ask which of init, theme or check, saying what each does.
+</no_action>

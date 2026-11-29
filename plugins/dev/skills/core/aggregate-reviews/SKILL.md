@@ -48,7 +48,7 @@ THRESHOLDS:   the verdict rules, quoted verbatim by the dispatcher: each rule a 
               word and the condition that earns it, in the vocabulary of the reviewer
               whose reports these are. A code review quotes dev:reviewer's three
               lines; a plan review states Phase 3's own rule; a design review passes
-              the designer's percentage scale; a docs audit passes dev:docs' score
+              the designer's severity scale; a docs audit passes dev:docs' score
               bands; a /dev:fix patch vote passes fix.md's report-to-vote mapping and
               consensus rules.
 OUTPUT:       path of the consolidated report. You write exactly this one file.
@@ -102,13 +102,13 @@ wrong.
      and `dev:docs` write this. Its measure is its four counts, or, when the reviewer
      states a score and THRESHOLDS is over that score (`dev:docs`: `**Total Score**:
      N/52`), the score.
-   - **Design report**: a pixel-difference percentage and a severity word from
-     PASS | WARN | FAIL | CRITICAL (`Diff Percentage` and `Severity` rows of the Pixel
-     Diff Result table in `summary.md`, or the same two values in a slot's
-     `response-<slot>.md`). Findings, when semantic analysis ran, are keyed by category
-     or region (Colors, Typography, Spacing, Layout, Imagery, Content, States), each with
-     a severity. A pixel-only report has no findings and is still counted: the
-     percentage is its measure and the severity word is its verdict.
+   - **Design report**: a measured severity word from PASS | WARN | FAIL | CRITICAL and
+     a pixel-difference percentage (`Severity` and `Diff Percentage` rows of the table
+     that opens `summary.md`, or the same rows in a slot's `response-<slot>.md`; the
+     percentage is `n/a` for a single-screen review). Findings are its measured
+     differences, keyed by mark and element, and the judge's calls beside them. A
+     report with no differences is still counted: the severity word is its verdict and
+     its measure. A Severity of BLOCKED or ERROR measured nothing: it is no-verdict.
    - **Vote file**: `VERDICT: APPROVE|REJECT|ABSTAIN`, `CONFIDENCE`, `REGRESSION_RISK`,
      `PATCH_SCOPE_ASSESSMENT`, `KEY_ISSUES`. An explicit ABSTAIN is a counted vote that
      keeps its CONFIDENCE. Only `/dev:fix` Phase B sends these; see vote-shaped reviews.

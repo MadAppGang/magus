@@ -1,0 +1,17 @@
+{
+  "description": "SessionStart with matcher startup runs deps-check, carried by every plugin whose plugin.json declares requires (here: bun, which every designer script and the shadcn MCP launcher run under) and gated by scripts/check-hook-copies.ts; it prints only when a required tool is missing, once per session however many plugins need it. npm packages and Chromium are not in requires: Claude Code's plugin install provides the packages, and scripts/doctor.ts installs Chromium and anything that install left missing.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v bun >/dev/null 2>&1 && exec bun --env-file=/dev/null --config=/dev/null \"${CLAUDE_PLUGIN_ROOT}/hooks/deps-check.ts\" designer || exec sh \"${CLAUDE_PLUGIN_ROOT}/hooks/bun-missing.sh\" designer",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

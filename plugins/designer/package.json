@@ -7,11 +7,20 @@
     "compare": "bun scripts/compare.ts"
   },
   "dependencies": {
+    "axe-core": "4.14.1",
     "pixelmatch": "^5.3.0",
+    "playwright-core": "1.65.1",
     "pngjs": "^7.0.0",
-    "sharp": "^0.35.5"
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "shadcn": "4.23.1",
+    "sharp": "^0.35.5",
+    "typescript": "5.9.3"
   },
   "devDependencies": {
     "@types/pngjs": "^6.0.5"
+  },
+  "optionalDependencies": {
+    "tesseract.js": "7.0.0"
   }
 }

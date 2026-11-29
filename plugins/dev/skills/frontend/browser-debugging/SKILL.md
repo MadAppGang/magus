@@ -141,15 +141,17 @@ read `skills/frontend/design-system-guardrails/SKILL.md` before changing any sty
 tokens only, appearance inside the library component, no hex or arbitrary value at the
 call site — and check the diff with `/dev:design-system --changed`.
 
-For a pixel diff with an external vision verdict, the designer plugin's
-`/designer:review <reference> <implementation>` compares two local image files.
+For a measured comparison with an external vision verdict, the designer plugin's
+`/designer:review <reference> <implementation>` captures both sides itself and compares
+pixels, structure and computed layout. Each side may be an image file, an HTML file, a URL,
+a `story:<id>` or a `claude-design:` link; with one source it reviews a single screen.
 
 ## Screenshots as files
 
 Neither browser saves a screenshot to disk. claude-in-chrome returns the image to you (its
 ID only feeds `upload_image`); browser-use returns an image block and metadata. When a
-subagent, `/designer:review` or an external model needs a PNG, it has to come from
-elsewhere: the user, a design export, or the project's own tooling — a Playwright test's
+subagent or an external model needs a PNG, it has to come from elsewhere (`/designer:review`
+needs none: it captures a URL or HTML file itself): the user, a design export, or the project's own tooling — a Playwright test's
 `page.screenshot`, or the Playwright CLI's `screenshot` command, which opens a fresh
 browser without the user's login or the page's current state. Say which revision the file
 depicts. When no file exists, the consumer reports that no screenshot was supplied.

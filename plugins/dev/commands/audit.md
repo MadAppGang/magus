@@ -1,7 +1,7 @@
 ---
 name: audit
 description: "Structured quality audit — routes to specialist reviewers for code, UI, docs, security, or plugin quality"
-allowed-tools:  Agent, AskUserQuestion, Bash, Read, mcp__plugin_claudish_claudish__team, mcp__plugin_claudish_claudish__list_models, mcp__plugin_claudish_claudish__search_models, mcp__plugin_terminal_mux__open-pane, mcp__plugin_terminal_mux__send-keys, mcp__plugin_terminal_mux__watch-pane, mcp__plugin_terminal_mux__pane-state, mcp__plugin_terminal_mux__list-slots, mcp__plugin_terminal_mux__close-pane
+allowed-tools:  Agent, AskUserQuestion, Bash, Read, Write, mcp__plugin_claudish_claudish__team, mcp__plugin_claudish_claudish__list_models, mcp__plugin_claudish_claudish__search_models, mcp__plugin_terminal_mux__open-pane, mcp__plugin_terminal_mux__send-keys, mcp__plugin_terminal_mux__watch-pane, mcp__plugin_terminal_mux__pane-state, mcp__plugin_terminal_mux__list-slots, mcp__plugin_terminal_mux__close-pane
 ---
 
 <role>
@@ -148,8 +148,8 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, mcp__plugin_claudish_claudis
       | Scope | Agent | Contract lines in the prompt — and nothing else |
       |---|---|---|
       | code | `dev:reviewer` | `TARGET: <file paths from $ARGUMENTS, or BRANCH>` / `FOCUS: code` |
-      | ui, designer present | `designer:review` | its own inputs: `REFERENCE_SOURCE: <the reference named in $ARGUMENTS>` / `IMPL_SOURCE: <the implementation named in $ARGUMENTS>` / `OUTPUT_DIR: ${AUDIT_PATH}/claude-internal` |
-      | ui, designer absent | `dev:reviewer` | `TARGET: <component paths>` / `FOCUS: ui-degraded` — and tell the *user*, not the reviewer: "Designer plugin not installed; reviewing the UI from code only. For pixel-diff comparison, install designer@magus." |
+      | ui, designer present | `designer:review` | its own inputs: `REFERENCE_SOURCE: <the reference named in $ARGUMENTS>` (omitted when $ARGUMENTS names only one source: a single-screen review) / `IMPL_SOURCE: <the implementation named in $ARGUMENTS>` / `OUTPUT_DIR: ${AUDIT_PATH}/claude-internal` |
+      | ui, designer absent | `dev:reviewer` | `TARGET: <component paths>` / `FOCUS: ui-degraded` — and tell the *user*, not the reviewer: "Designer plugin not installed; reviewing the UI from code only. For a measured design review, install designer@magus." |
       | docs | `dev:docs` | "mode=analyze" in the prompt body — `mode` is not an Agent parameter and is silently dropped if passed as one — and `SESSION_PATH: ${AUDIT_PATH}`, which is where it writes its report |
       | security | `dev:reviewer` | `TARGET: <paths, or BRANCH>` / `FOCUS: security` |
       | plugin | `dev:reviewer` | `TARGET: <agent, command or skill paths>` / `FOCUS: plugin` |
@@ -225,9 +225,10 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, mcp__plugin_claudish_claudis
          `input_file` alone. Any other error is a panel with 0 ballots (step 3).
 
          **ui, designer present** — `designer:review` reads no `OUTPUT:` line.
-         It takes `OUTPUT_DIR` and writes its report, `summary.md`, into that
-         directory beside the images and JSON it measured. It creates that directory
-         itself only when it was given none, so make it before the dispatch:
+         It takes `OUTPUT_DIR`, writes the images and JSON it measured there, and
+         returns its report as text: Claude Code refuses a report file written by a
+         subagent, so this session writes `summary.md`. Make the directory before the
+         dispatch:
          ```bash
          mkdir -p "$AUDIT_PATH/claude-internal"
          ```
@@ -236,13 +237,21 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, mcp__plugin_claudish_claudis
            subagent_type: "designer:review",
            run_in_background: false,
            description: "Audit: ui — design review",
-           prompt: "REFERENCE_SOURCE: {the reference named in $ARGUMENTS — Figma URL, image path or browser URL}
-                    IMPL_SOURCE: {the implementation named in $ARGUMENTS — URL or image path}
+           prompt: "REFERENCE_SOURCE: {the reference named in $ARGUMENTS — image path, `.html` path or URL; omit this line when only one source is named}
+                    IMPL_SOURCE: {the implementation named in $ARGUMENTS — image path, `.html` path or URL}
                     OUTPUT_DIR: ${AUDIT_PATH}/claude-internal
-                    This is READ-ONLY analysis of the two sources named. Write only under OUTPUT_DIR."
+                    This is READ-ONLY analysis of the sources named. Write only under OUTPUT_DIR."
          )
          ```
-         The review is `${AUDIT_PATH}/claude-internal/summary.md`.
+         When it returns, write `${AUDIT_PATH}/claude-internal/summary.md` with the Write
+         tool: the returned text from its `# Design Review` heading to the end. That file is
+         the review. Pass the user's sources through unchanged. A return of BLOCKED or ERROR
+         (it says so in place of the metric rows, or its Severity row says so) is no
+         review: write no `summary.md`, even when the text carries a `# Design Review`
+         heading; this row then has zero reviews, and step 4's **No review** branch
+         handles it. A `story:` or
+         `claude-design:` source, or a Figma link, comes back BLOCKED: name
+         `/designer:review`, which resolves those sources itself.
 
          **docs** — `dev:docs` in analyze mode writes `analysis-report.md` under the
          `SESSION_PATH` it is given:
@@ -293,6 +302,14 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, mcp__plugin_claudish_claudis
 
       4. Consolidate. Count the row's reviews first.
 
+         **No review** (the ui, designer present row, when `designer:review` returned
+         BLOCKED or ERROR, so no `summary.md` was written) — nothing was measured, so there is
+         nothing to copy or aggregate. Write `${AUDIT_PATH}/consolidated.md` with the Write
+         tool: the agent's returned text unchanged, then a blank line,
+         `gate not met: ui — designer:review returned <BLOCKED|ERROR>: <its reason>`, and
+         `VERDICT: BLOCKED` or `VERDICT: ERROR`. Append the same `gate not met` line to
+         `${AUDIT_PATH}/gates.log`, relay `consolidated.md`, and stop this row.
+
          **One review** (`MODELS:` was none, the nested route, or every external slot failed) — do not
          dispatch dev:aggregator; aggregating one review can only subtract from it.
          Copy that review to `${AUDIT_PATH}/consolidated.md` unchanged, then append a
@@ -321,7 +338,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, mcp__plugin_claudish_claudis
          | Row | `REVIEWS:` | `THRESHOLDS:` — the reviewer's own scale, by reference |
          |---|---|---|
          | every `dev:reviewer` row | `${AUDIT_PATH}/claude-internal.md`, then `${AUDIT_PATH}/response-<slot>.md` per external slot that completed — never `slots.internal` (none when `MODELS:` was none) | the three lines under "Apply verdict thresholds" in `${CLAUDE_PLUGIN_ROOT}/agents/reviewer.md`, Phase 5 — PASS / CONDITIONAL / FAIL over severity counts |
-         | ui, designer present | `${AUDIT_PATH}/claude-internal/summary.md` | the four difference-percentage rows under `severity_thresholds` in `designer:review`'s agent file — PASS / WARN / FAIL / CRITICAL over the diff percentage |
+         | ui, designer present | `${AUDIT_PATH}/claude-internal/summary.md` | the PASS / WARN / FAIL / CRITICAL rows of the generated `severity_scale` block in `designer:review`'s agent file — over measured severity, the maximum across dimensions; BLOCKED and ERROR are no ballot |
          | docs | `${AUDIT_PATH}/analysis-report.md` | the four lines under "Determine verdict" in `${CLAUDE_PLUGIN_ROOT}/agents/docs.md`, Generate Report — PASS / GOOD / NEEDS_WORK / FAIL over the 52-point score |
 
          The aggregator emits the word the row's rule names — WARN for a design

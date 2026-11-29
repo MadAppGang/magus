@@ -1,7 +1,7 @@
 {
   "name": "designer",
-  "version": "0.14.0",
-  "description": "UI design validation. Compares a rendered screen against its reference by pixel diff, then reviews the result for spacing, hierarchy and design-system consistency.",
+  "version": "1.0.0",
+  "description": "Storybook-first UI design: designer:ui composes screens from shadcn library components with a story per state, designer:verify checks every iteration against one rule table, and designer:review measures a screen against its reference before a live-resolved vision model judges it.",
   "author": {
     "name": "Jack Rudenko",
     "email": "i@madappgang.com",
@@ -12,16 +12,17 @@
     "ui",
     "design",
     "design-review",
-    "pixel-diff",
-    "accessibility",
-    "usability",
-    "vision-model",
-    "artboards",
-    "design-tokens",
     "design-system",
-    "style-guide"
+    "storybook",
+    "shadcn",
+    "design-tokens",
+    "visual-regression",
+    "layout-lint",
+    "accessibility",
+    "vision-model",
+    "claude-design"
   ],
-  "category": "design",
+  "category": "development",
   "dependencies": [
     {
       "name": "claudish",
@@ -29,14 +30,25 @@
     }
   ],
   "skills": [
-    "./skills/compare",
-    "./skills/ui-analyse",
-    "./skills/design-references",
-    "./skills/ui-style-format",
-    "./skills/browser-use-integration",
-    "./skills/review-services"
+    "./skills/shadcn"
   ],
-  "compatibility": {
-    "claudeCode": ">=0.1.0"
+  "mcpServers": "./.mcp.json",
+  "requires": {
+    "schema": 2,
+    "bin": [
+      {
+        "name": "bun",
+        "check": [
+          "bun",
+          "--version"
+        ],
+        "install": [
+          {
+            "via": "bootstrap",
+            "tool": "bun"
+          }
+        ]
+      }
+    ]
   }
 }

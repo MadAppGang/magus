@@ -4,6 +4,107 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [designer 1.0.0] - 2026-11-29
+
+### Changed
+
+- **designer is rebuilt around Storybook and the project's own shadcn library.** `/designer:ui`
+  plans the screens, builds them from library components with a story for every component
+  state and screen state, and verifies each round until it passes or runs out of rounds
+  (`--max-iterations`, default 3). A new component is added to the library with its stories
+  and a design id, never inside a screen. `--implement`, `--review` and `--claude-design`
+  continue after a pass; `--verify` only verifies.
+- **Every round is checked by a separate verifier.** The new `designer:verify` agent runs on
+  Sonnet after every build and fix. `scripts/verify.ts` checks source, stories, design ids,
+  registry provenance, rendered styles, computed layout and axe per story, and writes one
+  `verify.json` per round. The verifier may clear only the findings the rule table marks as
+  needing judgement, with evidence the script re-checks; the command accepts only the
+  document for the current round. `bun scripts/rules.ts --print` prints every rule and limit.
+- **`/designer:review` measures before it judges.** Both sides are captured under one
+  contract (viewport, device pixel ratio, colour scheme) by Playwright's own Chromium, then
+  compared by pixels, SSIM, matched blocks and per-element computed properties. The measured
+  severity (PASS, WARN, FAIL or CRITICAL) is the verdict; a vision model, resolved live from
+  claudish's catalog and limited to image-capable models, judges the marked differences and
+  its call is shown beside the measured one. With one source it reviews a single screen for
+  usability and accessibility. Sources may be image files, HTML files, URLs, `story:<id>` or
+  `claude-design:` links.
+- **Untrusted pages are captured behind an egress proxy** that refuses local and private
+  addresses after DNS resolution and redirects, WebSockets included. Only the Storybook URL
+  the command resolved, and the project's own app files, are captured as trusted.
+- **`/designer:create-style` takes `init`, `theme` or `check`.** `init` sets a project up:
+  shadcn with the approved registries, Storybook 10 with the a11y, pseudo-states and coverage
+  addons, `.claude/designer.json`, an ESLint config generated from the rules, and a design id
+  for every library component. `theme` cuts the theme to the text steps and font families the
+  rules allow. `check` reports and changes nothing.
+- **Claude Design round trip.** `scripts/design-link.ts` builds a Claude Design system from
+  the library and theme, reads page edits back as token, variant and story changes, and
+  refuses a publish over edits it has not seen.
+- **shadcn is vendored as the plugin's one skill.** `designer:shadcn` is upstream's skill
+  (MIT, shadcn-ui/ui) with the CLI pinned; `sync-shadcn-skill.ts --check` proves the copy
+  matches its source record. The shadcn MCP server starts through the pinned CLI only in a
+  project with a `components.json`. Registry adds go through `scripts/project.ts add`, which
+  refuses registries the project has not approved.
+- The listing cost of designer's skills drops from 933 to 222 characters.
+
+### Removed
+
+- The `compare`, `ui-analyse`, `ui-style-format`, `design-references`, `review-services` and
+  `browser-use-integration` skills. Their work is done by the scripts and agents above.
+- `.claude/design-style.md`, reference-image management and the five reference design
+  systems. A project's style is its theme file and component library.
+- Capture through browser-use: capture and verification use Playwright's own Chromium.
+
+### Migration notes
+
+- designer now declares Bun. Chromium and any npm package Claude Code's install left
+  missing are installed once, into the plugin's data directory, by
+  `bun scripts/doctor.ts --fix`; the commands ask before running it.
+- `/designer:ui` builds in Storybook and needs a React + Tailwind v4 project with a
+  `cva`-style component library such as shadcn. It says why and stops on any other library;
+  `/designer:review` works on any stack. Run `/designer:create-style init` first.
+- A `.claude/design-style.md` from an earlier version is no longer read.
+
+---
+
+## [dev 9.9.2] - 2026-11-29
+
+### Changed
+
+- **`/dev:audit`'s UI scope follows designer 1.0.0's review contract.** It passes a single
+  source through as a single-screen review, reads the measured severity from the generated
+  severity scale in `designer:review`'s agent file, and reports a BLOCKED or ERROR review as
+  no ballot with a `gate not met` line. A Storybook story, a Claude Design link or a Figma
+  link comes back BLOCKED with `/designer:review` named, since only that command resolves
+  them.
+- The aggregator reads a design report by its measured severity, with the diff percentage
+  `n/a` for a single-screen review.
+- `frontend-implement`, `browser-debugging`, `/dev:interview`, `/dev:design-system`, the
+  browser-use knowledge file and the context-detection loadout rules describe designer as it
+  now is: no deleted skills, no `.claude/design-style.md`, `/designer:create-style init` to
+  set a project up, and the vendored shadcn skill loaded for frontend work in shadcn projects.
+- The coaching rules stop naming deleted designer skills and suggest `/designer:review` with
+  one or two sources.
+
+---
+
+## [setup 1.11.2] - 2026-11-29
+
+### Changed
+
+- `/setup:project` describes `designer@magus` as Storybook-first design on shadcn and a
+  measured review of a built screen against its reference.
+
+---
+
+## [browser-use 2.2.3] - 2026-11-29
+
+### Changed
+
+- The `debug-ui` skill points pixel comparison at `/designer:review`, which captures pages
+  itself, in place of a designer skill that no longer exists.
+
+---
+
 ## [madbench 0.13.3] - 2026-11-28
 
 ### Fixed

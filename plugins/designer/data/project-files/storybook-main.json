@@ -1,0 +1,52 @@
+{
+  "description": "What `/designer:create-style init` merges into a project's Storybook setup, after one question listing every file. `{{exempt}}` stands for each glob of `.claude/designer.json` `exempt` (the library files coverage instruments). The transform runs in Storybook builds only, because only Storybook calls `viteFinal`.",
+  "files": [
+    {
+      "source": "designer-source-tags.ts",
+      "target": ".storybook/designer-source-tags.ts"
+    }
+  ],
+  "mainTs": {
+    "imports": [
+      "import path from \"node:path\";",
+      "import { designerSourceTags } from \"./designer-source-tags.ts\";"
+    ],
+    "declarations": [
+      "const projectRoot = path.resolve(import.meta.dirname, \"..\");"
+    ],
+    "addons": [
+      "@storybook/addon-a11y",
+      "storybook-addon-pseudo-states",
+      {
+        "name": "@storybook/addon-coverage",
+        "options": {
+          "istanbul": {
+            "include": ["{{exempt}}"],
+            "exclude": ["**/*.stories.*"],
+            "forceBuildInstrument": true
+          }
+        }
+      }
+    ],
+    "viteFinal": [
+      "async viteFinal(viteConfig) {",
+      "\tviteConfig.plugins = [designerSourceTags({ root: projectRoot }), ...(viteConfig.plugins ?? [])];",
+      "\treturn viteConfig;",
+      "},"
+    ]
+  },
+  "devDependencies": {
+    "@storybook/addon-a11y": "{{storybook version}}",
+    "storybook-addon-pseudo-states": "{{storybook version}}",
+    "@storybook/addon-coverage": "3.0.2",
+    "magic-string": "0.30.21",
+    "typescript": "5.9.3"
+  },
+  "verifiedWith": {
+    "storybook": "10.6.9",
+    "@storybook/react-vite": "10.6.9",
+    "vite": "6.4.6",
+    "react": "19.3.1",
+    "tailwindcss": "4.3.5"
+  }
+}

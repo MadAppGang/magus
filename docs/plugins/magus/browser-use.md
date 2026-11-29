@@ -7,7 +7,7 @@ Full-platform browser automation through its own MCP server: navigation, clicks 
 
 | | |
 |---|---|
-| Version | `2.2.2` |
+| Version | `2.2.3` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 0 |
 | Subagents | 0 |

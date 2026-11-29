@@ -1,0 +1,224 @@
+{
+  "schema": "designer.registries/1",
+  "cli": {
+    "package": "shadcn",
+    "version": "4.23.1"
+  },
+  "registries": [
+    {
+      "id": "shadcn",
+      "namespace": null,
+      "url": null,
+      "homepage": "https://ui.shadcn.com",
+      "role": "base",
+      "default": "on",
+      "note": "The base library: primitives, blocks and charts. Built into the CLI.",
+      "snowflake": false,
+      "audit": {
+        "item": "alert",
+        "date": "2026-11-26",
+        "verifyStatic": "pass",
+        "findings": []
+      }
+    },
+    {
+      "id": "storybook",
+      "namespace": "@storybook",
+      "url": "https://registry.lloydrichards.dev/v3/radix/{name}.json",
+      "homepage": "https://github.com/lloydrichards/shadcn-storybook-registry",
+      "role": "stories",
+      "default": "on",
+      "note": "One story per core component plus token stories; the radix path matches a Radix components.json (base and aria paths exist for the other bases).",
+      "snowflake": false,
+      "audit": {
+        "item": "@storybook/button-story",
+        "date": "2026-11-26",
+        "verifyStatic": "pass",
+        "findings": []
+      }
+    },
+    {
+      "id": "coss",
+      "namespace": "@coss",
+      "url": "https://coss.com/ui/r/{name}.json",
+      "homepage": "https://coss.com/ui",
+      "role": "components",
+      "default": "on",
+      "note": "Component breadth on Base UI; a Radix project needs care mixing bases.",
+      "snowflake": false,
+      "audit": {
+        "item": "@coss/alert",
+        "date": "2026-11-26",
+        "verifyStatic": "pass",
+        "findings": []
+      }
+    },
+    {
+      "id": "tweakcn",
+      "namespace": null,
+      "url": "https://tweakcn.com/r/themes/{name}.json",
+      "homepage": "https://tweakcn.com",
+      "role": "themes",
+      "default": "on",
+      "note": "Themes only, installed by URL as registry:style; cut to the allowed values after install.",
+      "snowflake": false,
+      "audit": {
+        "item": "https://tweakcn.com/r/themes/amethyst-haze.json",
+        "date": "2026-11-26",
+        "verifyStatic": "pass",
+        "findings": [
+          "T1 src/index.css:60 serif (removed by the theme cut)"
+        ]
+      }
+    },
+    {
+      "id": "reui",
+      "namespace": "@reui",
+      "url": "https://reui.io/r/{style}/{name}.json",
+      "homepage": "https://reui.io",
+      "role": "components",
+      "default": "on",
+      "note": "Advanced components: data grid, filters, stepper.",
+      "snowflake": false,
+      "audit": {
+        "item": "@reui/stepper",
+        "date": "2026-11-26",
+        "verifyStatic": "pass",
+        "findings": []
+      }
+    },
+    {
+      "id": "diceui",
+      "namespace": "@diceui",
+      "url": "https://diceui.com/r/{style}/{name}.json",
+      "homepage": "https://www.diceui.com",
+      "role": "components",
+      "default": "on",
+      "note": "Accessible extras: sortable, combobox, tags input, data grid.",
+      "snowflake": false,
+      "audit": {
+        "item": "@diceui/combobox",
+        "date": "2026-11-26",
+        "verifyStatic": "pass",
+        "findings": []
+      }
+    },
+    {
+      "id": "tablecn",
+      "namespace": "@tablecn",
+      "url": "https://table-cn.vercel.app/r/{style}/{name}.json",
+      "homepage": "https://table-cn.vercel.app",
+      "role": "components",
+      "default": "off",
+      "note": "Off: its token audit failed on @tablecn/data-table (2026-11-26, 9 findings); on again only after a passing audit and the user's approval. TanStack data table with URL-synced filters.",
+      "snowflake": false,
+      "audit": {
+        "item": "@tablecn/data-table",
+        "date": "2026-11-26",
+        "verifyStatic": "fail",
+        "findings": [
+          "V1 src/components/data-table/column-color-palette.ts:5 oklch(",
+          "V1 src/components/data-table/column-color-palette.ts:6 oklch(",
+          "V1 src/components/data-table/column-color-palette.ts:7 oklch(",
+          "V1 src/components/data-table/column-color-palette.ts:8 oklch(",
+          "V1 src/components/data-table/column-color-palette.ts:9 oklch(",
+          "V1 src/components/data-table/column-color-palette.ts:10 oklch(",
+          "V1 src/components/data-table/column-color-palette.ts:11 oklch(",
+          "V1 src/components/data-table/column-color-palette.ts:12 oklch(",
+          "V1 src/components/ui/dialog.tsx:42 bg-black/50"
+        ]
+      }
+    },
+    {
+      "id": "data-table-filters",
+      "namespace": "@data-table-filters",
+      "url": "https://data-table.openstatus.dev/r/{name}.json",
+      "homepage": "https://data-table.openstatus.dev",
+      "role": "components",
+      "default": "off",
+      "note": "Off: its token audit failed on @data-table-filters/data-table (2026-11-26, 2 findings); on again only after a passing audit and the user's approval. Faceted filters, infinite scroll, row sheet.",
+      "snowflake": false,
+      "audit": {
+        "item": "@data-table-filters/data-table",
+        "date": "2026-11-26",
+        "verifyStatic": "fail",
+        "findings": [
+          "V1 src/components/ui/dialog.tsx:40 bg-black/50",
+          "V1 src/components/ui/drawer.tsx:37 bg-black/50"
+        ]
+      }
+    },
+    {
+      "id": "evilcharts",
+      "namespace": "@evilcharts",
+      "url": "https://evilcharts.com/r/{name}.json",
+      "homepage": "https://evilcharts.com",
+      "role": "components",
+      "default": "off",
+      "note": "Charts on shadcn chart tokens; off until its token audit passes and the user approves enabling it.",
+      "snowflake": false,
+      "audit": null
+    },
+    {
+      "id": "ai-elements",
+      "namespace": null,
+      "url": null,
+      "homepage": "https://ui.shadcn.com",
+      "role": "ai-chat",
+      "default": "on",
+      "note": "AI chat components shipped by the shadcn core registry; the default member of the ai-chat group.",
+      "snowflake": false,
+      "audit": {
+        "item": "@ai-elements/message",
+        "date": "2026-11-26",
+        "verifyStatic": "pass",
+        "findings": []
+      }
+    },
+    {
+      "id": "assistant-ui",
+      "namespace": "@assistant-ui",
+      "url": "https://r.assistant-ui.com/{name}.json",
+      "homepage": "https://www.assistant-ui.com",
+      "role": "ai-chat",
+      "default": "off",
+      "note": "AI chat primitives; chosen instead of AI Elements by designer.json aiChat, never beside it.",
+      "snowflake": false,
+      "audit": null
+    },
+    {
+      "id": "motion-primitives",
+      "namespace": "@motion-primitives",
+      "url": "https://motion-primitives.com/c/{name}.json",
+      "homepage": "https://www.motion-primitives.com",
+      "role": "motion",
+      "default": "opt-in",
+      "note": "Behaviour-only motion building blocks; adds the motion dependency.",
+      "snowflake": false,
+      "audit": null
+    },
+    {
+      "id": "magicui",
+      "namespace": "@magicui",
+      "url": "https://magicui.design/r/{name}",
+      "homepage": "https://magicui.design",
+      "role": "effects",
+      "default": "opt-in",
+      "note": "Animated marketing effects with bespoke gradients and keyframes; items live only in *.snowflake.* files.",
+      "snowflake": true,
+      "audit": null
+    }
+  ],
+  "groups": [
+    {
+      "id": "ai-chat",
+      "members": [
+        "ai-elements",
+        "assistant-ui"
+      ],
+      "default": "ai-elements",
+      "exclusive": true,
+      "configKey": "aiChat"
+    }
+  ]
+}

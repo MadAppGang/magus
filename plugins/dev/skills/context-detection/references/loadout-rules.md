@@ -175,7 +175,7 @@ A disabled plugin's paths do not resolve for the user, so naming one is a dead p
 | `code-search` | debugger, reviewer, architect | always — read-only investigation helps every one of them |
 | `terminal` | developer, qa-engineer, devops | its MCP server appears in `mcp.servers` |
 | `browser-use` | frontend-developer | its server appears in `mcp.servers` **and** `task.surfaces` includes `frontend` |
-| `designer` | frontend-developer | `task.kind == "ui_change"` |
+| `designer` | frontend-developer → `skills/shadcn/SKILL.md` (the vendored shadcn guidance, CLI pinned) | `task.kind == "ui_change"` **and** the project has a `components.json` |
 | `multimodel`, `claudish` | **orchestrator only** | never in an implementing loadout |
 | `madbench` | developer | the target repo is a bench harness |
 | `setup`, `stats`, `statusline` | none | workflow tooling, not implementation guidance |
@@ -264,7 +264,7 @@ failed auto-update.
 |---|---|---|
 | `new_subsystem` | an architecture **style** leaf for architect (mandatory); R2 extends to reviewer | — |
 | `bug_fix` | `discipline/systematic-debugging` for debugger — **unless the debugger already preloads it, which it does**, so in practice this adds the stack's own debugging knowledge instead | **the architecture block entirely.** `architecture` is `null` for a bug fix; this is invariant X3 in the schema |
-| `ui_change` | `frontend/design-system-guardrails` **mandatory**; the `designer` plugin for frontend | — |
+| `ui_change` | `frontend/design-system-guardrails` **mandatory**; the `designer` plugin's shadcn skill for frontend when the project uses shadcn | — |
 | `refactor` | `architecture/references/refactoring.md` for architect and reviewer | — |
 | `docs` | `documentation-standards` for the writing agent — **unless it is `docs`, which already preloads it, and it usually is**, so in practice this adds the repo's own documentation conventions (a discovered project skill, `CONTRIBUTING.md`) or the knowledge the document describes (`api-design.md` for an API reference) instead | most stack skills — a docs task does not need `error-handling` |
 | `ops` | stack-specific ops knowledge for devops — for a Bun repo, R9's `bunjs` production skill | — |

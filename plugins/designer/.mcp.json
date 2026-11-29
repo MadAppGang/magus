@@ -1,0 +1,6 @@
+{
+  "shadcn": {
+    "command": "bun",
+    "args": ["--env-file=/dev/null", "${CLAUDE_PLUGIN_ROOT}/scripts/shadcn-mcp.ts"]
+  }
+}

@@ -47,8 +47,7 @@
         "dev:worktree-lifecycle",
         "dev:systematic-debugging",
         "dev:verification-before-completion",
-        "designer:compare",
-        "designer:ui-analyse",
+        "designer:shadcn",
         "browser-use:core-api",
         "browser-use:web-scraping",
         "browser-use:navigation-patterns",
@@ -282,7 +281,7 @@
     },
     "category": "quality-assurance",
     "priority": 3,
-    "suggestion": "UI implementation detected (dev:frontend-developer) but no design review was performed.\n  `/designer:review` -- pixel-diff comparison against Figma or reference screenshots\n  `/designer:ui` -- creates artboards from a brief; `/designer:review` judges a built screen with pixel diff and an external vision model\n  Catching design drift early prevents rework. designer:compare shows pixel-level differences.",
+    "suggestion": "UI implementation detected (dev:frontend-developer) but no design review was performed.\n  `/designer:review <reference> <implementation>` -- measures the built screen against its reference (pixels, structure, computed layout), then a vision model judges the measured differences\n  `/designer:review <implementation>` -- single-screen usability and accessibility review\n  Catching design drift early prevents rework.",
     "suppress_after_sessions": 5
   },
   {

@@ -226,7 +226,7 @@ allowed-tools: Read, Write, Edit, Bash, Glob, Grep, AskUserQuestion, Skill
     | any repo | `dev@magus` | stack detection and specialist agent routing |
     | Bun or TypeScript | `bunjs@magus` | task-shaped Bun skills, zero listing cost |
     | Go | `go@magus` | go-tui skill for Charm-stack terminal UIs |
-    | React or any web UI | `designer@magus` | pixel-diff design validation |
+    | React or any web UI | `designer@magus` | Storybook-first design on shadcn, and measured review of a built screen against its reference |
     | browser automation or E2E | `browser-use@magus` | MCP tools that drive a real headless browser |
     | long-running processes, TDD, dev servers | `terminal@magus` | interactive terminal in tmux or herdr panes |
     | multi-model review wanted | `multimodel@magus` + `claudish@magus` | task-typed team runs (votes, research, plans, implementations) and delegation |

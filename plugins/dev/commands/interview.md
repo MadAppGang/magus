@@ -471,9 +471,9 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep
              Which design system should we follow?
              - Material Design 3
              - Apple HIG
-             - Tailwind UI / Shadcn
+             - Tailwind UI / Shadcn (the designer plugin's /designer:create-style init sets up shadcn and Storybook)
              - Ant Design
-             - Custom (will use the designer plugin's /designer:create-style)
+             - Custom
              - None / TBD
 
           4. **Example Apps / Inspiration**
@@ -494,7 +494,8 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep
         </step>
         <step>
           If Figma link provided:
-          - If designer@magus is installed, hand design assets to /designer:ui
+          - If designer@magus is installed, hand the brief to /designer:ui; a Figma frame
+            exported as PNG or HTML is a reference /designer:review can measure against
 
           If API spec path provided:
           - Read `${CLAUDE_PLUGIN_ROOT}/knowledge/backend/api-design.md`
@@ -746,7 +747,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep
           - /dev:dev {feature_name} - "To start implementing"
 
           If design assets collected:
-          - /designer:create-style - "To configure project design style" (designer plugin)
+          - /designer:create-style init - "To set the project up for designer: shadcn, Storybook and design ids" (designer plugin)
           - /designer:ui - "To design the screens the spec describes" (designer plugin)
 
           If complex architecture:
@@ -1100,7 +1101,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep
 
       PHASE 3: No existing assets, offer ultrathink for tech stack
         Ultrathink recommends: React + Bun + SQLite (for simplicity)
-        User requests Figma-first, offer the designer plugin's /designer:create-style
+        User requests design-first, offer the designer plugin's /designer:create-style init
 
       PHASE 4: Generate complete spec from scratch
         (Delegated to spec-writer agent)
@@ -1244,7 +1245,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep
 **Recommended Next Steps**:
 1. `/dev:dev {feature_name}` - Start implementation
 {if design_assets}
-2. `/designer:create-style` (designer plugin) - Configure project design style
+2. `/designer:create-style init` (designer plugin) - Set the project up for designer: shadcn, Storybook and design ids
 {end}
 {if complex_architecture}
 2. `/dev:architect {topic}` - Detailed technical design

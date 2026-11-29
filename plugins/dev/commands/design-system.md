@@ -21,7 +21,7 @@ Read `${CLAUDE_PLUGIN_ROOT}/skills/frontend/design-system-guardrails/SKILL.md` f
 <disambiguation>
   This command validates *system integrity* — are tokens, the component library,
   and variants the single source of truth?
-  - For pixel-diff comparison against a design spec, use `/dev:audit` → UI scope
+  - For a measured comparison against a reference design, use `/dev:audit` → UI scope
     (routes to the designer plugin).
   - For general code quality, use `/dev:audit` → code scope.
 </disambiguation>
