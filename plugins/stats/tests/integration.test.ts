@@ -62,16 +62,16 @@ import type {
 // Shared test helpers
 // ──────────────────────────────────────────────────────────────────────────────
 
-function makeTempDir(): string {
-  const dir = join(tmpdir(), `stats-integ-${randomUUID()}`);
-  mkdirSync(dir, { recursive: true });
-  return dir;
-}
-
 function today(offsetDays = 0): string {
   return new Date(Date.now() - offsetDays * 24 * 60 * 60 * 1000)
     .toISOString()
     .slice(0, 10);
+}
+
+function makeTempDir(): string {
+  const dir = join(tmpdir(), `stats-integ-${randomUUID()}`);
+  mkdirSync(dir, { recursive: true });
+  return dir;
 }
 
 function makeSession(
@@ -363,7 +363,7 @@ describe("Database: schema, CRUD, retention, queries", () => {
 
   test("getRecentSessions returns sessions ordered by date DESC", () => {
     const db = openDb(dbPath);
-    const dates = [today(5), today(3), today(1), today(6), today(2)];
+    const dates = [today(-4), today(-2), today(0), today(-5), today(-1)];
 
     for (let i = 0; i < dates.length; i++) {
       insertSession(db, makeSession(`s${i}`, "/test/project", dates[i]));
@@ -417,7 +417,7 @@ describe("Database: schema, CRUD, retention, queries", () => {
 
     // Old session (well beyond 90 days)
     insertSession(db, makeSession("old", "/test/project", "2024-01-01"));
-    // Recent session
+    // Recent session (use today so it's never stale)
     insertSession(db, makeSession("recent", "/test/project", today()));
 
     const { deletedCount } = deleteOldSessions(db, 90);
@@ -460,14 +460,15 @@ describe("Database: schema, CRUD, retention, queries", () => {
 
   test("getTopTools returns tools ranked by call count", () => {
     const db = openDb(dbPath);
-    insertSession(db, makeSession("s1", "/test/project", today()));
+    const d = today();
+    insertSession(db, makeSession("s1", "/test/project", d));
 
     const calls: ToolCallRecord[] = [
-      { tool_name: "Read", duration_ms: 10, success: true, activity_category: "research", timestamp: `${today()}T10:00:00.000Z` },
-      { tool_name: "Read", duration_ms: 20, success: true, activity_category: "research", timestamp: `${today()}T10:01:00.000Z` },
-      { tool_name: "Read", duration_ms: 15, success: true, activity_category: "research", timestamp: `${today()}T10:02:00.000Z` },
-      { tool_name: "Write", duration_ms: 30, success: true, activity_category: "coding", timestamp: `${today()}T10:03:00.000Z` },
-      { tool_name: "Bash", duration_ms: 100, success: true, activity_category: "other", timestamp: `${today()}T10:04:00.000Z` },
+      { tool_name: "Read", duration_ms: 10, success: true, activity_category: "research", timestamp: `${d}T10:00:00.000Z` },
+      { tool_name: "Read", duration_ms: 20, success: true, activity_category: "research", timestamp: `${d}T10:01:00.000Z` },
+      { tool_name: "Read", duration_ms: 15, success: true, activity_category: "research", timestamp: `${d}T10:02:00.000Z` },
+      { tool_name: "Write", duration_ms: 30, success: true, activity_category: "coding", timestamp: `${d}T10:03:00.000Z` },
+      { tool_name: "Bash", duration_ms: 100, success: true, activity_category: "other", timestamp: `${d}T10:04:00.000Z` },
     ];
     insertToolCalls(db, calls, "s1");
 
@@ -490,10 +491,10 @@ describe("Database: schema, CRUD, retention, queries", () => {
   test("getDurationTrend returns daily data in ASC date order", () => {
     const db = openDb(dbPath);
 
-    // Insert sessions on different dates (all within 14-day window)
+    // Insert sessions on different recent dates (relative to today so they never go stale)
     insertSession(db, makeSession("s1", "/test/project", today(-2)));
     insertSession(db, makeSession("s2", "/test/project", today(-1)));
-    insertSession(db, makeSession("s3", "/test/project", today()));
+    insertSession(db, makeSession("s3", "/test/project", today(0)));
 
     const trend = getDurationTrend(db, 14, "/test/project");
 
@@ -785,7 +786,7 @@ describe("Aggregator: staging file → SQLite integration", () => {
 
     // Write the parsed records to DB and verify counts
     const db = openDb(dbPath);
-    const metrics = makeSession("s-integ", "/test/project", today(), {
+    const metrics = makeSession("s-integ", "/test/project", "2026-03-26", {
       tool_calls: toolCallRecords,
     });
     insertSession(db, metrics);

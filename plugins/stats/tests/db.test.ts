@@ -54,14 +54,14 @@ describe("db", () => {
           duration_ms: 50,
           success: true,
           activity_category: "research",
-          timestamp: `${date}T10:00:00.000Z`,
+          timestamp: "2026-03-26T10:00:00.000Z",
         },
         {
           tool_name: "Write",
           duration_ms: 30,
           success: true,
           activity_category: "coding",
-          timestamp: `${date}T10:01:00.000Z`,
+          timestamp: "2026-03-26T10:01:00.000Z",
         },
       ],
       activity_counts: {
@@ -173,7 +173,7 @@ describe("db", () => {
     const db = openDb(dbPath);
 
     for (let i = 1; i <= 7; i++) {
-      const metrics = makeSession(`session-${i}`, "/test/project", today(i));
+      const metrics = makeSession(`session-${i}`, "/test/project", `2026-03-${String(i).padStart(2, "0")}`);
       insertSession(db, metrics);
     }
 
@@ -228,14 +228,14 @@ describe("db", () => {
   test("deleteOldSessions removes rows older than retention window", () => {
     const db = openDb(dbPath);
 
-    // Insert an old session well outside the 90-day retention window
-    const oldDate = "2025-01-01";
+    // Insert an old session (more than 90 days ago)
+    const oldDate = "2025-01-01"; // well outside 90 days
     const metrics = makeSession("old-session", "/test/project", oldDate);
     insertSession(db, metrics);
     insertToolCalls(db, metrics.tool_calls, "old-session");
 
-    // Insert a recent session
-    const recent = makeSession("recent-session");
+    // Insert a recent session (use today so it's never stale)
+    const recent = makeSession("recent-session", "/test/project", today());
     insertSession(db, recent);
 
     const { deletedCount } = deleteOldSessions(db, 90);
