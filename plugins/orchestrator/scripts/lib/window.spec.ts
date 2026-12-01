@@ -81,7 +81,7 @@ function defaultLaunchPrefix(name: string, colour: string): string {
 
 function expectLaunchLine(line: string, expectedCommand: string): void {
   // The warning's wording is free apart from the specified continuation notice.
-  const guard = /git\s+pull\s+--ff-only\s*&&\s*\{\s*!\s*command\s+-v\s+magus\s*>\s*\/dev\/null\s+2>&1\s*\|\|\s*magus\s+update\s*\|\|\s*echo\s+(?:"[^"\r\n]*continuing[^"\r\n]*"|'[^'\r\n]*continuing[^'\r\n]*')\s*;\s*\}\s*&&\s*/.source;
+  const guard = /git\s+pull\s+--ff-only\s*&&\s*\{\s*!\s*command\s+-v\s+magus\s*>\s*\/dev\/null\s+2>&1\s*\|\|\s*magus\s+sync\s*\|\|\s*echo\s+(?:"[^"\r\n]*continuing[^"\r\n]*"|'[^'\r\n]*continuing[^'\r\n]*')\s*;\s*\}\s*&&\s*/.source;
 
   expect(line).toMatch(new RegExp("^" + guard + expectedCommand + "\\s*$"));
 }

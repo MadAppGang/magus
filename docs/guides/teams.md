@@ -4,7 +4,7 @@ Enabling the same plugins on two machines does not give you the same setup. A pl
 declare binaries its MCP server shells out to, CLI tools, skills, and environment variables.
 Miss one and the plugin loads, shows up in the list, and silently does nothing.
 
-A **profile** is the whole closure written down: marketplaces, pinned plugins, MCP servers,
+A **profile** is the whole closure written down: marketplaces, plugins, MCP servers,
 CLI tools, skills, settings, and which environment variables are required. Commit it, and a
 teammate reproduces your setup with one command.
 
@@ -44,10 +44,10 @@ Everyone else, forever after:
 
 ```bash
 git clone <repo> && cd <repo>
-magus install
+magus sync
 ```
 
-That registers the marketplaces, installs the pinned plugins, installs the binaries those
+That registers the marketplaces, installs the plugins, installs the binaries those
 plugins declare plus the profile's CLI tools, installs the skills, prompts for any required
 environment variables, and activates the profile.
 
@@ -78,7 +78,7 @@ Only the manifest. Everything else is generated, like `node_modules`.
 | `.claude/settings.local.json` | no, gitignored | you — **credentials live here** |
 
 Because the config files are generated, one developer on `frontend` and another on `backend`
-produce no git diff between them. `magus install` and `magus profile switch` add the
+produce no git diff between them. `magus sync` and `magus profile switch` add the
 generated paths to `.gitignore` for you.
 
 If one of them was committed before, a `.gitignore` line does not untrack it. magus writes it
@@ -123,11 +123,11 @@ Three things are worth knowing when you read a diff:
 marketplace — `dev@magus` — and magus registers the ones it ships with. The block only
 appears for a marketplace it does not know, or to point a name at a fork.
 
-**`env` names variables, never values.** `magus install` prompts for them and writes them
+**`env` names variables, never values.** `magus sync` prompts for them and writes them
 to `.claude/settings.local.json`, which is personal and gitignored. Credentials never enter
 the manifest.
 
-Set `"strictVersions": true` at the top level to make `install --check` fail on any version
+Set `"strictVersions": true` at the top level to make `magus sync --check` fail on any version
 drift, rather than reporting it.
 
 ## Binaries come with the plugin
@@ -150,7 +150,8 @@ target is gone, so magus follows the link and checks executability rather than t
 ## More than one profile per repo
 
 ```bash
-magus install              # install every profile's plugins, keep (or pick) the active one
+magus sync                 # install the active profile's plugins
+magus sync backend         # make backend active, then install its plugins
 magus profile list         # ● marks the active one
 magus profile switch backend
 magus profile show backend
@@ -187,7 +188,7 @@ meantime, both survive.
 Editing a skill magus installed makes it yours: magus stops managing it, removes it from the
 profile, and tells you to commit it as a custom skill.
 
-`magus install`, `magus update` and the TUI's update key finish by checking that Claude Code
+`magus sync` and the TUI's update key finish by checking that Claude Code
 will load the version they just installed. Other checkouts of the same repository can leave
 records that make it load an older one; when that happens magus moves them forward in the same
 run and says so, or reports the plugin as failed if it cannot.
@@ -195,11 +196,12 @@ run and says so, or reports the plugin as failed if it cannot.
 ## Keeping CI honest
 
 ```bash
-magus install --check
+magus sync --check
 ```
 
-Reports plugins whose installed version differs from the pin, and writes nothing. With
-`"strictVersions": true` such a mismatch fails the check. `magus doctor` also exits non-zero on a problem.
+Writes nothing, and fails when anything the active profile declares is missing or behind.
+With `"strictVersions": true`, a plugin installed at a version other than the profile's
+fails it too. `magus doctor` also exits non-zero on a problem.
 
 ## Skills you commit
 

@@ -23,8 +23,8 @@ bun add -g magus-cli
 magus
 ```
 
-For a team, pin the plugins in `.claude/profiles.json` and everyone runs
-`magus install` — see [Teams and profiles](../guides/teams.md).
+For a team, list the plugins in `.claude/profiles.json` and everyone runs
+`magus sync` — see [Teams and profiles](../guides/teams.md).
 
 ## The same name on two marketplaces
 

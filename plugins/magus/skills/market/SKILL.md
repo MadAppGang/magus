@@ -11,9 +11,9 @@ A company marketplace is the team's own Claude Code plugin marketplace on GitHub
 opens a pull request), and moves this machine's installs. Your job is to drive the verbs,
 get the user's consent on the exact plan, and report the result.
 
-**Not this skill:** "update my plugins", "update magus", "get the latest plugins" — that
-is `magus update`, which installs what the project's profile declares. Teammates receive
-published changes the same way.
+**Not this skill:** "update my plugins", "get the latest plugins" — that is `magus sync`,
+which installs what the project's profile declares; teammates receive published changes
+the same way. "Update magus" is `magus update`, which updates the magus tool itself.
 
 ## Rules
 
@@ -29,7 +29,7 @@ published changes the same way.
 ## 1. Check magus
 
 Run `magus --version`. The `market` command needs magus 7.14.0 or later. Older → tell the
-user to run `magus upgrade`, and stop.
+user to update magus (`magus upgrade` on magus 7), and stop.
 
 ## 2. Pick the verb
 
@@ -100,4 +100,4 @@ From the final JSON, in plain words:
 - `localCopy` — removed, kept or created, with its `reason`. A removed project copy is a
   deletion under `.claude/skills/` to commit.
 - "Takes effect in new sessions, or after /reload-plugins."
-- Teammates get it with `magus update` in a project whose profile includes the plugin.
+- Teammates get it with `magus sync` in a project whose profile includes the plugin.

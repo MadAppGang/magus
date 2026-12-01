@@ -71,7 +71,7 @@ The tracker, its four actions and the script below are specified in the "Tracker
    launcher follows the answer triage stored. Set `ORCHESTRATOR_MULTIPLEXER=tmux` (or `herdr`)
    only when the user asks for the other one.
 
-   The window runs `git pull --ff-only`, then `magus update` when magus is installed, then
+   The window runs `git pull --ff-only`, then `magus sync` when magus is installed, then
    starts Claude Code in a new worktree. The call first waits, up to 16 minutes, while another
    start in the same checkout holds the lock, and returns once the window is open. A detached
    second stage waits for Claude Code to come up, releases the lock, types the prompt, and

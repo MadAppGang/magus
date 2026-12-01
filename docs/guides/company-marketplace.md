@@ -9,7 +9,7 @@ You manage it with the `magus market` commands, or on its own screens with `magu
 Every change shows its plan first and asks before it writes anything. `magus market --help`
 lists every command, flag and exit code.
 
-You need magus 7.13.0 or later (`magus upgrade`) and the GitHub CLI, signed in
+You need magus 7.13.0 or later (`magus sync`) and the GitHub CLI, signed in
 (`gh auth login`).
 
 ## Create or connect one
@@ -144,7 +144,7 @@ plan and asks again.
 **Protected branch.** When the marketplace's main branch only accepts pull requests, or you
 have no write access but can fork, magus opens a pull request instead and prints its link.
 A pull request moves no install and keeps your local copy. Once it is merged, the new
-version reaches everyone through `magus update`.
+version reaches everyone through `magus sync`.
 
 **Signed out.** magus says GitHub sign-in is needed and names the command to run.
 
@@ -156,9 +156,9 @@ receive every other plugin:
 1. Install one of the marketplace's plugins at **PROJECT** scope in the project (or save a
    project profile in magus).
 2. Commit `.claude/profiles.json`.
-3. Each teammate runs `magus update` in that project.
+3. Each teammate runs `magus sync` in that project.
 
-`magus update` adds the marketplace to their machine, installs its plugins, and from then
+`magus sync` adds the marketplace to their machine, installs its plugins, and from then
 on brings them to every newly published version, however recently it was published.
 magus tells them once that it now treats the marketplace as a company marketplace.
 

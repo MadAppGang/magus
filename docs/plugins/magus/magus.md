@@ -3,11 +3,11 @@
 
 # magus
 
-Teaches the magus CLI and TUI: profiles and scopes, install, update and upgrade, doctor, per-subagent model routing, every TUI tab, what to commit to git, and company plugin marketplaces. Answers from the real commands and drives magus market to publish skill edits.
+Teaches the magus CLI and TUI: profiles and scopes, sync and update, doctor, per-subagent model routing, every TUI tab, what to commit to git, and company plugin marketplaces. Answers from the real commands and drives magus market to publish skill edits.
 
 | | |
 |---|---|
-| Version | `1.1.1` |
+| Version | `1.2.0` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 0 |
 | Subagents | 0 |
@@ -26,7 +26,7 @@ marketplace if you do not have it, and installs what the plugin needs to actuall
 binaries, MCP servers, CLI tools.
 
 For a team, press `s` to save your plugins as a profile and commit it. Everyone else runs
-`magus install` — see [Teams and profiles](../../guides/teams.md).
+`magus sync` — see [Teams and profiles](../../guides/teams.md).
 
 Prefer to do it by hand? [Installing Magus](../../guides/install.md) has the manual path.
 
@@ -38,7 +38,7 @@ Prefer to do it by hand? [Installing Magus](../../guides/install.md) has the man
 
 | Skill | What it covers |
 |---|---|
-| `magus:magus` — [6 more docs](./magus-magus.md) | Explains magus - profiles, install/update/upgrade, doctor, model routing, TUI tabs, git, the alias, styles. Use when the user asks how magus works or what a magus command or tab does. |
+| `magus:magus` — [6 more docs](./magus-magus.md) | Explains magus - profiles, sync/update, doctor, model routing, TUI tabs, git, the alias, styles. Use when the user asks how magus works or what a magus command or tab does. |
 | `magus:market` | Publishes skill edits and manages plugins in the company plugin marketplace with magus market. |
 
 ## Source

@@ -37,7 +37,7 @@ session that clears a wait tells the waiter at once. The rules are in
 - Claude Code with function-hooks modules, for the status band only. An engine without them
   refuses the module and loads the rest of the plugin.
 
-`magus update` runs in the new window only when `magus` is installed; without it the step
+`magus sync` runs in the new window only when `magus` is installed; without it the step
 is skipped.
 
 ## Start
@@ -54,7 +54,7 @@ is skipped.
    do not start children yourself.
 
 Starts are one at a time per checkout: the window runs `git pull --ff-only`, the optional
-`magus update` and the worktree creation on the same main checkout. The launcher holds a
+`magus sync` and the worktree creation on the same main checkout. The launcher holds a
 lock per checkout, so a second start waits for the first.
 
 ## Trackers
@@ -236,7 +236,7 @@ window or tab.
 `scripts/ticket-window.ts` opens the window or tab and types one line into its shell:
 
 ```
-git pull --ff-only && { magus update, when magus is installed } && <launch>
+git pull --ff-only && { magus sync, when magus is installed } && <launch>
 ```
 
 Inside tmux it opens a window in the current session; inside herdr, a tab in the current

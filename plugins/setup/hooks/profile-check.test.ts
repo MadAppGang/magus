@@ -144,10 +144,10 @@ describe("profileCheck(dir)", () => {
     expect(profileCheck(child)).toBeNull();
   });
 
-  test("systemMessage names `magus update` and no internal files or paths", async () => {
+  test("systemMessage names `magus sync` and no internal files or paths", async () => {
     const dir = await unconfiguredProject();
     const { systemMessage } = profileCheck(dir)!;
-    expect(systemMessage).toContain("magus update");
+    expect(systemMessage).toContain("magus sync");
     for (const forbidden of ["settings.json", ".mcp.json", "active.json", ".claude/"]) {
       expect(systemMessage).not.toContain(forbidden);
     }
@@ -176,7 +176,7 @@ describe("profile-check.ts as a script", () => {
     const parsed = JSON.parse(stdout);
     expect(typeof parsed.systemMessage).toBe("string");
     expect(parsed.systemMessage.trim().length).toBeGreaterThan(0);
-    expect(parsed.systemMessage).toContain("magus update");
+    expect(parsed.systemMessage).toContain("magus sync");
     expect(parsed.hookSpecificOutput).toBeDefined();
     expect(parsed.hookSpecificOutput.hookEventName).toBe("SessionStart");
     expect(typeof parsed.hookSpecificOutput.additionalContext).toBe("string");
@@ -198,7 +198,7 @@ describe("profile-check.ts as a script", () => {
     expect(exitCode).toBe(0);
     const parsed = JSON.parse(stdout);
     expect(parsed.hookSpecificOutput.hookEventName).toBe("SessionStart");
-    expect(parsed.systemMessage).toContain("magus update");
+    expect(parsed.systemMessage).toContain("magus sync");
   });
 
   test("configured folder: empty stdout, exit 0", async () => {

@@ -7,7 +7,7 @@ Universal development assistant. Detects the project stack and routes work to sp
 
 | | |
 |---|---|
-| Version | `9.9.2` |
+| Version | `9.9.3` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 17 |
 | Subagents | 12 |
@@ -117,7 +117,7 @@ marketplace if you do not have it, and installs what the plugin needs to actuall
 binaries, MCP servers, CLI tools.
 
 For a team, press `s` to save your plugins as a profile and commit it. Everyone else runs
-`magus install` — see [Teams and profiles](../../guides/teams.md).
+`magus sync` — see [Teams and profiles](../../guides/teams.md).
 
 Prefer to do it by hand? [Installing Magus](../../guides/install.md) has the manual path.
 

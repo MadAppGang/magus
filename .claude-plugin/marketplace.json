@@ -15,7 +15,7 @@
       "name": "code-search",
       "source": "./plugins/code-search",
       "description": "Read-only code search and investigation behind one stable tool surface. Finds code by meaning or structure, traces callers, callees and blast radius, and dispatches an analyze agent for deep dives. The search engine is named in project settings and is swappable.",
-      "version": "8.9.0",
+      "version": "8.9.1",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -37,6 +37,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "8.9.1",
+          "date": "2026-12-01",
+          "kinds": [
+            "Changed"
+          ],
+          "summary": "Setup's remedy for a project with no active profile names magus sync"
+        },
         {
           "version": "8.9.0",
           "date": "2026-11-26",
@@ -68,11 +76,6 @@
             "Added"
           ],
           "summary": "A new git worktree starts with code-search already set up"
-        },
-        {
-          "version": "8.6.2",
-          "date": "2026-10-21",
-          "summary": "A session claudish started no longer stops on the setup question. The offer is skipped where\u2026"
         }
       ]
     },
@@ -281,7 +284,7 @@
       "name": "dev",
       "source": "./plugins/dev",
       "description": "Universal development assistant. Detects the project stack and routes work to specialist agents for architecture, implementation, debugging, review and research, enforcing design-system guardrails on every UI change.",
-      "version": "9.9.2",
+      "version": "9.9.3",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -321,6 +324,14 @@
       "strict": true,
       "releases": [
         {
+          "version": "9.9.3",
+          "date": "2026-12-01",
+          "kinds": [
+            "Changed"
+          ],
+          "summary": "The team gate's CLI-session reference names magus sync"
+        },
+        {
           "version": "9.9.2",
           "date": "2026-11-29",
           "kinds": [
@@ -351,14 +362,6 @@
             "Fixed"
           ],
           "summary": "dev no longer brings the mnemex plugin with it"
-        },
-        {
-          "version": "9.8.1",
-          "date": "2026-11-21",
-          "kinds": [
-            "Fixed"
-          ],
-          "summary": "The team-gate skill names SHAPE_MISMATCH beside FAILED and EMPTY as a slot that is not a ballot"
         }
       ]
     },
@@ -557,7 +560,7 @@
       "name": "setup",
       "source": "./plugins/setup",
       "description": "Project setup jobs in one plugin. Investigates a repository and provisions it \u2014 plugins, tools, framework best-practice references, and a seeded knowledge base \u2014 then installs the adaptive statusline and indexes every skill reachable from the project into browsable markdown.",
-      "version": "1.11.2",
+      "version": "1.11.3",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -577,6 +580,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "1.11.3",
+          "date": "2026-12-01",
+          "kinds": [
+            "Changed"
+          ],
+          "summary": "The notice for a folder whose profile is not set up, such as a fresh git worktree, names magus\u2026"
+        },
         {
           "version": "1.11.2",
           "date": "2026-11-29",
@@ -608,22 +619,14 @@
             "Added"
           ],
           "summary": "The market skill publishes skill edits to the company plugin marketplace (MTL-452)"
-        },
-        {
-          "version": "1.9.0",
-          "date": "2026-11-10",
-          "kinds": [
-            "Changed"
-          ],
-          "summary": "The status line takes light or dark from Claude Code's own theme"
         }
       ]
     },
     {
       "name": "magus",
       "source": "./plugins/magus",
-      "description": "Teaches the magus CLI and TUI: profiles and scopes, install, update and upgrade, doctor, per-subagent model routing, every TUI tab, what to commit to git, and company plugin marketplaces. Answers from the real commands and drives magus market to publish skill edits.",
-      "version": "1.1.1",
+      "description": "Teaches the magus CLI and TUI: profiles and scopes, sync and update, doctor, per-subagent model routing, every TUI tab, what to commit to git, and company plugin marketplaces. Answers from the real commands and drives magus market to publish skill edits.",
+      "version": "1.2.0",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -641,6 +644,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "1.2.0",
+          "date": "2026-12-01",
+          "kinds": [
+            "Changed"
+          ],
+          "summary": "The magus skill teaches two verbs: magus sync for the project's plugins, tools and env, and\u2026"
+        },
         {
           "version": "1.1.1",
           "date": "2026-11-23",
@@ -988,7 +999,7 @@
       "name": "orchestrator",
       "source": "./plugins/orchestrator",
       "description": "Runs ticket work as three levels of Claude Code sessions: triage owns tickets and the plan, a manager per ticket works in its own tmux window or herdr tab and worktree, children in panes beside it. A status band lists them; a guard keeps ticket changes with triage. Needs bun, git, tmux or herdr.",
-      "version": "0.7.1",
+      "version": "0.7.2",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -1006,6 +1017,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "0.7.2",
+          "date": "2026-12-01",
+          "kinds": [
+            "Changed"
+          ],
+          "summary": "A new ticket tab runs magus sync instead of magus update before Claude Code starts. It needs\u2026"
+        },
         {
           "version": "0.7.1",
           "date": "2026-11-25",
@@ -1039,14 +1058,6 @@
             "Fixed"
           ],
           "summary": "The status band says what each session is doing and what it waits on"
-        },
-        {
-          "version": "0.4.3",
-          "date": "2026-11-18",
-          "kinds": [
-            "Fixed"
-          ],
-          "summary": "The status band no longer keeps several CPU cores busy"
         }
       ]
     },

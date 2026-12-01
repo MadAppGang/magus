@@ -7,7 +7,7 @@ Runs ticket work as three levels of Claude Code sessions: triage owns tickets an
 
 | | |
 |---|---|
-| Version | `0.7.1` |
+| Version | `0.7.2` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 1 |
 | Subagents | 0 |
@@ -26,7 +26,7 @@ marketplace if you do not have it, and installs what the plugin needs to actuall
 binaries, MCP servers, CLI tools.
 
 For a team, press `s` to save your plugins as a profile and commit it. Everyone else runs
-`magus install` — see [Teams and profiles](../../guides/teams.md).
+`magus sync` — see [Teams and profiles](../../guides/teams.md).
 
 Prefer to do it by hand? [Installing Magus](../../guides/install.md) has the manual path.
 

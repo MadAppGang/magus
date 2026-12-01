@@ -125,7 +125,7 @@ describe("project layer in a magus-profiled project: refusals and failures", () 
     expect(readSettings(s.projectSettings)["code-search"]).toBeUndefined();
   });
 
-  test("no active-profile marker: profile_not_active naming magus update; magus never runs", () => {
+  test("no active-profile marker: profile_not_active naming magus sync; magus never runs", () => {
     const s = profiledSite();
     fakeMagus(s, "render");
     rmSync(join(s.project, ".claude", "profiles", "active.json"));
@@ -133,7 +133,7 @@ describe("project layer in a magus-profiled project: refusals and failures", () 
     const output = cli(s, ["configure", "codegraph", "--layer", "project"]);
     expect(output.exitCode).toBe(1);
     expect(output.json.failure.code).toBe("profile_not_active");
-    expect(output.json.failure.remedy).toContain("magus update");
+    expect(output.json.failure.remedy).toContain("magus sync");
     expect(bytes(s.profiles)).toBe(profilesBefore);
     assertNotExecuted(s);
   });

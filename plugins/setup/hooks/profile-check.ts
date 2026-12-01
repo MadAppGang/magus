@@ -8,7 +8,7 @@
  * settings magus generates are git-ignored, so git never gives them to a worktree, and
  * Claude Code reads only the settings of the folder it starts in. `setup@magus` is the
  * magus plugin users install at USER scope, so it is the one that still loads there and
- * can point at the fix: `magus update` in that folder.
+ * can point at the fix: `magus sync` in that folder.
  *
  * The condition, checked in the project folder only (never its parents — a subfolder
  * without its own manifest is a deliberate choice):
@@ -40,7 +40,7 @@ const WATCHDOG_MS = 4_000;
 // states the folder's state and never claims what this session loaded.
 const SYSTEM_MESSAGE =
   "This project's plugins are not set up in this folder. Claude Code started inside it gets only " +
-  "your USER plugins. Run `magus update` in this folder to set them up.";
+  "your USER plugins. Run `magus sync` in this folder to set them up.";
 
 const ADDITIONAL_CONTEXT =
   "This folder declares magus profiles, but none is set up in it, so this project's plugins are " +
@@ -49,7 +49,7 @@ const ADDITIONAL_CONTEXT =
   "--worktree behaves this way), so a delegating command can fail partway. Before starting any " +
   "command that delegates to a plugin agent, check that the agent type it needs is available. If a " +
   "magus agent, skill, command or MCP tool is not found or answers `Unknown skill`, this is the " +
-  "cause: do not search for it or work around it. Tell the user to run `magus update` in this " +
+  "cause: do not search for it or work around it. Tell the user to run `magus sync` in this " +
   "folder, then restart Claude Code here.";
 
 function errorCode(error: unknown): string | undefined {

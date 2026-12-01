@@ -702,7 +702,7 @@ function profileTarget(
     return refuse({
       code: "profile_not_active",
       message: "This project uses magus profiles, but no profile is active in this checkout; nothing was written.",
-      remedy: `Run magus update in ${ctx.projectDir}, then run this again.`,
+      remedy: `Run magus sync in ${ctx.projectDir}, then run this again.`,
       path: markerPath,
     });
   }

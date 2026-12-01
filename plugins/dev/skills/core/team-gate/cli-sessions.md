@@ -213,7 +213,7 @@ the line sits unsubmitted.
    `@dev:reviewer · <cwd>`. A log that contains `--agent 'dev:reviewer' not found` instead
    is FAILED `agent_not_loaded` at once, in step 4 or here, whatever `foregroundCmd` says:
    claude printed that and exited 1 within seconds when dev was not installed in `<repo>`.
-   Either way the report names the fix, run `magus update` in `<repo>`.
+   Either way the report names the fix, run `magus sync` in `<repo>`.
 
 **Read the tty log, never the pane.** Strip its escape codes first:
 `perl -pe 's/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/\e\][^\a]*\a//g' <tty log>`. `capture-pane`

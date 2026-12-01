@@ -4,6 +4,87 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [magus 8.0.0] - 2026-12-01
+
+### Changed
+
+- **`magus sync` replaces both `magus install` and the plugin-updating `magus update`.** It
+  adds the marketplaces the active profile names, installs what the profile declares and
+  this machine lacks, advances anything behind the version its marketplace publishes,
+  installs the tools its plugins require, and asks for required env values.
+  `magus sync <profile>` makes that profile active first. `--check`, `--dry-run` and
+  `--yes` work as they did on `magus update`.
+- **`magus update` now updates magus itself, and replaces `magus upgrade`.** It takes no
+  arguments: `magus update` with any argument stops with exit 2 and names `magus sync`, so
+  a script still running `magus update --check` fails instead of updating magus.
+- **`magus install` and `magus upgrade` are removed, with no alias.** Like any word magus
+  does not know, they now open the TUI. Scripts and CI jobs that call them must change.
+- `designer:ui` no longer gets the vision-model routing: it reads no images, so model
+  presets route it like any other agent.
+
+### Fixed
+
+- `magus sync --dry-run` in a project with no profiles exits 0, as its help says, and a
+  read-only `magus sync` (`--check` or `--dry-run`) no longer writes magus's model catalog
+  cache.
+
+### Migration notes
+
+- CI gate: `magus install --check` and `magus update --check` become `magus sync --check`.
+- Unattended setup: `magus install --yes` and `magus update --yes` become
+  `magus sync --yes`. A project with several profiles and no declared default names one:
+  `magus sync <profile> --yes`.
+- Updating magus: `magus upgrade` becomes `magus update`. An older magus has no
+  `magus update` that updates itself, so on 7.x run `magus upgrade` once to reach 8.0.0.
+- `magus sync` with no argument covers the active profile only; run it again after
+  `magus profile switch`.
+
+---
+
+## [magus plugin 1.2.0] - 2026-12-01
+
+### Changed
+
+- The magus skill teaches two verbs: `magus sync` for the project's plugins, tools and env,
+  and `magus update` for magus itself. `magus install` and `magus upgrade` are gone in
+  magus 8.0.0, and the market skill names `magus sync` where it named them.
+
+---
+
+## [setup 1.11.3] - 2026-12-01
+
+### Changed
+
+- The notice for a folder whose profile is not set up, such as a fresh git worktree, names
+  `magus sync`, which replaced `magus update` for that job in magus 8.0.0.
+
+---
+
+## [orchestrator 0.7.2] - 2026-12-01
+
+### Changed
+
+- A new ticket tab runs `magus sync` instead of `magus update` before Claude Code starts.
+  It needs magus 8.0.0 or later: on magus 7.x, run `magus upgrade` once first.
+
+---
+
+## [code-search 8.9.1] - 2026-12-01
+
+### Changed
+
+- Setup's remedy for a project with no active profile names `magus sync`.
+
+---
+
+## [dev 9.9.3] - 2026-12-01
+
+### Changed
+
+- The team gate's CLI-session reference names `magus sync`.
+
+---
+
 ## [designer 1.0.0] - 2026-11-29
 
 ### Changed

@@ -2,11 +2,11 @@
 
 # `magus:magus`
 
-Explains magus - profiles, install/update/upgrade, doctor, model routing, TUI tabs, git, the alias, styles. Use when the user asks how magus works or what a magus command or tab does.
+Explains magus - profiles, sync/update, doctor, model routing, TUI tabs, git, the alias, styles. Use when the user asks how magus works or what a magus command or tab does.
 
 Part of [`magus`](./magus.md).
 
-**6 reference documents, about 413 lines.**
+**6 reference documents, about 415 lines.**
 
 The skill itself does not contain them. It reads your question and names the one or two
 worth opening — which is the point, because loading everything below to answer one
@@ -17,10 +17,10 @@ question would cost more than the answer is worth.
 | Document | Covers | Lines |
 |---|---|---|
 | [`alias-and-styles.md`](https://github.com/MadAppGang/magus/blob/main/plugins/magus/skills/magus/references/alias-and-styles.md) | The Alias and Styles tabs | 44 |
-| [`commands.md`](https://github.com/MadAppGang/magus/blob/main/plugins/magus/skills/magus/references/commands.md) | install, update, upgrade, doctor — and magus itself | 79 |
+| [`commands.md`](https://github.com/MadAppGang/magus/blob/main/plugins/magus/skills/magus/references/commands.md) | sync, update, doctor — and magus itself | 82 |
 | [`git.md`](https://github.com/MadAppGang/magus/blob/main/plugins/magus/skills/magus/references/git.md) | magus and git | 49 |
 | [`models.md`](https://github.com/MadAppGang/magus/blob/main/plugins/magus/skills/magus/references/models.md) | Per-subagent model routing | 52 |
-| [`profiles.md`](https://github.com/MadAppGang/magus/blob/main/plugins/magus/skills/magus/references/profiles.md) | Profiles and scopes | 107 |
+| [`profiles.md`](https://github.com/MadAppGang/magus/blob/main/plugins/magus/skills/magus/references/profiles.md) | Profiles and scopes | 106 |
 | [`tui.md`](https://github.com/MadAppGang/magus/blob/main/plugins/magus/skills/magus/references/tui.md) | The magus TUI | 82 |
 
 ## Reading these

@@ -2,7 +2,7 @@
 // Opens a ticket window at a repo's main checkout, a tmux window or a herdr
 // tab, and types one line into its shell:
 //
-//   git pull --ff-only && { ! command -v magus … || magus update || echo …; } && <launch>
+//   git pull --ff-only && { ! command -v magus … || magus sync || echo …; } && <launch>
 //
 // <launch> defaults to a Claude Code session in a new worktree named --name:
 //
@@ -59,7 +59,7 @@
 //   3  the worktree already exists
 //   6  the checkout's lock is busy (--no-wait, or 16 minutes of waiting)
 //
-// One start at a time per checkout: `git pull`, `magus update` and the worktree
+// One start at a time per checkout: `git pull`, `magus sync` and the worktree
 // creation all touch the same main checkout. A lock directory under the state
 // dir (ORCHESTRATOR_STATE_DIR, else ~/.claude/orchestrator) is taken before the
 // window opens and released by the second stage once Claude Code is up, or on
@@ -139,7 +139,7 @@ const DRY_RUN_CLAIM = "l-dry-run";
 const LOCK_WAIT_MS = 16 * 60_000;
 /** How long stage 2 waits to be named in the lock before leaving the lock alone. */
 const LOCK_HAND_OVER_WAIT_MS = 2_000;
-/** How long the second stage waits for Claude Code: git pull, magus update and boot; magus may ask a question. */
+/** How long the second stage waits for Claude Code: git pull, magus sync and boot; magus may ask a question. */
 const DELIVER_DEADLINE_MS = 15 * 60_000;
 /** How long the new shell may take to draw its prompt. */
 const SHELL_READY_DEADLINE_MS = 15_000;

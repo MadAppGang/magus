@@ -11,7 +11,7 @@ All profiles of a project live in `.claude/profiles.json` (committed). Its parts
 | Field | Meaning |
 |---|---|
 | `default` | the profile a fresh clone activates without asking |
-| `strictVersions` | makes `magus install --check` fail on version drift |
+| `strictVersions` | makes `magus sync --check` fail on version drift |
 | `profiles.<id>.plugins` | `{"name@marketplace": "<version>" or "latest"}` |
 | `profiles.<id>.marketplaces` | where non-default marketplaces live, so teammates get them |
 | `profiles.<id>.extends` | a built-in profile to start from |
@@ -43,7 +43,7 @@ without asking ("✓ Active profile: X (declared by this project)").
 
 ## Changes flow both ways
 
-- **Claude Code → profile.** Every `install`, `update`, `profile`, `models` command and
+- **Claude Code → profile.** Every `sync`, `profile`, `models` command and
   every TUI open first records what changed in the live files into the ACTIVE profile,
   one line each, e.g. `Added code-search@magus to profile "frontend"`. Plugins, project
   settings, MCP servers and model routing are recorded. A magus-installed skill that was
@@ -71,26 +71,25 @@ plugins depend on: …").
 |---|---|
 | `magus profile list` | every profile; ● marks the active one |
 | `magus profile show <name>` | everything the profile resolves to |
-| `magus profile switch <name>` | records edits into the profile being left, then activates `<name>`: settings, MCP servers, models, skills. It does not install plugins; it says `Run magus install <name>` when something is missing |
+| `magus profile switch <name>` | records edits into the profile being left, then activates `<name>`: settings, MCP servers, models, skills. It does not install plugins; it says `Run magus sync` when something is missing |
 | `magus profile init [--yes]` | create `.claude/profiles.json` from what this project has installed now; refuses when profiles exist |
 
 ## A project with no profiles
 
-`magus update` there sets the project up without asking, in a terminal and in CI alike:
+`magus sync` there sets the project up without asking, in a terminal and in CI alike:
 it saves profile `default` from the project's PROJECT plugins, MCP servers and settings
 (empty when there are none; USER plugins stay USER), starts using it, prints one line
 ("This project now uses profile default · …") and the reminder to commit
-`.claude/profiles.json`, then updates. It names any MCP servers it saved, since their
+`.claude/profiles.json`, then syncs. It names any MCP servers it saved, since their
 settings can carry tokens. `--check` and `--dry-run` set nothing up; they say so and exit
 1. It refuses in the home folder and in Claude Code's own config folder, whose settings
 are USER settings.
 
-`magus install` there shows "No profiles in this project yet", lists the plugins (PROJECT)
-and MCP servers it would save, warns about anything a teammate will not have (a plugin
-from no marketplace, a setting pointing at a folder on this computer), and asks
-`Save as profile "<id>"?`. Saying yes saves and activates it. Without a terminal it stops
-and names `magus profile init`. `magus profile init` does the same, and with `--yes`
-saves without asking — an empty profile too, when the project has no plugins yet.
+`magus profile init` there shows "No profiles in this project yet", lists the plugins
+(PROJECT) and MCP servers it would save, warns about anything a teammate will not have (a
+plugin from no marketplace, a setting pointing at a folder on this computer), and asks
+`Save as profile "<id>"?`. Saying yes saves and activates it. With `--yes` it saves
+without asking — an empty profile too, when the project has no plugins yet.
 
 ## Subfolders
 

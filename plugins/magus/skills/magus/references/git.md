@@ -11,10 +11,10 @@
 | | skill folders magus installed for a profile |
 | | `.claude/settings.local.json` |
 
-`magus install` and `magus profile switch` add the ignore lines.
+`magus sync` and `magus profile switch` add the ignore lines.
 
 **Teammates get changes by pulling `profiles.json`.** The next magus command regenerates
-their live files; `magus update` also installs what is new.
+their live files; `magus sync` also installs what is new.
 
 ## settings.json was committed before magus
 
@@ -38,11 +38,11 @@ runs `git rm --cached` and stages it for the user to commit.
 
 Generated files are ignored, so a new git worktree has `profiles.json` but no active
 profile: Claude Code started there loads only USER plugins. The setup plugin's start-up
-hook says so and names `magus update` in that folder.
+hook says so and names `magus sync` in that folder.
 
-- `magus update` in the worktree sets it up.
+- `magus sync` in the worktree sets it up.
 - magus keeps a block in `.worktreeinclude`, so worktrees Claude Code creates itself
   (`claude -w`) get the generated files copied.
-- `magus update` and the TUI also set up the repo's other worktrees automatically when the
+- `magus sync` and the TUI also set up the repo's other worktrees automatically when the
   project declares a `default` and the worktree has nothing to replace; the rest are listed.
   `magus doctor` reports them.

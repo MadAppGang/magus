@@ -46,17 +46,17 @@ launcher runs from source under Bun, so the install still works.
 **Update through magus, not your package manager:**
 
 ```bash
-magus upgrade
+magus update
 ```
 
-Two verbs, the same split every package manager uses. `magus upgrade` advances
-**magus itself**. `magus update` advances **your dependencies** — it installs
-whatever your active profile declares but this machine is missing, and moves every
-`"latest"` plugin, CLI tool and skill to its newest published version.
+Two verbs. `magus update` updates **magus itself**. `magus sync` brings **your
+dependencies** in line with your active profile — it installs whatever the profile
+declares but this machine is missing, and moves every plugin, CLI tool and skill that is
+behind to its newest published version.
 
 ```bash
-magus update           # install what's missing, advance what's behind
-magus update --check   # report only; exits 1 if anything is out of date
+magus sync           # install what's missing, advance what's behind
+magus sync --check   # report only; exits 1 if anything is missing or behind
 ```
 
 ## 2. Pick your path
@@ -89,10 +89,10 @@ Write `.claude/profiles.json` once, commit it, and every teammate runs one comma
 
 ```bash
 git clone <repo> && cd <repo>
-magus install
+magus sync
 ```
 
-That registers the marketplaces, installs the pinned plugins, installs the binaries those
+That registers the marketplaces, installs the plugins, installs the binaries those
 plugins declare, installs the skills, prompts for any required environment variables, and
 activates the profile.
 
@@ -147,8 +147,8 @@ magus doctor --fix    # repair what it can
 ```
 
 `doctor` exits non-zero when it finds a problem, so it works as a CI check. So does
-`magus install --check`, which reports plugins whose installed version differs from the pin
-without writing anything.
+`magus sync --check`, which writes nothing and fails when anything is missing or behind
+(or, with `strictVersions`, installed at a version other than the profile's).
 
 ## Which marketplace
 
@@ -183,7 +183,7 @@ TUI, or name it in your profile manifest:
 }
 ```
 
-Then teammates get it from `magus install` like everything else. See
+Then teammates get it from `magus sync` like everything else. See
 [Teams and profiles](./teams.md).
 
 ## Next

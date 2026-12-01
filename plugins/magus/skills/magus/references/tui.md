@@ -28,7 +28,7 @@ Marketplaces and their plugins; company marketplaces are listed first, shown "by
 | Enter | pick a scope; on a marketplace, expand or collapse |
 | ← → | expand or collapse a marketplace or a plugin's contents |
 | `U` | update or repair the selected plugin |
-| `a` | update or repair everything — the same plan as `magus update` |
+| `a` | update or repair everything — the same plan as `magus sync` |
 | `d` | remove a deprecated plugin from every scope and every profile |
 | `e` | set the env variables the plugin's MCP server needs (saved LOCAL) |
 | `s` | save the project's installed plugins as a profile (USER or PROJECT) |
@@ -77,5 +77,5 @@ magus, Mnemex, Claudish, Claude Code, Codex, Gemini CLI, Qwen Code, Cline, OpenC
 Crush. Enter installs or updates, `a` updates everything behind, `c` keeps one install of a
 tool installed several ways, `r` re-checks. ● current, ○ missing, * update available,
 ? unknown, ! several installs. These are machine installs; to make a tool part of the
-project, it goes in the profile's `cliTools`, which `install`, `update` and
+project, it goes in the profile's `cliTools`, which `magus sync` and
 `doctor --fix` install.

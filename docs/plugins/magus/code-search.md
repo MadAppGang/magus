@@ -7,7 +7,7 @@ Read-only code search and investigation behind one stable tool surface. Finds co
 
 | | |
 |---|---|
-| Version | `8.9.0` |
+| Version | `8.9.1` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 3 |
 | Subagents | 1 |
@@ -26,7 +26,7 @@ marketplace if you do not have it, and installs what the plugin needs to actuall
 binaries, MCP servers, CLI tools.
 
 For a team, press `s` to save your plugins as a profile and commit it. Everyone else runs
-`magus install` — see [Teams and profiles](../../guides/teams.md).
+`magus sync` — see [Teams and profiles](../../guides/teams.md).
 
 Prefer to do it by hand? [Installing Magus](../../guides/install.md) has the manual path.
 

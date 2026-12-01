@@ -386,16 +386,16 @@ function buildBareLaunch(spec: LaunchSpec): string {
 /**
  * Builds the shell line typed into a new ticket window or tab:
  *
- *   git pull --ff-only && { ! command -v magus >/dev/null 2>&1 || magus update || echo "…"; } && <launch>
+ *   git pull --ff-only && { ! command -v magus >/dev/null 2>&1 || magus sync || echo "…"; } && <launch>
  *
- * `magus update` runs only where `magus` is installed, and its failure is
+ * `magus sync` runs only where `magus` is installed, and its failure is
  * reported and does not stop the line. `<launch>` is `buildLaunch(spec)`, and
  * this throws exactly when that does.
  */
 export function buildLaunchLine(spec: LaunchSpec): string {
   return (
     "git pull --ff-only && " +
-    '{ ! command -v magus >/dev/null 2>&1 || magus update || echo "ticket-window: magus update failed; continuing without it"; } && ' +
+    '{ ! command -v magus >/dev/null 2>&1 || magus sync || echo "ticket-window: magus sync failed; continuing without it"; } && ' +
     buildLaunch(spec)
   );
 }
@@ -410,7 +410,7 @@ function shellQuote(value: string): string {
  *
  *   cd '<dir>' && git pull --ff-only && <launch>
  *
- * `<launch>` is `buildLaunch(spec)`; there is no `magus update` step. `dir` is
+ * `<launch>` is `buildLaunch(spec)`; there is no `magus sync` step. `dir` is
  * single-quoted with every `'` written as `'\''`.
  *
  * Throws an Error when `dir` is not absolute or contains a newline or NUL, or
