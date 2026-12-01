@@ -4,6 +4,22 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [claudish 2.18.4] - 2026-12-01
+
+### Changed
+
+- **The claudish-usage skill says that every `team` slot runs in the caller's own checkout.**
+  All slots and the caller share one working tree and one git branch, and `team` creates no
+  git worktree, so implement or test slots overwrite each other and the caller's uncommitted
+  work. For separate checkouts the skill shows one `git worktree add --detach` and one
+  `create_session` with that directory as `work_dir` per model. claudish 14.31.0 states the
+  same in its `team` tool text.
+- The skill also warns that `require_pattern` is a literal regex that misses a bolded verdict
+  such as `**Verdict**: **FAIL**` or `**Verdict:** FAIL`, which ends the slot SHAPE_MISMATCH,
+  and gives a pattern that allows the emphasis.
+
+---
+
 ## [magus 8.0.1] - 2026-12-01
 
 ### Fixed

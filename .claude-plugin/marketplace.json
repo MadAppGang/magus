@@ -83,7 +83,7 @@
       "name": "claudish",
       "source": "./plugins/claudish",
       "description": "MCP runtime for external AI models. Proxies OpenRouter, Ollama and LM Studio, runs blind team voting, manages async sessions, and shows the session's runs live above the prompt, with stop and live-screen tabs. Required by code-search, dev, multimodel and designer.",
-      "version": "2.18.3",
+      "version": "2.18.4",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -103,6 +103,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "2.18.4",
+          "date": "2026-12-01",
+          "kinds": [
+            "Changed"
+          ],
+          "summary": "The claudish-usage skill says that every team slot runs in the caller's own checkout"
+        },
         {
           "version": "2.18.3",
           "date": "2026-11-26",
@@ -135,14 +143,6 @@
             "Changed"
           ],
           "summary": "The claudish-usage skill states the effort rule: take a model's effort from the live catalog's\u2026"
-        },
-        {
-          "version": "2.17.2",
-          "date": "2026-11-19",
-          "kinds": [
-            "Fixed"
-          ],
-          "summary": "The run-status band says once when herdr leaves its colours to a fallback"
         }
       ]
     },

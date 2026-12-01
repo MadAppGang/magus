@@ -450,6 +450,18 @@ array as Grok and Gemini and run on the user's Claude subscription through the n
 passthrough — no API key, no translation. Because they go through the tool, they are
 covered by `require_pattern` like every other slot.
 
+**Every slot runs in your own checkout.** All slots and you share one working tree and one
+git branch. `team` never creates a git worktree, so slots that implement or run tests
+overwrite each other's edits and your uncommitted work. For separate checkouts, give each
+model its own worktree and its own session:
+
+```
+git worktree add --detach <dir-per-model>          # one per model
+create_session(model=<resolved id>, prompt=TASK, work_dir=<dir-per-model>)   # one per model
+```
+
+`create_session` is in the `session` tool group, which the plugin's default exposes.
+
 **`require_pattern` is the success oracle, not the exit code.** A slot that exits 0 having
 never produced the shape the prompt demanded is reported in state SHAPE_MISMATCH (claudish
 before 14.29.0: state EMPTY, reason `shape_mismatch`). Set it whenever the prompt mandates an output shape. Omitting it is how
@@ -464,6 +476,17 @@ with `require_pattern`, read the agent's output section and make the pattern mat
 that format writes. If the two cannot agree, keep the pattern and run that panel without
 `agent`. SHAPE_MISMATCH therefore means "wrong format", not "no answer": the answer is
 still in `response-<slot>.md`.
+
+**`require_pattern` is a literal regex, and models put Markdown emphasis around a mandated
+word.** `\*\*Verdict\*\*: (PASS|CONDITIONAL|FAIL)` misses both `**Verdict**: **FAIL**` and
+`**Verdict:** FAIL`, and the slot ends SHAPE_MISMATCH. Allow the emphasis in either place:
+
+```
+\*\*Verdict(?:\*\*:|:\*\*)\s*\*{0,2}(PASS|CONDITIONAL|FAIL)\b
+```
+
+Group 1 is the verdict, and `\b` refuses `FAILURE`. Apply the same tolerance to any other
+mandated word a model can bold.
 
 #### The three-step lifecycle
 
