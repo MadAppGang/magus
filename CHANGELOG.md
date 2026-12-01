@@ -116,6 +116,19 @@
 
 ---
 
+## [dev 9.9.4] - 2026-12-01
+
+### Fixed
+
+- **An internal reviewer that bolds its verdict is now counted.** The `require_pattern` that
+  `/dev:fix`, `/dev:audit`, the `/dev:dev` planning and review phases and the brainstorming
+  skill pass to `team` accepted only `**Verdict**: FAIL`. A report ending
+  `**Verdict**: **FAIL**` or `**Verdict:** FAIL` ended SHAPE_MISMATCH, and the gate counted
+  a valid answer as ABSTAIN. The pattern now allows either bold placement and bold around the
+  word, captures the verdict as group 1, and still refuses a longer word such as `FAILURE`.
+
+---
+
 ## [dev 9.9.3] - 2026-12-01
 
 ### Changed

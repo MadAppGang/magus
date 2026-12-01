@@ -206,7 +206,7 @@ PASS: otherwise). This is read-only analysis; do not create or edit files.
 ```
 
 Run it with `path=<dir>/review`, `input_file=<dir>/review/prompt.md`,
-`require_pattern="\*\*Verdict\*\*: (PASS|CONDITIONAL|FAIL)"`, `min_output_bytes=400` and
+`require_pattern="\*\*Verdict(?:\*\*:|:\*\*)\s*\*{0,2}(PASS|CONDITIONAL|FAIL)\b"`, `min_output_bytes=400` and
 `agent="dev:architect"`. Then follow team-gate steps 2–7. Its step 5 decides what
 happens when ballots fall below the minimum, and its step 6 decides what to log when
 the panel is skipped, for example when claudish is absent or the user declines the

@@ -1041,7 +1041,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
           efforts=<per model, from the `code_review` column — claudish:claudish-usage, "Reasoning effort per model">,
           agent="dev:reviewer",
           input_file=${SESSION_PATH}/patch-review-internal/prompt.md,
-          require_pattern="\*\*Verdict\*\*: (PASS|CONDITIONAL|FAIL)",
+          require_pattern="\*\*Verdict(?:\*\*:|:\*\*)\s*\*{0,2}(PASS|CONDITIONAL|FAIL)\b",
           min_output_bytes=400)
         ```
         On the claudish route, poll it like the vote panel, then copy its

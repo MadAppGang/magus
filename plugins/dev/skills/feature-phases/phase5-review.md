@@ -134,7 +134,7 @@ claudish team(mode="run", task_type="code-review", path=${GATE_DIR},
   efforts=<per model, from the `code_review` column — claudish:claudish-usage, "Reasoning effort per model">,
   agent="dev:reviewer",
   input_file=${GATE_DIR}/prompt.md,
-  require_pattern="\*\*Verdict\*\*: (PASS|CONDITIONAL|FAIL)",
+  require_pattern="\*\*Verdict(?:\*\*:|:\*\*)\s*\*{0,2}(PASS|CONDITIONAL|FAIL)\b",
   min_output_bytes=400)
 ```
 

@@ -199,7 +199,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Write, mcp__plugin_claudish_
            efforts=<per model, from the `code_review` column — claudish:claudish-usage, "Reasoning effort per model">,
            agent="dev:reviewer",
            input_file="${AUDIT_PATH}/prompt.md",
-           require_pattern="\*\*Verdict\*\*: (PASS|CONDITIONAL|FAIL)",
+           require_pattern="\*\*Verdict(?:\*\*:|:\*\*)\s*\*{0,2}(PASS|CONDITIONAL|FAIL)\b",
            min_output_bytes=400)
          ```
          With `MODELS: none` the call is `models=["internal"]`. `require_pattern`

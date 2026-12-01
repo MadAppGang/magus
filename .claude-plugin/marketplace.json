@@ -284,7 +284,7 @@
       "name": "dev",
       "source": "./plugins/dev",
       "description": "Universal development assistant. Detects the project stack and routes work to specialist agents for architecture, implementation, debugging, review and research, enforcing design-system guardrails on every UI change.",
-      "version": "9.9.3",
+      "version": "9.9.4",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -324,6 +324,14 @@
       "strict": true,
       "releases": [
         {
+          "version": "9.9.4",
+          "date": "2026-12-01",
+          "kinds": [
+            "Fixed"
+          ],
+          "summary": "An internal reviewer that bolds its verdict is now counted"
+        },
+        {
           "version": "9.9.3",
           "date": "2026-12-01",
           "kinds": [
@@ -354,14 +362,6 @@
             "Changed"
           ],
           "summary": "Every dev agent gets every tool of its session, MCP tools included"
-        },
-        {
-          "version": "9.8.2",
-          "date": "2026-11-25",
-          "kinds": [
-            "Fixed"
-          ],
-          "summary": "dev no longer brings the mnemex plugin with it"
         }
       ]
     },

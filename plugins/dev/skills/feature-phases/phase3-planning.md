@@ -251,7 +251,7 @@ a code-review scale that no plan reviewer was asked to use.
        models=[{model1}, {model2}, ...],
        efforts=<per model, from the `planning` column — claudish:claudish-usage, "Reasoning effort per model">,
        input_file=${SESSION_PATH}/reviews/plan-review/prompt.md,
-       require_pattern="\*\*Verdict\*\*: (PASS|CONDITIONAL|FAIL)",
+       require_pattern="\*\*Verdict(?:\*\*:|:\*\*)\s*\*{0,2}(PASS|CONDITIONAL|FAIL)\b",
        min_output_bytes=400)
 
      `require_pattern` is the line the brief mandates, so a slot that exited 0 with a
