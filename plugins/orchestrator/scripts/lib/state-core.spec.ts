@@ -5,7 +5,7 @@ import {
   recordFromClaim, rebindIdentity, nextUpdatedAt, applyOp, depKey, parseDepSpec,
   resolveDeps, openDeps, normaliseTicketId, parseTasksTable, renderTasksTable,
   progressOf, parseLstart, sameProcess, psArgv, psAllArgv, parsePsStarts, parseTmuxField,
-  holdName, type OrchestratorOp,
+  holdName, ancestorsOf, familyRoot, familyRootLookup, inScope, parentLookup, type OrchestratorOp,
 } from "./state-core";
 import { identity, progress, record, claim, taskRows, NOW, START, MANAGER, TRIAGE, SELF, PRODUCT } from "../../tests/testdata";
 
@@ -69,8 +69,9 @@ describe("state files [R1.4, R3.4; §4.1]", () => {
     expect(parseClaim(JSON.stringify({ ...c, role: "triage" }))).toBeNull();
     expect(parseClaim(JSON.stringify({ ...c, key: TRIAGE }))).toBeNull();
     const facts = { sessionId: SELF, cwd: PRODUCT + "/worktree", pid: 802, procStart: START, herdr: null, mux: null, now: NOW };
-    const first = recordFromClaim(c, facts);
-    expect(first).toMatchObject({ schema: 1, key: c.key, role: c.role, name: c.name, ticket: c.ticket, parent: c.parent, product: c.product, createdAt: expect.any(Number), sessionId: SELF, previousIds: [], cwd: facts.cwd, pid: facts.pid, procStart: START, herdr: null, mux: null, updatedAt: NOW });
+    const repo = PRODUCT + "-repo";
+    const first = recordFromClaim(c, facts, repo);
+    expect(first).toMatchObject({ schema: 1, key: c.key, role: c.role, name: c.name, ticket: c.ticket, parent: c.parent, product: repo, createdAt: expect.any(Number), sessionId: SELF, previousIds: [], cwd: facts.cwd, pid: facts.pid, procStart: START, herdr: null, mux: null, updatedAt: NOW });
     expect(first).not.toHaveProperty("tasks");
     expect(first).not.toHaveProperty("now");
     const next = rebindIdentity(first, { ...facts, sessionId: "clear0002", now: NOW - 100 });
@@ -78,6 +79,70 @@ describe("state files [R1.4, R3.4; §4.1]", () => {
     expect(rebindIdentity(next, { ...facts, sessionId: "clear0002", now: NOW }).previousIds).toEqual([SELF]);
     expect(first.sessionId).toBe(SELF);
     expect(first.previousIds).toEqual([]);
+  });
+});
+
+describe("scope of a session's dependencies and holds", () => {
+  const CHILD_KEY = "l-000000000003";
+  const records = [
+    identity({ key: TRIAGE, role: "triage", parent: null }),
+    identity({ key: MANAGER, parent: TRIAGE, product: PRODUCT + "-x" }),
+    identity({ key: CHILD_KEY, role: "child", parent: MANAGER, product: PRODUCT + "-y" }),
+    identity({ key: "s-stranger1", parent: null, product: PRODUCT + "-x" }),
+    identity({ key: "s-unrelated", parent: "t-000000000099", product: PRODUCT + "-z" }),
+    identity({ key: "s-cycle0002", parent: "s-cycle0001", product: PRODUCT + "-c2" }),
+    identity({ key: "s-cycle0001", parent: "s-cycle0003", product: PRODUCT + "-c1" }),
+    identity({ key: "s-cycle0003", parent: "s-cycle0002", product: PRODUCT + "-c3" }),
+    identity({ key: "s-cycletail", parent: "s-cycle0003", product: PRODUCT + "-ct" }),
+  ];
+  const parentOf = parentLookup(records);
+  const rootOf = familyRootLookup(parentOf);
+  const at = (key: string) => records.find((r) => r.key === key)!;
+
+  test("familyRoot walks to the top of the parent chain, through a parent with no record", () => {
+    expect(familyRoot(CHILD_KEY, parentOf)).toBe(TRIAGE);
+    expect(familyRoot(TRIAGE, parentOf)).toBe(TRIAGE);
+    expect(familyRoot("s-unrelated", parentOf)).toBe("t-000000000099");
+    expect(familyRoot("s-missing01", parentOf)).toBe("s-missing01");
+  });
+
+  test("every member of a parent cycle, and every key whose chain runs into it, has the cycle's smallest key as root", () => {
+    for (const key of ["s-cycle0001", "s-cycle0002", "s-cycle0003", "s-cycletail"]) {
+      expect(familyRoot(key, parentOf)).toBe("s-cycle0001");
+      expect(rootOf(key)).toBe("s-cycle0001");
+    }
+    expect(inScope(at("s-cycle0002"), at("s-cycle0003"), rootOf)).toBe(true);
+    expect(inScope(at("s-cycletail"), at("s-cycle0001"), rootOf)).toBe(true);
+  });
+
+  test("familyRootLookup walks each parent link once, however often a root is asked", () => {
+    let calls = 0;
+    const counted = (key: string) => {
+      calls++;
+      return parentOf(key);
+    };
+    const memo = familyRootLookup(counted);
+    for (let i = 0; i < 3; i++) for (const r of records) memo(r.key);
+    const once = calls;
+    for (const r of records) memo(r.key);
+    expect(calls).toBe(once);
+    expect(once).toBeLessThanOrEqual(records.length + 2);
+    for (const r of records) expect(memo(r.key)).toBe(familyRoot(r.key, parentOf));
+  });
+
+  test("ancestorsOf lists the parent chain upward with records only, and stops on a cycle", () => {
+    expect(ancestorsOf(CHILD_KEY, parentOf)).toEqual([MANAGER, TRIAGE]);
+    expect(ancestorsOf(TRIAGE, parentOf)).toEqual([]);
+    expect(ancestorsOf("s-unrelated", parentOf)).toEqual([]);
+    expect(ancestorsOf("s-cycletail", parentOf)).toEqual(["s-cycle0003", "s-cycle0002", "s-cycle0001"]);
+  });
+
+  test("inScope is the same product or the same family", () => {
+    expect(inScope(at(CHILD_KEY), at(MANAGER), rootOf)).toBe(true);
+    expect(inScope(at(MANAGER), at(TRIAGE), rootOf)).toBe(true);
+    expect(inScope(at(MANAGER), at("s-stranger1"), rootOf)).toBe(true);
+    expect(inScope(at(CHILD_KEY), at("s-stranger1"), rootOf)).toBe(false);
+    expect(inScope(at(MANAGER), at("s-unrelated"), rootOf)).toBe(false);
   });
 });
 

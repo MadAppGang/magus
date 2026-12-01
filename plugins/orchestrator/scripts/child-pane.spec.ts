@@ -485,12 +485,46 @@ test("[REQ-422] TEST-2727 a named agent that never binds times out at the reques
   const elapsed = performance.now() - startedAt;
 
   const body = error(result, 4), waitedMs = body.waitedMs;
-  expect(body).toMatchObject({ pane: e.pane, until: "up", reached: false, waitedMs: expect.any(Number) });
+  expect(body).toMatchObject({ pane: e.pane, until: "up", reached: false, status: "unbound", waitedMs: expect.any(Number) });
+  // Two seconds unbound is a slow start, not a missing plugin.
+  expect(body.error).not.toContain("plugin");
   expect(waitedMs).toBeGreaterThanOrEqual(timeoutMs);
   expect(elapsed).toBeGreaterThanOrEqual(timeoutMs);
   expect(inputCalls(c)).toEqual([]);
   expect(readFileSync(c.path, "utf8")).toBe(bytes);
 }, 15_000);
+
+/** Gives the seeded child the default launch line, which runs it in its own worktree of `c.dir`. */
+const defaultLaunch = (c: ManagerSpace, e: PaneEntry) => {
+  const line = `cd '${c.dir}' && git pull --ff-only && ORCHESTRATOR_CLAIM='${e.claim}' CLAUDE_WT_NAME=${e.name} CLAUDE_WT_COLOUR=green claude -w ${e.name} -n ${e.name} '/color green'`;
+  c.save({ ...c.registry(), children: c.registry().children.map(x => (x.pane === e.pane ? { ...x, line } : x)) });
+};
+
+test("bind-hint: a named agent unbound for 25 s is a slow start, so the timeout names no plugin", async () => {
+  const c = await space(), e = c.seed({ agentStatus: "idle", agentSession: "slowstart01", screens: [simAgentScreen()] }, false);
+  const body = error(await c.run(["wait", "--pane", e.pane, "--until", "up", "--timeout-ms", "25000"]), 4);
+  expect(body).toMatchObject({ pane: e.pane, until: "up", reached: false, status: "unbound" });
+  expect(body.error).not.toContain("plugin");
+  expect(inputCalls(c)).toEqual([]);
+}, 45_000);
+
+test("plugin-hint: wait --until up names the orchestrator plugin, as a hint, and the child's worktree when a named agent stays unbound", async () => {
+  const c = await space(), e = c.seed({ agentStatus: "idle", agentSession: "noplugin001", screens: [simAgentScreen()] }, false);
+  defaultLaunch(c, e);
+  const bytes = readFileSync(c.path, "utf8");
+  const body = error(await c.run(["wait", "--pane", e.pane, "--until", "up", "--timeout-ms", "47000"]), 4);
+  // Read before toMatchObject, which replaces matched fields on the object it receives.
+  const unboundMs: unknown = body.unboundMs;
+  expect(body).toMatchObject({ pane: e.pane, until: "up", reached: false, status: "unbound" });
+  expect(typeof unboundMs).toBe("number");
+  expect(unboundMs as number).toBeGreaterThanOrEqual(45_000);
+  expect(body.error).toContain("orchestrator plugin");
+  expect(body.error).toContain("may still bind");
+  // The child runs in its worktree, whose project settings can differ from the main checkout's.
+  expect(body.error).toContain(`claude plugin list\` in ${join(c.dir, ".claude", "worktrees", e.name)}`);
+  expect(inputCalls(c)).toEqual([]);
+  expect(readFileSync(c.path, "utf8")).toBe(bytes);
+}, 70_000);
 
 for (const kind of ["claim bound elsewhere", "session aliased elsewhere"] as const)
   test("[REQ-422] TEST-2728 other-agent with " + kind + " refuses at once with exit 13 and sends no input", async () => {
@@ -582,13 +616,14 @@ for (const source of ["prompts", "scratch", "stdin"] as const) test("[REQ-423] T
 }, 30_000);
 test("[REQ-423] TEST-2715 prompt files in a checkout, empty text and inner newlines fail without input", async () => {
   const c = await space(), e = c.seed(), path = join(c.dir, "prompt.txt"); writeFileSync(path, "do work");
-  error(await c.run(["prompt", "--pane", e.pane, "--prompt-file", path]), 1);
+  expect(error(await c.run(["prompt", "--pane", e.pane, "--prompt-file", path]), 1).error).toContain("nothing was typed");
   expect(readFileSync(path, "utf8")).toBe("do work");
   for (const text of ["", "\n\n", "line one\nline two", "one\rtwo"]) {
     const p = c.promptFile(text);
-    error(await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]), 1);
+    expect(error(await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]), 1).error).toContain("nothing was typed");
     expect(existsSync(p)).toBe(true);
   }
+  expect(error(await c.run(["prompt", "--pane", e.pane, "--prompt-file", join(c.s.root, "no-such-prompt.txt")]), 1).error).toContain("nothing was typed");
   expect(inputCalls(c)).toEqual([]);
 }, 30_000);
 const HEAD = "/orchestrator:child ABC-1 https://example.test/ABC-1";
@@ -629,9 +664,60 @@ for (const [label, text] of [
   const c = await space(), e = c.seed(), p = c.promptFile(text);
   const body = error(await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]), 1);
   expect(body.error).toContain("paste");
+  expect(body.error).toContain("nothing was typed");
   expect(inputCalls(c)).toEqual([]);
   expect(existsSync(p)).toBe(true);
   expect(briefsOf(c, e.name)).toEqual([]);
+}, 30_000);
+test("exit-1: prompt failures before anything is typed say nothing was typed", async () => {
+  const c = await space(), e = c.seed(), p = c.promptFile("report");
+  const nothingTyped = async (args: string[]) => {
+    expect(error(await c.run(args), 1).error).toContain("nothing was typed");
+    expect(inputCalls(c)).toEqual([]);
+    expect(existsSync(p)).toBe(true);
+  };
+  await nothingTyped(["prompt", "--pane", e.pane]);
+  mutateSim(c, s => { s.responses = [{ argv: ["pane", "list"], exitCode: 1, stderr: JSON.stringify({ error: { code: "server_not_running", message: "offline" } }) }]; });
+  await nothingTyped(["prompt", "--pane", e.pane, "--prompt-file", p]);
+  mutateSim(c, s => { s.responses = [{ argv: ["agent", "get"], stdout: "{", exitCode: 0 }]; });
+  await nothingTyped(["prompt", "--pane", e.pane, "--prompt-file", p]);
+  editChild(c, e.pane, { agentStatus: "working", statusSequence: [] });
+  mutateSim(c, s => { s.responses = [{ argv: ["agent", "wait"], exitCode: 1, stderr: JSON.stringify({ error: { code: "server_not_running", message: "offline" } }) }]; });
+  await nothingTyped(["prompt", "--pane", e.pane, "--prompt-file", p]);
+}, 45_000);
+test("exit-1: a brief that cannot be written says nothing was typed", async () => {
+  const c = await space(), e = c.seed(), p = c.promptFile(`${HEAD} — ${"the part this child does, ".repeat(60)}`);
+  const prompts = join(c.s.ctx.stateDir, "prompts");
+  chmodSync(prompts, 0o555);
+  try {
+    expect(error(await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]), 1).error).toContain("nothing was typed");
+  } finally { chmodSync(prompts, 0o755); }
+  expect(inputCalls(c)).toEqual([]);
+  expect(briefsOf(c, e.name)).toEqual([]);
+}, 30_000);
+test("exit-1: a delivery that failed after typing never says nothing was typed, and says to read the pane first", async () => {
+  const c = await space(), e = c.seed(), p = c.promptFile("report");
+  mutateSim(c, s => { s.failArgv = ["pane", "send-keys"]; });
+  const body = error(await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]), 1);
+  expect(c.s.calls().filter(a => a[1] === "send-text")).toEqual([["pane", "send-text", e.pane, "report"]]);
+  expect(body.error).not.toContain("nothing was typed");
+  expect(body.error).toContain("child-pane read");
+  expect(existsSync(p)).toBe(true);
+}, 30_000);
+test("delivered-kept: a sent prompt whose file cannot be deleted still reports sent, and names the file it kept", async () => {
+  const c = await space(), e = c.seed(), p = c.promptFile("report");
+  const prompts = join(c.s.ctx.stateDir, "prompts");
+  chmodSync(prompts, 0o555);
+  let r: ProcessResult;
+  try {
+    r = await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]);
+  } finally { chmodSync(prompts, 0o755); }
+  expect(c.s.calls().filter(a => a[1] === "send-text")).toEqual([["pane", "send-text", e.pane, "report"]]);
+  expect(r.code).toBe(0);
+  const body = json(r);
+  expect(body).toMatchObject({ pane: e.pane, outcome: "sent", promptFileKept: expect.stringContaining(p) });
+  expect(body.error).toBeUndefined();
+  expect(existsSync(p)).toBe(true);
 }, 30_000);
 test("[REQ-424] TEST-2716 prompt refuses blocked, not-up and unbound occupants without deleting retry files", async () => {
   const c = await space(), e = c.seed({ agentStatus: "blocked" }), p = c.promptFile("report");
@@ -640,8 +726,9 @@ test("[REQ-424] TEST-2716 prompt refuses blocked, not-up and unbound occupants w
   error(await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]), 13, "not-up");
   editChild(c, e.pane, { agentStatus: "idle", agentSession: "unbound001" }); rmSync(join(c.s.ctx.stateDir, "sessions", e.claim + ".json"));
   const bindWaitStarted = performance.now();
-  error(await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]), 13, "unbound");
+  const unbound = error(await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]), 13, "unbound");
   expect(performance.now() - bindWaitStarted).toBeGreaterThanOrEqual(60_000);
+  expect(unbound.error).toContain("orchestrator plugin");
   expect(inputCalls(c)).toEqual([]); expect(existsSync(p)).toBe(true);
 }, 90_000);
 test("[REQ-424] TEST-2716 prompt waits through working until idle/done, and working timeout sends nothing", async () => {

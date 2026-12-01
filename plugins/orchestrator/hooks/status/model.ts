@@ -11,7 +11,7 @@ import type {
   OrchestratorTarget,
   OrchestratorWaiter,
 } from '../../types'
-import { isFamilyKey, parseRecord, progressOf, resolveDeps, sameProcess, type SessionTargetState } from '../../scripts/lib/state-core'
+import { familyRootLookup, inScope, isFamilyKey, parentLookup, parseRecord, progressOf, resolveDeps, sameProcess, type SessionTargetState } from '../../scripts/lib/state-core'
 import { STALE_RECORD_MS } from './domain'
 import { targetOf } from './mux'
 
@@ -136,23 +136,36 @@ function childrenOf(records: readonly OrchestratorRecord[]): Map<string, Orchest
 }
 
 /**
- * The orphans a triage lists: records of its product whose role is not triage and whose
- * `parent` is null or names a key with no record. Sorted by creation.
+ * The orphans a triage lists: records whose role is not triage, whose `parent` is null or
+ * names a key with no record in `records`, and that are of the triage's product or, by
+ * `rootOf`, of its family. `rootOf` may know records `records` leaves out (the band hides
+ * old ones), so a session in another repo whose launcher is hidden is still adopted.
+ * Sorted by creation.
  */
-export function orphansOf(triage: OrchestratorRecord, records: readonly OrchestratorRecord[]): OrchestratorRecord[] {
+export function orphansOf(
+  triage: OrchestratorRecord,
+  records: readonly OrchestratorRecord[],
+  rootOf: (key: string) => string = familyRootLookup(parentLookup(records)),
+): OrchestratorRecord[] {
   const keys = new Set(records.map(r => r.key))
+  const family = rootOf(triage.key)
   return records
-    .filter(r => r.product === triage.product && r.role !== 'triage' && r.key !== triage.key && (r.parent === null || !keys.has(r.parent)))
+    .filter(r => r.role !== 'triage' && r.key !== triage.key && (r.parent === null || !keys.has(r.parent)))
+    .filter(r => r.product === triage.product || rootOf(r.key) === family)
     .sort((a, b) => a.createdAt - b.createdAt || a.key.localeCompare(b.key))
 }
 
 /**
  * The drawn tree of `selfKey`: its ancestors (the parent chain upward, top first), itself,
- * then every descendant depth first. A triage also lists its product's orphans, marked
+ * then every descendant depth first. A triage also lists its orphans (`orphansOf`), marked
  * adopted, each with its descendants. Siblings never appear. A key appears once; a parent
  * cycle stops the walk. Empty when `selfKey` has no record.
  */
-export function familyTree(selfKey: string, records: readonly OrchestratorRecord[]): TreeEntry[] {
+export function familyTree(
+  selfKey: string,
+  records: readonly OrchestratorRecord[],
+  rootOf: (key: string) => string = familyRootLookup(parentLookup(records)),
+): TreeEntry[] {
   const byKey = new Map(records.map(r => [r.key, r] as const))
   const self = byKey.get(selfKey)
   if (!self) return []
@@ -177,13 +190,31 @@ export function familyTree(selfKey: string, records: readonly OrchestratorRecord
   }
   walk(self, ancestors.length, false)
   if (self.role === 'triage') {
-    for (const o of orphansOf(self, records)) {
+    for (const o of orphansOf(self, records, rootOf)) {
       if (seen.has(o.key)) continue
       seen.add(o.key)
       walk(o, ancestors.length + 1, true)
     }
   }
   return out
+}
+
+/**
+ * The records a band tick reads liveness for: `selfKey`'s drawn tree and every record in
+ * the scope (`inScope`) of a drawn member. That covers each drawn row's dependency targets,
+ * resolved in that row's own scope, and every session that can wait on a drawn row, since
+ * scope is symmetric. Empty when `selfKey` has no record.
+ */
+export function candidatesOf(
+  selfKey: string,
+  records: readonly OrchestratorRecord[],
+  rootOf: (key: string) => string = familyRootLookup(parentLookup(records)),
+): OrchestratorRecord[] {
+  const tree = new Set(familyTree(selfKey, records, rootOf).map(e => e.key))
+  const members = records.filter(r => tree.has(r.key))
+  const products = new Set(members.map(r => r.product))
+  const roots = new Set(members.map(r => rootOf(r.key)))
+  return records.filter(r => tree.has(r.key) || products.has(r.product) || roots.has(rootOf(r.key)))
 }
 
 /** The keys `familyTree` draws, in its order. */
@@ -318,15 +349,19 @@ export function statusOf(r: OrchestratorRecord, live: Liveness, deps: readonly O
   return { status: 'idle', needsYou: false, since: file?.statusUpdatedAt ?? null, waits: null }
 }
 
-/** A session dependency's targets as the reader sees them: every record of the product whose key or name is `ref`. */
+/**
+ * A session dependency's targets as `self` sees them: every record in its scope (its
+ * product or its family, `inScope`) whose key or name is `ref`.
+ */
 export function sessionResolver(
-  product: string,
+  self: Pick<OrchestratorRecord, 'key' | 'product'>,
   records: readonly OrchestratorRecord[],
   liveOf: (key: string) => boolean,
+  rootOf: (key: string) => string = familyRootLookup(parentLookup(records)),
 ): (ref: string) => SessionTargetState[] {
   return ref =>
     records
-      .filter(r => r.product === product && (r.key === ref || r.name === ref))
+      .filter(r => (r.key === ref || r.name === ref) && inScope(self, r, rootOf))
       .map(r => (r.state === 'done' ? 'done' : liveOf(r.key) ? 'live' : 'gone'))
 }
 
@@ -349,11 +384,16 @@ export function ticketLabel(
 }
 
 /**
- * The one record a session dependency's ref names (key or name, of `product`), as
+ * The one record a session dependency's ref names (key or name, in `self`'s scope), as
  * `sessionResolver` matches it; null when none or more than one does.
  */
-function sessionTarget(product: string, records: readonly OrchestratorRecord[], ref: string): OrchestratorRecord | null {
-  const matches = records.filter(r => r.product === product && (r.key === ref || r.name === ref))
+function sessionTarget(
+  self: Pick<OrchestratorRecord, 'key' | 'product'>,
+  records: readonly OrchestratorRecord[],
+  rootOf: (key: string) => string,
+  ref: string,
+): OrchestratorRecord | null {
+  const matches = records.filter(r => (r.key === ref || r.name === ref) && inScope(self, r, rootOf))
   return matches.length === 1 ? matches[0]! : null
 }
 
@@ -368,13 +408,20 @@ export type MergeInput = {
   /** false when the session files or `ps` could not be read at all */
   known: boolean
   now: number
+  /**
+   * The tick's family roots (`familyRootLookup`) over every record read, so the walks run
+   * once per tick and a record skipped here for age still links its family. Built from
+   * `records` when absent.
+   */
+  rootOf?: (key: string) => string
 }
 
 /**
  * The rows of `selfKey`'s family, in tree order. Records gone for more than 24 h are skipped
- * (never self). Session dependencies resolve against every non-skipped record of self's
- * product, before the tree rule picks the rows; each row also lists the unfinished, not gone
- * sessions of the product, drawn or not, whose open session dependency names it.
+ * (never self). Each record's session dependencies resolve against the non-skipped records
+ * in that record's own scope (its product or its family, `inScope`), before the tree rule
+ * picks the rows; each row also lists the unfinished, not gone sessions, drawn or not, whose
+ * open session dependency names it in their scope.
  */
 export function mergeRows(input: MergeInput): OrchestratorRow[] {
   const { selfKey, now, known } = input
@@ -383,30 +430,36 @@ export function mergeRows(input: MergeInput): OrchestratorRow[] {
   const self = kept.find(r => r.key === selfKey)
   if (!self) return []
   const byKey = new Map(kept.map(r => [r.key, r] as const))
-  const resolve = sessionResolver(self.product, kept, liveOf)
+  const rootOf = input.rootOf ?? familyRootLookup(parentLookup(input.records))
+  const resolvers = new Map<string, (ref: string) => SessionTargetState[]>()
+  const resolverOf = (r: OrchestratorRecord) => {
+    let resolve = resolvers.get(r.key)
+    if (resolve === undefined) resolvers.set(r.key, (resolve = sessionResolver(r, kept, liveOf, rootOf)))
+    return resolve
+  }
   const nameOf = (r: OrchestratorRecord) => input.live.get(r.key)?.file?.name ?? r.name
   const labelOf = (r: OrchestratorRecord) => ticketLabel(nameOf(r), r.ticket, r.key)
   const depsOf = (r: OrchestratorRecord): OrchestratorRowDep[] =>
-    (resolveDeps(r, resolve) as OrchestratorRowDep[]).map(d => {
-      const to = d.kind === 'session' ? sessionTarget(self.product, kept, d.ref) : null
+    (resolveDeps(r, resolverOf(r)) as OrchestratorRowDep[]).map(d => {
+      const to = d.kind === 'session' ? sessionTarget(r, kept, rootOf, d.ref) : null
       return { ...d, label: to === null ? null : labelOf(to).label }
     })
-  // the reverse edges: every unfinished, not gone session of the product with an open session
-  // dependency on a record, in record order
+  // the reverse edges: every unfinished, not gone session with an open session dependency
+  // that names a record in its own scope, in record order
   const waiters = new Map<string, OrchestratorWaiter[]>()
   for (const w of kept) {
     // a gone session waits on nobody; with liveness unreadable, nobody is known gone
-    if (w.product !== self.product || w.state === 'done' || (known && !liveOf(w.key))) continue
-    for (const d of resolveDeps(w, resolve)) {
+    if (w.state === 'done' || (known && !liveOf(w.key))) continue
+    for (const d of resolveDeps(w, resolverOf(w))) {
       if (d.kind !== 'session' || !d.open) continue
-      const to = sessionTarget(self.product, kept, d.ref)
+      const to = sessionTarget(w, kept, rootOf, d.ref)
       if (to === null || to.key === w.key) continue
       const list = waiters.get(to.key) ?? []
       if (!list.some(x => x.key === w.key)) list.push({ key: w.key, label: labelOf(w).label, role: w.role })
       waiters.set(to.key, list)
     }
   }
-  return familyTree(selfKey, kept).flatMap(entry => {
+  return familyTree(selfKey, kept, rootOf).flatMap(entry => {
     const r = byKey.get(entry.key)
     if (!r) return []
     const live = input.live.get(r.key) ?? { live: false, file: null }

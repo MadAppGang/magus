@@ -14,7 +14,8 @@
 // `ORCHESTRATOR_STATE_DIR='<dir>'` when that is set here). Before the line is
 // typed or printed, a claim is written to <state dir>/claims/l-<id>.json naming
 // the new session's role (manager for a window, child for --print-line), name,
-// ticket, parent (this session's own record, if it has one) and product. The
+// ticket, parent (this session's own record, if it has one) and the launcher's
+// product (the bound record names the repo of its own working directory). The
 // first Claude Code session that starts with that id binds itself to the claim;
 // a nested session that inherits the variable finds it taken and binds nothing.
 //
@@ -489,7 +490,9 @@ function ownMainCheckout(): string | null {
 /**
  * Writes the claim the launched session binds to and returns its id. The parent
  * is this session's own record, if it owns one; the product is that record's,
- * else this launcher's own main checkout. A child launched by a manager that
+ * else this launcher's own main checkout. The bound record does not keep that
+ * product: it takes the repo its own working directory is in. A child launched
+ * by a manager that
  * owns a ticket carries that ticket (`childTicket`); a `--ticket` naming
  * another one exits 1. Any other launch normalises its ticket id against the
  * origin of `lineDir`, the checkout the line runs in. Exits 1 when the claim

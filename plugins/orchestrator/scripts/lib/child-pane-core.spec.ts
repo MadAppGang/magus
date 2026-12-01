@@ -1,10 +1,14 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseChildPaneArgs, SEND_KEYS, MAX_ENDED, parsePanesFile, serializePanesFile, reconcile, familyOf, parseSlotRegistry, occupantOf, shellInForeground, alternationRegex, parseAgentInfo, INLINE_PROMPT_LIMIT, briefPathFor, claimBriefPath, inlinePrompt, type PaneEntry, type PanesFile } from "./child-pane-core";
+import { parseChildPaneArgs, SEND_KEYS, MAX_ENDED, parsePanesFile, serializePanesFile, reconcile, familyOf, parseSlotRegistry, occupantOf, shellInForeground, alternationRegex, parseAgentInfo, INLINE_PROMPT_LIMIT, briefPathFor, claimBriefPath, inlinePrompt, BIND_SUSPECT_MS, tickUnbound, childRunDir, type PaneEntry, type PanesFile } from "./child-pane-core";
 
 const HEAD = "/orchestrator:child ABC-1 https://example.test/ABC-1";
-const BRIEF = "/state/prompts/child-one.brief.txt";
+// Pure path arithmetic: nothing is created under it.
+const STATE = join(tmpdir(), "child-pane-core-state");
+const prompts = (file: string) => join(STATE, "prompts", file);
+const BRIEF = prompts("child-one.brief.txt");
 test("inlinePrompt types a prompt at or under the limit unchanged", () => {
   expect(INLINE_PROMPT_LIMIT).toBeLessThan(800);
   for (const text of ["report", `${HEAD} — do the part`, "x".repeat(INLINE_PROMPT_LIMIT)]) {
@@ -29,18 +33,47 @@ test("inlinePrompt refuses a long prompt whose short line would still be over th
   if (!r.ok) expect(r.error).toContain("still");
 });
 test("briefPathFor names <state dir>/prompts/<name>.<epoch ms>[-<attempt>].brief.txt, one name per delivery", () => {
-  expect(briefPathFor("/state", "child-one", 1_700_000_000_000)).toBe("/state/prompts/child-one.1700000000000.brief.txt");
-  expect(briefPathFor("/state", "child-one", 1_700_000_000_000, 2)).toBe("/state/prompts/child-one.1700000000000-2.brief.txt");
-  expect(briefPathFor("/state", "child-one", 1_700_000_000_001)).not.toBe(briefPathFor("/state", "child-one", 1_700_000_000_000));
+  expect(briefPathFor(STATE, "child-one", 1_700_000_000_000)).toBe(prompts("child-one.1700000000000.brief.txt"));
+  expect(briefPathFor(STATE, "child-one", 1_700_000_000_000, 2)).toBe(prompts("child-one.1700000000000-2.brief.txt"));
+  expect(briefPathFor(STATE, "child-one", 1_700_000_000_001)).not.toBe(briefPathFor(STATE, "child-one", 1_700_000_000_000));
 });
 test("claimBriefPath takes the first name nobody holds and never hands out a taken one", () => {
-  const taken = new Set(["/state/prompts/child-one.5.brief.txt", "/state/prompts/child-one.5-1.brief.txt"]);
+  const taken = new Set([prompts("child-one.5.brief.txt"), prompts("child-one.5-1.brief.txt")]);
   const tried: string[] = [];
   const create = (path: string) => { tried.push(path); if (taken.has(path)) return false; taken.add(path); return true; };
-  expect(claimBriefPath("/state", "child-one", 5, create)).toBe("/state/prompts/child-one.5-2.brief.txt");
-  expect(tried).toEqual(["/state/prompts/child-one.5.brief.txt", "/state/prompts/child-one.5-1.brief.txt", "/state/prompts/child-one.5-2.brief.txt"]);
-  expect(claimBriefPath("/state", "child-one", 5, create)).toBe("/state/prompts/child-one.5-3.brief.txt");
-  expect(claimBriefPath("/state", "child-one", 5, () => false, 3)).toBeNull();
+  expect(claimBriefPath(STATE, "child-one", 5, create)).toBe(prompts("child-one.5-2.brief.txt"));
+  expect(tried).toEqual([prompts("child-one.5.brief.txt"), prompts("child-one.5-1.brief.txt"), prompts("child-one.5-2.brief.txt")]);
+  expect(claimBriefPath(STATE, "child-one", 5, create)).toBe(prompts("child-one.5-3.brief.txt"));
+  expect(claimBriefPath(STATE, "child-one", 5, () => false, 3)).toBeNull();
+});
+test("bind-hint: the unbound clock runs only for a named agent that is up, not blocked and unbound", () => {
+  const up = { session: "s1", status: "idle", occupant: "unbound" } as const;
+  const started = tickUnbound(null, up, 1_000);
+  expect(started).toEqual({ session: "s1", since: 1_000 });
+  // The same session keeps its start.
+  expect(tickUnbound(started, { ...up, status: "working" }, 9_000)).toEqual({ session: "s1", since: 1_000 });
+  // A startup dialog or permission question is not time spent failing to bind.
+  expect(tickUnbound(started, { ...up, status: "blocked" }, 9_000)).toBeNull();
+  // A Claude Code still starting, or one the multiplexer has not named, has not had its chance yet.
+  expect(tickUnbound(started, { ...up, status: "starting" }, 9_000)).toBeNull();
+  expect(tickUnbound(started, { ...up, session: null }, 9_000)).toBeNull();
+  // A new session id is a new start: its clock begins again.
+  expect(tickUnbound(started, { ...up, session: "s2" }, 9_000)).toEqual({ session: "s2", since: 9_000 });
+  for (const occupant of ["child", "other-agent", "none", null] as const) expect(tickUnbound(started, { ...up, occupant }, 9_000)).toBeNull();
+});
+test("bind-hint: the threshold leaves a slow start room and still fits inside prompt's 60 s bind window", () => {
+  // The binding hook stops after 5 s; a start that has not bound by many times that has most likely lost it.
+  expect(BIND_SUSPECT_MS).toBeGreaterThanOrEqual(30_000);
+  expect(BIND_SUSPECT_MS).toBeLessThan(60_000);
+});
+test("run-dir: a default launch runs the child in its worktree; a launch command decides for itself", () => {
+  const checkout = join(tmpdir(), "repo");
+  const line = `cd '${checkout}' && git pull --ff-only && ORCHESTRATOR_CLAIM='l-1' CLAUDE_WT_NAME=child-one CLAUDE_WT_COLOUR=green claude -w child-one -n child-one '/color green'`;
+  expect(childRunDir({ dir: checkout, name: "child-one", line })).toBe(join(checkout, ".claude", "worktrees", "child-one"));
+  expect(childRunDir({ dir: checkout, name: "child-one", line: `${line.replace(" '/color green'", "")} --model m --effort high '/color green'` })).toBe(join(checkout, ".claude", "worktrees", "child-one"));
+  expect(childRunDir({ dir: checkout, name: "child-one", line: `cd '${checkout}' && git pull --ff-only && ORCHESTRATOR_CLAIM='l-1' wt child-one green` })).toBeNull();
+  // Another child's name in the line is not this child's worktree.
+  expect(childRunDir({ dir: checkout, name: "child-two", line })).toBeNull();
 });
 
 export const entry = (patch: Partial<PaneEntry> = {}): PaneEntry => ({ pane: "w1:p2", terminal: "term_2", name: "child-one", claim: "l-000000000003", dir: join(import.meta.dir, "testdata"), line: "launch child-one green", openedAt: 100, ...patch });

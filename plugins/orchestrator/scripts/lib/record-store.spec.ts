@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync, existsSync, utimesSync, rmSync, openSync, closeSync, fstatSync, statSync, mkdirSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, utimesSync, rmSync, openSync, closeSync, fstatSync, statSync, mkdirSync, readdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
   readRecord, readIdentity, readProgress, ownedKey, aliasKey, writableKey, readClaim,
   bindSession, updateProgress, writeClaim, fillTicket, prune, ownPid, identityLive,
-  claudeConfigDirOf, pruneNow, liveHolders, takeHold, holdLockPath, identityLiveIn, type BindInput,
+  claudeConfigDirOf, pruneNow, liveHolders, takeHold, holdLockPath, identityLiveIn, productOf, type BindInput,
 } from "./record-store";
 import { parseRecord, renderTasksTable, type OrchestratorIdentity } from "./state-core";
 import { sandbox, actualStart, ancestor, runBun, spawnBun, spawnEval, collect, script, type Sandbox } from "./process-testdata";
@@ -105,6 +105,54 @@ describe("store ownership and bind routes [R1.4, R3.4; record-store contract]", 
     expect(readFileSync(join(s.ctx.stateDir, "claims", c.key + ".json"), "utf8")).toBe(original);
     expect(readClaim(s.ctx, c.key)).toEqual(c);
     expect(existsSync(progPath(s))).toBe(false);
+  });
+
+  test("a claim bind and register name the same product for every cwd of one repo: git decides, the path alone does not", () => {
+    const s = space();
+    const env = {
+      PATH: process.env.PATH ?? "", HOME: s.root, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(s.root, "gitconfig"),
+      GIT_AUTHOR_NAME: "Test User", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Test User", GIT_COMMITTER_EMAIL: "test@example.invalid",
+    };
+    writeFileSync(env.GIT_CONFIG_GLOBAL, "");
+    const git = (cwd: string, ...args: string[]) => {
+      const r = Bun.spawnSync(["git", ...args], { cwd, env, stdout: "pipe", stderr: "pipe" });
+      if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
+    };
+    const main = join(s.root, "repo-x");
+    mkdirSync(join(main, "src", "lib"), { recursive: true });
+    git(main, "init", "--initial-branch=main");
+    git(main, "commit", "--allow-empty", "-m", "base");
+    const outside = join(s.root, "worktree-elsewhere");
+    git(main, "worktree", "add", "-b", "outside", outside);
+    const claude = join(main, ".claude", "worktrees", "feature");
+    git(main, "worktree", "add", "-b", "feature", claude);
+    const link = join(s.root, "link-to-repo-x");
+    symlinkSync(main, link);
+    const plain = join(s.root, "plain");
+    mkdirSync(plain);
+
+    const cases: [string, string][] = [
+      [main, main], [join(main, "src", "lib"), main], [outside, main], [claude, main], [link, main], [join(link, "src"), main], [plain, plain],
+    ];
+    cases.forEach(([cwd, expected], i) => {
+      const c = claim({ key: `l-${(0x100 + i).toString(16).padStart(12, "0")}`, product: join(s.root, "repo-y") });
+      writeClaim(s.ctx, c);
+      const bound = bindSession(s.ctx, input(s, { sessionId: `bind000${i}`, claimId: c.key, cwd }));
+      expect(bound).toMatchObject({ ok: true, route: "claim", key: c.key });
+      expect({ cwd, product: bound.ok ? bound.identity.product : null }).toEqual({ cwd, product: expected });
+      expect(readIdentity(s.ctx, c.key)?.product).toBe(expected);
+      expect(productOf(cwd)).toBe(expected);
+    });
+  });
+
+  test("a session bound by a claim from a cwd that is no worktree records that cwd as its product", () => {
+    const s = space();
+    const repoX = join(s.root, "repo-x");
+    mkdirSync(repoX, { recursive: true });
+    const c = claim({ product: join(s.root, "repo-y") });
+    writeClaim(s.ctx, c);
+    bindSession(s.ctx, input(s, { claimId: c.key, cwd: repoX }));
+    expect(readIdentity(s.ctx, c.key)?.product).toBe(repoX);
   });
 
   test("[REQ-4, REQ-8, REQ-16] TEST-603 owned then resume take precedence over a new claim; live holders cannot be stolen", () => {
@@ -358,6 +406,20 @@ describe("atomic storage and command protocol [R1.4, R1.8; §6 Store]", () => {
     expect(readClaim(s.ctx, "l-newclaim1")).not.toBeNull();
   });
 
+  test("prune keeps every record on the parent chain of a live session, whatever its age and repo", () => {
+    const s = space(), now = Date.now(), day = 86_400_000;
+    const old = { pid: null, procStart: null, updatedAt: now - 9 * day };
+    const grand = identity({ key: "l-000000000a01", sessionId: "grand001", parent: null, ...old });
+    const parent = identity({ key: "l-000000000a02", sessionId: "paren001", parent: grand.key, ...old });
+    const lonely = identity({ key: "l-000000000a03", sessionId: "lonel001", parent: null, ...old });
+    const live = identity({ key: "l-000000000a04", sessionId: "child001", parent: parent.key, product: join(s.root, "repo-x"), pid: process.pid, procStart: actualStart(process.pid), updatedAt: now - 9 * day });
+    for (const i of [grand, parent, lonely, live]) { s.identity(i); s.progress(progress({ key: i.key, updatedAt: i.updatedAt })); }
+    const r = prune(s.ctx, { days: 7, now, live: (i) => i.key === live.key });
+    expect(r.records).toEqual([lonely.key]);
+    expect(existsSync(idPath(s, grand.key))).toBe(true);
+    expect(existsSync(idPath(s, parent.key))).toBe(true);
+  });
+
   test("prune removes an alias that names no record, with no record deleted in the same run", () => {
     const s = space(), now = Date.now(), hour = 3600_000;
     s.alias("orphan01", "l-000000009f00");
@@ -546,13 +608,22 @@ describe("exclusive holds", () => {
       holder(s, true, [{ what: "Dev Cloud: apply", since: NOW - 5 }, { what: "Dev cloud: second", since: NOW - 7 }]);
       const gone = goneIdentity({ key: OTHER, sessionId: "gone0001", role: "child", name: "old-child" });
       s.identity(gone); s.progress(progress({ key: OTHER, holds: [{ what: "dev cloud: old", since: NOW - 100 }] }));
-      const elsewhere = liveIdentity({ key: "l-000000000005", sessionId: "else0001", product: PRODUCT + "-other" });
+      const elsewhere = liveIdentity({ key: "l-000000000005", sessionId: "else0001", product: PRODUCT + "-other", parent: "t-000000000099" });
       s.identity(elsewhere); s.progress(progress({ key: elsewhere.key, holds: [{ what: "dev cloud: there", since: NOW - 200 }] }));
       const unrelated = liveIdentity({ key: "l-000000000006", sessionId: "unrel001" });
       s.identity(unrelated); s.progress(progress({ key: unrelated.key, holds: [{ what: "staging: tests", since: NOW - 300 }] }));
       const r = liveHolders(s.ctx, self, "dev cloud");
       expect(r.live).toEqual([{ key: CHILD, name: "api-child", role: "child", sessionId: HOLDER_ID, what: "Dev cloud: second", since: NOW - 7 }]);
       expect(r.gone).toEqual([{ key: OTHER, name: "old-child", role: "child", sessionId: "gone0001", what: "dev cloud: old", since: NOW - 100 }]);
+    });
+
+    test("a live session of the same family holds the name though it works in another repo", () => {
+      const s = space();
+      const self = caller(s);
+      holder(s, true, [{ what: "dev cloud: apply", since: NOW - 5 }], { product: PRODUCT + "-x" });
+      const r = takeHold(s.ctx, self, "dev cloud: mine", fixed());
+      expect(r).toMatchObject({ ok: false, holder: { key: CHILD, what: "dev cloud: apply" }, withdrawn: false });
+      expect(liveHolders(s.ctx, self, "dev cloud").live.map(h => h.key)).toEqual([CHILD]);
     });
 
     test("takeHold refuses while a live session of the product holds the name, and writes nothing", () => {
@@ -681,14 +752,36 @@ describe("exclusive holds", () => {
       });
     }
 
+    test("a lock at the earlier per-product path neither blocks a hold nor lets a taker that used it win twice", () => {
+      const s = space();
+      const self = liveIdentity({ key: MANAGER, sessionId: "caller01" });
+      s.identity(self); s.progress(progress({ key: MANAGER }));
+      const rival = liveIdentity({ key: CHILD, sessionId: "rival001", role: "child", name: "older-taker" });
+      s.identity(rival); s.progress(progress({ key: CHILD }));
+      // an earlier version serialised one product's takers on hold-<hash(product, name)>, held here by a live process
+      const old = join(s.ctx.stateDir, "locks", `hold-${createHash("sha256").update(`${self.product}\0dev cloud`).digest("hex").slice(0, 24)}`);
+      mkdirSync(old, { recursive: true });
+      writeFileSync(join(old, "info.json"), JSON.stringify({ pid: process.pid, name: `hold ${CHILD}`, since: NOW }));
+      // that taker writes its hold, with an earlier since, while this one is between its check and its verify
+      const r = takeHold(s.ctx, self, "dev cloud: mine", fixed(NOW + 1), {
+        lockWaitMs: 50,
+        beforeVerify: () => s.progress(progress({ key: CHILD, holds: [{ what: "dev cloud: theirs", since: NOW, pid: process.pid, procStart: rival.procStart }] })),
+      });
+      expect(r).toMatchObject({ ok: false, holder: { key: CHILD }, withdrawn: true });
+      expect(readProgress(s.ctx, MANAGER).holds).toEqual([]);
+      // with no rival, the leftover lock does not hold anything up
+      s.progress(progress({ key: CHILD }));
+      expect(takeHold(s.ctx, self, "dev cloud: mine", fixed(), { lockWaitMs: 50 }).ok).toBe(true);
+    });
+
     test("the name's lock is freed after every hold, so a later taker is answered at once", () => {
       const s = space();
       const self = caller(s);
       holder(s, true, [{ what: "dev cloud: theirs", since: NOW - 5 }]);
       expect(takeHold(s.ctx, self, "dev cloud: mine", fixed()).ok).toBe(false);
-      expect(existsSync(holdLockPath(s.ctx, self.product, "dev cloud"))).toBe(false);
+      expect(existsSync(holdLockPath(s.ctx, "dev cloud"))).toBe(false);
       expect(takeHold(s.ctx, self, "staging: x", fixed()).ok).toBe(true);
-      expect(existsSync(holdLockPath(s.ctx, self.product, "staging"))).toBe(false);
+      expect(existsSync(holdLockPath(s.ctx, "staging"))).toBe(false);
     });
   });
 
@@ -735,10 +828,10 @@ describe("exclusive holds", () => {
       expect(readProgress(s.ctx, MANAGER).holds.map(h => h.what)).toEqual(["dev cloud: deploy"]);
     });
 
-    test("a hold in another product does not block", async () => {
+    test("a hold in another product and another family does not block", async () => {
       const s = space();
       caller(s);
-      holder(s, true, [{ what: "dev cloud: there", since: NOW - 5 }], { product: PRODUCT + "-other" });
+      holder(s, true, [{ what: "dev cloud: there", since: NOW - 5 }], { product: PRODUCT + "-other", parent: "t-000000000099" });
       const r = await run(s, ["hold", "dev cloud: here"]);
       expect(r.code).toBe(0);
       expect(r.stderr).toBe("");

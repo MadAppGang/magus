@@ -3,8 +3,9 @@ import {
   pathsOf, keyOfFileName, SESSION_FILE_RE, parseSessionFile, parseRecords, familyTree,
   visibleKeys, orphansOf, pidsToCheck, hasIncarnation, livenessOf, isStale,
   sessionActivity, statusOf, sessionResolver, mergeRows, isActive, sameRows, ticketLabel, psProblem,
-  type SessionFile, type Liveness,
+  candidatesOf, type SessionFile, type Liveness,
 } from "./model";
+import { familyRootLookup } from "../../scripts/lib/state-core";
 import { identity, progress, record, row, NOW, START, LATER_START, ROOT, PRODUCT, SELF, TRIAGE, MANAGER, CHILD, taskRows } from "../../tests/testdata";
 import type { OrchestratorRecord, OrchestratorRowDep } from "../../types";
 
@@ -90,12 +91,101 @@ describe("files and family trees [R1.1, R1.4–R1.5; §4.7]", () => {
     const gone = { ...other, state: "active" as const, doneAt: null };
     rows = mergeRows({ selfKey: MANAGER, records: records.map(x => x.key === other.key ? gone : x), live: new Map([...liveness, [other.key, { live: false, file: null }]]), known: true, now: NOW });
     expect(rows.find(r => r.key === MANAGER)?.deps[0]).toMatchObject({ open: true, problem: "gone" });
-    const resolve = sessionResolver(PRODUCT, [other, { ...other, key: "s-second01" }, { ...other, key: "s-foreign1", product: ROOT + "/other" }], () => true);
+    const resolve = sessionResolver(r, [other, { ...other, key: "s-second01" }, { ...other, key: "s-foreign1", product: ROOT + "/other", parent: null }], () => true);
     expect(resolve(other.name!)).toEqual(["done", "done"]);
     expect(resolve("missing")).toEqual([]);
     const stale = { ...gone, updatedAt: NOW - 24 * 3600_000 - 1 };
     rows = mergeRows({ selfKey: MANAGER, records: [triage(), r, stale], live: new Map([[MANAGER, live()]]), known: true, now: NOW });
     expect(rows.find(r => r.key === MANAGER)?.deps[0]).toMatchObject({ open: true, problem: "not found" });
+  });
+
+  test("session dependencies resolve across the family when its sessions work in other repos", () => {
+    const dep = (ref: string) => ({ kind: "session" as const, ref, note: null, since: NOW - 1000, doneAt: null });
+    const elsewhere = ROOT + "/repo-x";
+    const done = { state: "done" as const, doneAt: NOW - 20 };
+    const otherRepoSibling = { ...sibling(), product: elsewhere, ...done };
+    const waiter = record({ deps: [dep(otherRepoSibling.name!)] });
+    const childElsewhere = { ...child(), product: elsewhere, deps: [dep(waiter.name!)] };
+    const records = [triage(), waiter, childElsewhere, otherRepoSibling];
+    const liveness = new Map(records.map(x => [x.key, live({ name: null })]));
+
+    const managerRows = mergeRows({ selfKey: MANAGER, records, live: liveness, known: true, now: NOW });
+    expect(managerRows.find(r => r.key === MANAGER)?.deps[0]).toMatchObject({ open: false, problem: null, label: "sibling" });
+    expect(managerRows.find(r => r.key === MANAGER)?.waitedOnBy).toEqual([{ key: CHILD, label: "api-child", role: "child" }]);
+
+    const childRows = mergeRows({ selfKey: CHILD, records, live: liveness, known: true, now: NOW });
+    expect(childRows.find(r => r.key === CHILD)?.deps[0]).toMatchObject({ open: true, problem: null, label: "api-manager" });
+
+    const strangerFamily = { ...otherRepoSibling, key: "s-stranger1", sessionId: "stranger1", parent: "t-000000000099" };
+    const resolve = sessionResolver(waiter, [...records, strangerFamily], () => true);
+    expect(resolve(otherRepoSibling.name!)).toEqual(["done"]);
+  });
+
+  describe("each row's dependencies resolve in the scope of the session that declared them", () => {
+    const dep = (ref: string) => ({ kind: "session" as const, ref, note: null, since: NOW - 1000, doneAt: null });
+    const repoX = ROOT + "/repo-x";
+    const outsider = (key: string, name: string, product: string, patch: Partial<OrchestratorRecord> = {}) =>
+      record({ key, sessionId: key.slice(2), name, product, parent: "t-000000000099", state: "done", doneAt: NOW - 20, ...patch });
+    // the child works in repo X; its dependency is on a session of repo X outside the family
+    const inRepoX = outsider("s-strangerx", "stranger-x", repoX);
+    // the manager works in the product; its dependency is on a session of the product outside the family
+    const inProduct = outsider("s-strangerp", "stranger-p", PRODUCT);
+    const records = [
+      triage(),
+      record({ deps: [dep(inProduct.name!)] }),
+      { ...child(), product: repoX, deps: [dep(inRepoX.name!)] },
+      inRepoX,
+      inProduct,
+    ];
+    const liveness = new Map(records.map(x => [x.key, live({ name: null })]));
+    const rowsOf = (selfKey: string, rs: OrchestratorRecord[] = records) =>
+      mergeRows({ selfKey, records: rs, live: new Map(rs.map(x => [x.key, live({ name: null })])), known: true, now: NOW })
+
+    test("the manager's band resolves its child's dependency in the child's repo", () => {
+      expect(rowsOf(MANAGER).find(r => r.key === CHILD)?.deps[0]).toMatchObject({ open: false, problem: null, label: "stranger-x" });
+    });
+
+    test("the child's band resolves its manager's dependency in the manager's repo", () => {
+      expect(rowsOf(CHILD).find(r => r.key === MANAGER)?.deps[0]).toMatchObject({ open: false, problem: null, label: "stranger-p" });
+    });
+
+    test("a session outside the viewer's scope that waits on a drawn row is listed as its waiter", () => {
+      const waiting = outsider("s-waiterxx", "waiter-x", repoX, { state: "active", doneAt: null, deps: [dep(CHILD)] });
+      const rows = rowsOf(MANAGER, [...records, waiting]);
+      expect(rows.find(r => r.key === CHILD)?.waitedOnBy).toEqual([{ key: waiting.key, label: "waiter-x", role: "manager" }]);
+    });
+
+    test("candidatesOf reads every record in the scope of any drawn row, and no other", () => {
+      const unrelated = outsider("s-unrelatd", "unrelated", ROOT + "/repo-z");
+      const keys = candidatesOf(MANAGER, [...records, unrelated]).map(r => r.key);
+      expect(new Set(keys)).toEqual(new Set(records.map(r => r.key)));
+    });
+
+    test("mergeRows takes the tick's root lookup and follows each parent link at most once", () => {
+      // the child, in repo X, waits on its manager: only the family links them
+      const family = [triage(), record(), { ...child(), product: repoX, deps: [dep("api-manager")] }];
+      let calls = 0;
+      const parents = new Map(family.map(r => [r.key, r.parent] as const));
+      const rootOf = familyRootLookup(key => {
+        calls++;
+        return parents.get(key);
+      });
+      const rows = mergeRows({ selfKey: MANAGER, records: family, live: liveness, known: true, now: NOW, rootOf });
+      expect(rows.find(r => r.key === CHILD)?.deps[0]).toMatchObject({ open: true, problem: null, label: "api-manager" });
+      expect(calls).toBeGreaterThan(0);
+      expect(calls).toBeLessThanOrEqual(family.length);
+    });
+  });
+
+  test("a live child in another repo stays on the triage band while the band hides its stale, gone manager", () => {
+    const repoX = ROOT + "/repo-x";
+    const staleManager = record({ updatedAt: NOW - 24 * 3600_000 - 1 });
+    const records = [triage(), staleManager, { ...child(), product: repoX }];
+    const liveness = new Map<string, Liveness>([[TRIAGE, live()], [MANAGER, { live: false, file: null }], [CHILD, live({ name: null })]]);
+    const rows = mergeRows({ selfKey: TRIAGE, records, live: liveness, known: true, now: NOW });
+    expect(rows.map(r => r.key)).toEqual([TRIAGE, CHILD]);
+    expect(rows.find(r => r.key === CHILD)?.adopted).toBe(true);
+    expect(new Set(candidatesOf(TRIAGE, records).map(r => r.key))).toEqual(new Set([TRIAGE, MANAGER, CHILD]));
   });
 });
 

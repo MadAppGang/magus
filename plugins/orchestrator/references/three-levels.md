@@ -388,6 +388,8 @@ commit lands, so running managers also get it by message and pass it to their ch
 | `child-pane.ts` exits 11 | That pane is not a child of this manager. `child-pane.ts list` names the children |
 | `child-pane.ts` exits 12 | 10 children are open. `--past-limit` only on the user's word |
 | `child-pane.ts` exits 13 | The pane's state does not allow it; `status` says which: `not-up`, `blocked`, `working`, `other-agent`, `unbound`, `busy` or `bound` |
+| `child-pane.ts wait --until up` exits 4, or `prompt` exits 13 `unbound`, and the error names the orchestrator plugin | Claude Code has run in the pane for 45 s without binding the child's claim. The binding is the plugin's SessionStart hook, so a missing plugin is the likely cause, but a slow start can still bind. Keep waiting within the usual budget; only when it runs out still unbound, tell the user and pass on the directory the error names for `claude plugin list` |
+| `child-pane.ts prompt` exits 1 | An error that says `nothing was typed` left the pane untouched: fix what it names and send again. Any other may follow a typed prompt: read the pane first, never resend blind |
 | `child-pane.ts` exits 14 | The layout left a pane outside the herdr tab. `layout.error` names the command that puts it back, and the user runs it |
 | `child-pane.ts` exits 15, or `layout.status` is `refused` | The window or tab holds panes the orchestrator did not open, and nothing was moved. Tell the user once. Never move or close those panes |
 | A terminal slot in a manager's window or tab | A slot this manager opened joins the layout. Under herdr another agent's slot counts as foreign and the layout refuses; under tmux, which records no opener, it joins the layout and is never typed into |

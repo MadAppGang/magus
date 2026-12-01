@@ -76,7 +76,7 @@ export type OrchestratorRowDep = OrchestratorDep & {
   label?: string | null
 }
 
-/** A session of the product with an open session dependency on a row's session. */
+/** A session with an open session dependency that names a row's session in its own scope (its product or its family). */
 export type OrchestratorWaiter = { key: string; label: string; role: OrchestratorRole }
 
 export type OrchestratorTarget =
@@ -116,7 +116,7 @@ export type OrchestratorRow = {
   target: OrchestratorTarget | null
   /** the record's multiplexer, as its session hook bound it; null outside both or not recorded */
   mux: OrchestratorMux | null
-  /** the sessions of the product with an open session dependency on this one */
+  /** the sessions whose open session dependency names this one in their own scope (product or family) */
   waitedOnBy: OrchestratorWaiter[]
 }
 

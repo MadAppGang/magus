@@ -160,7 +160,7 @@ bun scripts/child-pane.ts <command> …
 |---|---|
 | `open --name <slug> --colour <c> [--dir <main checkout>] [--ticket '<id>'] [--ticket-url <url>] [--model M] [--effort E] [--launch <cmd>] [--past-limit] [--no-wait]` | Checks the checkout, opens a pane, lays out the window or tab and types the child's launch line. Takes the checkout's start lock, held until Claude Code is up |
 | `wait --pane <p> [--until up\|detected\|idle\|working\|blocked\|done \| --pattern <text> …] [--timeout-ms N]` | Waits for an agent state or for text on the screen. At most 110 s per call. `done` is herdr's only |
-| `prompt --pane <p> --prompt-file <path\|->` | Delivers a one-line prompt under the same rules as a ticket start. The file must sit outside every checkout. A prompt over 600 characters is written once, to a file of its own, `prompts/<child name>.<epoch ms>.brief.txt` (with a `-<n>` suffix after the time if that name is taken), and only its head (the text before the first " — ") is typed, with the brief's path. A prompt with no such head, or with a head too long to type, is refused with exit 1 and nothing typed |
+| `prompt --pane <p> --prompt-file <path\|->` | Delivers a one-line prompt under the same rules as a ticket start. The file must sit outside every checkout. A prompt over 600 characters is written once, to a file of its own, `prompts/<child name>.<epoch ms>.brief.txt` (with a `-<n>` suffix after the time if that name is taken), and only its head (the text before the first " — ") is typed, with the brief's path. A prompt with no such head, or with a head too long to type, is refused with exit 1 and nothing typed. A prompt file in the prompts directory is deleted once the prompt is sent; if that fails, the result still reports the delivery, and `promptFileKept` names the file and why |
 | `send --pane <p> [--text <t> \| --text-file <path\|->] [--key <name>]` | Types into a running agent, or sends one key |
 | `trust --pane <p>` | Types a plain `claude`, to accept the trust dialog |
 | `retype --pane <p>` | Types the child's launch line again |
@@ -182,10 +182,10 @@ status is `starting`.
 | Exit | Meaning |
 |---|---|
 | `0` | Done, including an `open` or `close` whose layout was refused or failed with nothing stranded |
-| `1` | Bad input, a multiplexer error, the registry could not be read or written, a shell never ready, a claim expired, a registry of children opened under the other multiplexer, `wait --until done` under tmux, `prompt`: a prompt over 600 characters with no `<command> — ` head, or a head too long to type |
+| `1` | Bad input, a multiplexer error, the registry could not be read or written, a shell never ready, a claim expired, a registry of children opened under the other multiplexer, `wait --until done` under tmux, `prompt`: a prompt over 600 characters with no `<command> — ` head, or a head too long to type. From `prompt`, an error that says `nothing was typed` left the pane untouched; any other may come after the prompt was typed |
 | `2` | `open`: the checkout is off its default branch |
 | `3` | `open`: the worktree exists, or a live child already has that name |
-| `4` | `wait`, `prompt`: timeout |
+| `4` | `wait`, `prompt`: timeout. From `wait --until up`, `status: "unbound"` means Claude Code is up but has not bound the child's claim; `unboundMs` says for how long, counted only while it is named, past `starting` and not `blocked`. From 45 s, the error adds a hint: a slow start may still bind, and the likely cause is that Claude Code does not load the orchestrator plugin, whose SessionStart hook does the binding, in the directory the child runs in (its worktree for the default launch) |
 | `5` | The pane is gone, or its witness changed; no further input was sent |
 | `6` | A lock stayed busy for 120 s (`status: "checkout-busy"` for the checkout's); nothing was created |
 | `7` | `wait --until up`, `prompt`: the checkout is untrusted |
@@ -194,7 +194,7 @@ status is `starting`.
 | `10` | This session runs in neither tmux nor herdr, its own pane is unknown (`TMUX_PANE` or `HERDR_PANE_ID`), or `ORCHESTRATOR_MULTIPLEXER` forces the outer of two nested multiplexers |
 | `11` | Not a child pane of this manager |
 | `12` | `open`: 10 children are open and `--past-limit` was not given |
-| `13` | The pane's state does not allow it; `status` says which: `not-up`, `blocked`, `working`, `other-agent`, `unbound`, `busy` or `bound` |
+| `13` | The pane's state does not allow it; `status` says which: `not-up`, `blocked`, `working`, `other-agent`, `unbound`, `busy` or `bound`. `prompt` gives `unbound` after 60 s, with the same plugin hint when the agent was unbound for 45 s of them |
 | `14` | The layout left a pane outside the herdr tab; `layout.error` names the command that puts it back |
 | `15` | `layout`: refused for panes the orchestrator did not open |
 
@@ -304,7 +304,7 @@ set, else in `~/.claude/orchestrator/`:
 | `ticket-window.log` | One line per start from the second stage: `SENT`, `READY`, `TIMEOUT`, `GONE`, `UNTRUSTED`, or one of the outcomes below |
 | `locks/<checkout>` | The per-checkout start lock. A lock whose holder died, or older than 16 minutes, clears itself |
 | `claims/<launch id>.json` | A launch claim, written once by the launcher; deleted by `orch-state prune` after 24 hours |
-| `sessions/<key>.json` | A session's identity: role, name, ticket, parent, product, its session id and process. Written only when the session binds |
+| `sessions/<key>.json` | A session's identity: role, name, ticket, parent, product (the main checkout of the repository git finds at its cwd, from any worktree or subdirectory, else the cwd), its session id and process. Written only when the session binds |
 | `progress/<key>.json` | A session's progress: tasks, dependencies, a block, holds, done. Written only by that session's own `orch-state` calls |
 | `by-session/<session id>` | The key a session id belongs to, so a resumed session finds its record |
 | `config.json` | The per-user answer to where new ticket windows open. Written only by `orch-config.ts --set`, never pruned |
@@ -376,12 +376,12 @@ bun scripts/orch-state.ts <verb> [flags]
 |---|---|---|
 | `register --role triage\|manager\|child [--name N] [--ticket '<id>'] [--ticket-url '<url>']` | binds this session to its record, or creates one | each role skill, as it loads |
 | `tasks` | replaces the task list with the markdown table on stdin (`\| # \| Step \| Who \| State \|`) and prints it back, normalised | the manager, in the same step that updates its progress table |
-| `dep add <kind>:<ref> [--note T]`, `dep done`, `dep drop` | a dependency on a session (`session:<name>`), a pull request (`pr:<full URL>`) or a release (`release:"<artifact> <version>"`); `--note` names who clears it | any level, when it starts waiting and when that arrives |
+| `dep add <kind>:<ref> [--note T]`, `dep done`, `dep drop` | a dependency on a session of the product or of the family (`session:<name>`), a pull request (`pr:<full URL>`) or a release (`release:"<artifact> <version>"`); `--note` names who clears it | any level, when it starts waiting and when that arrives |
 | `block "<reason>"`, `unblock` | the session needs you | any level |
-| `hold "<what>" [--wait [--timeout 90]]`, `release "<what>"` | the session is using a shared environment, such as a test server. The name is the text before the colon (`dev cloud: apply` holds `dev cloud`), and one live session of the product holds it at a time. A gone session's hold does not block, and neither does a hold a resumed session took before it was resumed: it holds the name again only by running `hold` again. `--wait` retries every 5 seconds until the timeout | any level |
+| `hold "<what>" [--wait [--timeout 90]]`, `release "<what>"` | the session is using a shared environment, such as a test server. The name is the text before the colon (`dev cloud: apply` holds `dev cloud`), and one live session of the product or of the family holds it at a time. A gone session's hold does not block, and neither does a hold a resumed session took before it was resumed: it holds the name again only by running `hold` again. `--wait` retries every 5 seconds until the timeout | any level |
 | `done` | the session finished, after its final report | manager, child |
 | `show [--table]` | prints the record, or its task table | anyone |
-| `prune [--days 7]` | deletes records of sessions gone that long with their pane registries (never a record whose worktree is still on disk), aliases that name no record, claims and prompt files older than 24 hours, and stale temporary files; logs each to `cleanup.log` | anyone |
+| `prune [--days 7]` | deletes records of sessions gone that long with their pane registries (never a record whose worktree is still on disk, nor one on the parent chain of a live session), aliases that name no record, claims and prompt files older than 24 hours, and stale temporary files; logs each to `cleanup.log` | anyone |
 | `cleanup [--dry-run] [--json] [--background]` | removes what ended sessions left behind (see [Ended sessions](#ended-sessions)), then prunes. `--dry-run` prints `WOULD REMOVE` and `WOULD KEEP` lines and writes nothing anywhere; a worktree only a squash or rebase merge could clear is `WOULD CHECK`, because that proof writes objects. `--json` prints the report as one JSON line, `ok: false` when an item failed; `--background` is what the SessionStart hook starts. A foreground run with a `FAILED` item exits 4 | the hook, every 15 minutes at most; triage runs `--dry-run` in its status round |
 
 The session is `CLAUDE_CODE_SESSION_ID`, so the CLI runs from inside a Claude Code session.
@@ -395,7 +395,7 @@ on stderr).
 | `2` | `CLAUDE_CODE_SESSION_ID` is not set |
 | `3` | This session owns no record; run its role skill, or `register --role <role>`. Also: another live process of the same session holds the record, or the command cannot find the Claude Code process it runs under while the record's holder is live; it then writes nothing |
 | `4` | The write failed; the message names the path. For `cleanup`: an item failed, and its `FAILED` line says what was not read or not removed |
-| `5` | `hold` only: another live session of the product holds that name. The message names it (name, role, record, session, since, its text) and nothing was written. Run `dep add session:<holder>`, tell the holder once by SendMessage, and go on; or run `hold` with `--wait` |
+| `5` | `hold` only: another live session of the product or of the family holds that name. The message names it (name, role, record, session, since, its text) and nothing was written. Run `dep add session:<holder>`, tell the holder once by SendMessage, and go on; or run `hold` with `--wait` |
 
 **How a session gets its role.** A launched manager or child binds to its launch claim as it
 starts. Each role skill also runs `register` as it loads, so triage (which no launcher
@@ -599,9 +599,11 @@ the merge was proven, never when it is the default branch or another worktree ha
 out, and only while it still points at the proven commit; the commit is in the log line, so
 `git branch <name> <commit>` brings it back. The record (identity, progress, pane list and
 every session id naming it) goes when its worktree was removed or was already gone, unless a
-running session still waits on it, and only while it is the record the run read: a session
-resumed during the run keeps it. While a worktree is kept, its record stays, so the session
-can still be resumed there; `prune` never removes a record whose worktree is on disk,
+running session still waits on it or descends from it, and only while it is the record the run
+read: a session resumed during the run keeps it. A running session in another repo reaches
+its family only through its parent chain, so every record on that chain stays. While a
+worktree is kept, its record stays, so the session can still be resumed there; `prune` never
+removes a record whose worktree is on disk, or one on the parent chain of a running session,
 however old.
 
 When the process list or the open working directories cannot be read, or their output does

@@ -48,10 +48,13 @@
 //   0   done (for open and close, also when the layout was refused or failed with nothing stranded)
 //   1   bad input, a multiplexer error, the registry could not be read or written, a shell never ready,
 //       a claim expired, a registry of the other multiplexer, `wait --until done` under tmux,
-//       prompt: a prompt over 600 characters with no "<command> — " head, or a head too long to type
+//       prompt: a prompt over 600 characters with no "<command> — " head, or a head too long to type.
+//       A prompt error that says "nothing was typed" left the pane untouched; any other may follow typing
 //   2   open: the checkout is off its default branch
 //   3   open: the worktree exists, or a live child already has that name
-//   4   wait, prompt: timeout
+//   4   wait, prompt: timeout. wait --until up: status "unbound" when Claude Code is up but has not
+//       bound the claim; after BIND_SUSPECT_MS of that the error adds a hint naming the orchestrator
+//       plugin as the likely cause, and the wait may still be repeated
 //   5   the pane is gone, or its witness changed; no further input was sent
 //   6   a lock stayed busy for 120 s (status "checkout-busy" for the checkout's); nothing was created
 //   7   wait --until up, prompt: the checkout is untrusted
@@ -61,7 +64,7 @@
 //       forced ORCHESTRATOR_MULTIPLEXER names the outer multiplexer
 //   11  not a child pane of this manager
 //   12  open: 10 children are open and --past-limit was not given
-//   13  the pane's state does not allow it; "status" says which
+//   13  the pane's state does not allow it; "status" says which (prompt's "unbound" also names the plugin)
 //   14  the layout left a pane outside the tab; layout.error names the command that puts it back
 //   15  layout: refused for panes the orchestrator did not open
 
@@ -69,7 +72,7 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync 
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type Multiplexer, NOT_IN_A_MULTIPLEXER, resolveHerdrBin } from "../hooks/lib/mux-core.ts";
-import { MAX_ENDED, type ChildPaneCommand, type Occupant, type PaneEntry, type PanesFile, BRIEF_ATTEMPTS, briefPathFor, claimBriefPath, familyOf, inlinePrompt, occupantOf, parseChildPaneArgs, parsePanesFile, reconcile, serializePanesFile } from "./lib/child-pane-core.ts";
+import { MAX_ENDED, type ChildPaneCommand, type Occupant, type PaneEntry, type PanesFile, type UnboundClock, BIND_SUSPECT_MS, BRIEF_ATTEMPTS, childRunDir, tickUnbound, briefPathFor, claimBriefPath, familyOf, inlinePrompt, occupantOf, parseChildPaneArgs, parsePanesFile, reconcile, serializePanesFile } from "./lib/child-pane-core.ts";
 import { herdrRunner } from "./lib/herdr-cli.ts";
 import { type AgentSeen, type Family, type LayoutOutcome, type PaneIO, paneIO } from "./lib/mux/io.ts";
 import { sessionMuxNow } from "./lib/mux/session.ts";
@@ -362,6 +365,34 @@ function occupantIn(s: Session, entry: PaneEntry, seen: AgentSeen): Occupant {
   return occupantOf(seen.session, readIdentity(s.ctx, entry.claim), alias !== null && alias !== entry.claim);
 }
 
+/**
+ * Why the agent in the pane has not bound this child's claim. The child's
+ * SessionStart hook binds it, and that hook runs only where Claude Code loads
+ * the orchestrator plugin. The plugin is named, as a hint only, once the
+ * unbound clock has run for BIND_SUSPECT_MS: anything less is a slow start as
+ * far as anyone can tell, and even then the child may still bind.
+ */
+function notBound(entry: PaneEntry, unboundForMs: number): string {
+  const lead = `the agent in ${entry.pane} has not bound this child's claim`;
+  if (unboundForMs < BIND_SUSPECT_MS) return lead;
+  const runDir = childRunDir(entry);
+  const where = runDir === null ? `the directory the launch command starts it in (the checkout is ${entry.dir})` : runDir;
+  return (
+    `${lead} after ${Math.round(unboundForMs / 1_000)} s up. It may still bind; if it never does, the likely cause is that Claude Code there ` +
+    `does not load the orchestrator plugin, whose SessionStart hook binds the claim: \`claude plugin list\` in ${where} shows whether it is installed there`
+  );
+}
+
+/** How long the unbound clock has run at `now`; 0 when it is stopped. */
+function unboundFor(clock: UnboundClock | null, now: number): number {
+  return clock === null ? 0 : now - clock.since;
+}
+
+/** One look at the pane, as the unbound clock reads it. */
+function bindLook(seen: AgentSeen, occupant: Occupant | null): { session: string | null; status: string; occupant: Occupant | null } {
+  return seen.kind === "agent" ? { session: seen.session, status: seen.status ?? "unknown", occupant } : { session: null, status: seen.kind, occupant: null };
+}
+
 function stateRefusal(pane: string, status: string, message: string): CliExit {
   return new CliExit(EXIT_STATE, message, { pane, status });
 }
@@ -608,20 +639,26 @@ function waitForAgent(s: Session, entry: PaneEntry, until: "up" | "detected", ti
   const started = Date.now();
   const deadline = started + timeoutMs;
   let failures = 0;
+  // Whether the last look found an agent past `starting` that has not bound, and the clock the hint reads.
+  let upUnbound = false;
+  let clock: UnboundClock | null = null;
   for (;;) {
     const seen = s.io.agent(pane);
+    const occupant = seen.kind === "agent" ? occupantIn(s, entry, seen) : null;
     // The agent is named seconds before the child's SessionStart hook binds the claim,
     // so `up` also needs the occupant to be this child. `detected` needs only the agent,
     // and never one still starting: under tmux that is a Claude Code with no session yet.
-    if (seen.kind === "agent" && seen.status !== "starting" && (until === "detected" || occupantIn(s, entry, seen) === "child")) {
+    if (seen.kind === "agent" && seen.status !== "starting" && (until === "detected" || occupant === "child")) {
       confirmWitness(s, entry);
       return { code: 0, view: { pane, until, reached: true, status: seen.status, waitedMs: Date.now() - started } };
     }
     if (seen.kind === "gone") throw new CliExit(EXIT_GONE, `${pane} is gone`, { pane });
+    upUnbound = seen.kind === "agent" && seen.status !== "starting" && occupant === "unbound";
+    clock = tickUnbound(clock, bindLook(seen, occupant), Date.now());
     if (seen.kind === "agent") {
       // A record bound to another session, or a session the store knows under another key,
       // never becomes this child; only an unbound agent is still starting.
-      if (occupantIn(s, entry, seen) === "other-agent") throw otherAgent(pane);
+      if (occupant === "other-agent") throw otherAgent(pane);
       failures = 0;
     } else if (seen.kind === "failed") {
       failures++;
@@ -634,7 +671,15 @@ function waitForAgent(s: Session, entry: PaneEntry, until: "up" | "detected", ti
         throw new CliExit(EXIT_UNTRUSTED, "Workspace trust not yet accepted", { pane });
       }
     }
-    if (Date.now() >= deadline) return timedOut(pane, { until }, started);
+    if (Date.now() >= deadline) {
+      const out = timedOut(pane, { until }, started);
+      // Still a timeout: a slow child may yet bind, so nothing here stops it.
+      if (until === "up" && upUnbound) {
+        const unboundMs = unboundFor(clock, Date.now());
+        out.view = { ...out.view, error: notBound(entry, unboundMs), status: "unbound", unboundMs };
+      }
+      return out;
+    }
     Bun.sleepSync(1_000);
   }
 }
@@ -721,6 +766,7 @@ function readPrompt(s: Session, source: string): { text: string; owned: string |
 function awaitRest(s: Session, entry: PaneEntry): void {
   const { pane } = entry;
   const bindBy = Date.now() + BIND_WAIT_MS;
+  let clock: UnboundClock | null = null;
   let seen = agentOrNone(s, pane);
   for (;;) {
     if (seen.kind === "none") throw stateRefusal(pane, "not-up", `no agent runs in ${pane}`);
@@ -728,7 +774,12 @@ function awaitRest(s: Session, entry: PaneEntry): void {
     if (occupant === "other-agent") throw otherAgent(pane);
     if (seen.status === "blocked") throw stateRefusal(pane, "blocked", `${pane} is waiting on a question or a permission`);
     if (occupant === "child") break;
-    if (Date.now() >= bindBy) throw stateRefusal(pane, "unbound", `the agent in ${pane} has not bound this child's claim`);
+    const now = Date.now();
+    clock = tickUnbound(clock, bindLook(seen, occupant), now);
+    if (now >= bindBy) {
+      const unboundMs = unboundFor(clock, now);
+      throw new CliExit(EXIT_STATE, notBound(entry, unboundMs), { pane, status: "unbound", unboundMs });
+    }
     Bun.sleepSync(1_000);
     seen = agentOrNone(s, pane);
   }
@@ -755,13 +806,37 @@ function createOnce(path: string, text: string): boolean {
   }
 }
 
-function prompt(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "prompt" }>): Outcome {
+const NOTHING_TYPED = "nothing was typed";
+
+function nothingTyped(message: string): string {
+  return message.includes(NOTHING_TYPED) ? message : `${message}; ${NOTHING_TYPED}`;
+}
+
+/**
+ * Runs a step that comes before anything is typed. An exit 1 from it, or any
+ * unexpected failure, says "nothing was typed", which tells the manager that
+ * sending the prompt again is safe. Other exit codes pass through as they are.
+ */
+function beforeTyping<T>(step: () => T): T {
+  try {
+    return step();
+  } catch (err) {
+    if (err instanceof CliExit) {
+      if (err.code !== EXIT_ERROR) throw err;
+      throw new CliExit(EXIT_ERROR, nothingTyped(err.message), err.fields);
+    }
+    throw new CliExit(EXIT_ERROR, nothingTyped(err instanceof Error ? err.message : String(err)));
+  }
+}
+
+/** Everything `prompt` settles before the delivery types: the child, the line, and the brief it names. */
+function preparePrompt(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "prompt" }>): { entry: PaneEntry; typed: string; owned: string | null; briefPath: string | null } {
   const { entry } = readChild(s, cmd.pane);
   const { pane } = entry;
   const { text, owned } = readPrompt(s, cmd.promptFile);
   // Checked against the longest name this delivery can get, so the line still fits once the file is claimed.
   const checked = inlinePrompt(text, briefPathFor(s.ctx.stateDir, entry.name, Date.now(), BRIEF_ATTEMPTS));
-  if (!checked.ok) throw new CliExit(EXIT_ERROR, `${checked.error}; nothing was typed`, { pane });
+  if (!checked.ok) throw new CliExit(EXIT_ERROR, checked.error, { pane });
   awaitRest(s, entry);
 
   // The child reads its brief after the prompt is sent, so the file stays; prune removes it after 24 h.
@@ -773,19 +848,29 @@ function prompt(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "prompt" }>): 
       mkdirSync(join(s.ctx.stateDir, "prompts"), { recursive: true });
       briefPath = claimBriefPath(s.ctx.stateDir, entry.name, Date.now(), path => createOnce(path, brief));
     } catch (err) {
-      throw new CliExit(EXIT_ERROR, `could not write a brief for ${entry.name}: ${String(err)}; nothing was typed`, { pane });
+      throw new CliExit(EXIT_ERROR, `could not write a brief for ${entry.name}: ${String(err)}`, { pane });
     }
-    if (briefPath === null) throw new CliExit(EXIT_ERROR, `every brief name for ${entry.name} was taken; nothing was typed`, { pane });
+    if (briefPath === null) throw new CliExit(EXIT_ERROR, `every brief name for ${entry.name} was taken`, { pane });
     const inline = inlinePrompt(text, briefPath);
-    if (!inline.ok) throw new CliExit(EXIT_ERROR, `${inline.error}; nothing was typed`, { pane });
+    if (!inline.ok) throw new CliExit(EXIT_ERROR, inline.error, { pane });
     typed = inline.line;
   }
+  return { entry, typed, owned, briefPath };
+}
+
+function prompt(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "prompt" }>): Outcome {
+  const { entry, typed, owned, briefPath } = beforeTyping(() => preparePrompt(s, cmd));
+  const { pane } = entry;
 
   const log = join(s.ctx.stateDir, "ticket-window.log");
-  const p = Bun.spawnSync(deliverArgv(s, entry, typed), { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: DELIVER_TIMEOUT_MS });
+  const p = beforeTyping(() => Bun.spawnSync(deliverArgv(s, entry, typed), { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: DELIVER_TIMEOUT_MS }));
   const code = p.exitedDueToTimeout === true ? EXIT_TIMEOUT : (p.exitCode ?? EXIT_ERROR);
   const outcome = DELIVERY_OUTCOMES[code];
-  if (outcome === undefined) throw new CliExit(EXIT_ERROR, `delivery failed: ${p.stderr.toString().trim() || `exit ${code}`}`, { pane });
+  // The delivery may stop after the text went in, so this never says nothing was typed.
+  if (outcome === undefined) {
+    const why = p.stderr.toString().trim() || `exit ${code}`;
+    throw new CliExit(EXIT_ERROR, `delivery failed (${why}), possibly after the prompt was typed: run child-pane read --pane ${pane} before sending it again; the outcome is in ${log}`, { pane });
+  }
 
   let inInput: boolean | null = null;
   if (outcome === "not-sent") {
@@ -793,8 +878,16 @@ function prompt(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "prompt" }>): 
     inInput = screen.ok ? promptStillInInput(screen.text, typed) : null;
   }
   // Neither outcome is ever typed again; any other keeps the file for a retry.
-  if (owned !== null && owned !== briefPath && (outcome === "sent" || outcome === "not-sent")) rmSync(owned, { force: true });
-  const view: Record<string, unknown> = { pane, outcome, inInput, log, ...(briefPath !== null ? { brief: briefPath } : {}) };
+  // The delivery has happened by now, so a file that will not go is reported beside its result, never instead of it.
+  let promptFileKept: string | null = null;
+  if (owned !== null && owned !== briefPath && (outcome === "sent" || outcome === "not-sent")) {
+    try {
+      rmSync(owned, { force: true });
+    } catch (err) {
+      promptFileKept = `${owned}: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+  const view: Record<string, unknown> = { pane, outcome, inInput, log, ...(briefPath !== null ? { brief: briefPath } : {}), ...(promptFileKept !== null ? { promptFileKept } : {}) };
   if (code !== 0) view.error = `the prompt was not delivered: ${outcome}`;
   return { code, view };
 }
@@ -965,8 +1058,14 @@ function layout(s: Session): Outcome {
 
 function run(argv: readonly string[]): Outcome {
   const parsed = parseChildPaneArgs(argv);
-  if (!parsed.ok) throw new CliExit(EXIT_ERROR, parsed.error);
-  const s = locate(authorise());
+  // The verb is always argv[0]: parseCommand reads it from there, and no flag may come before it.
+  const prompting = argv[0] === "prompt";
+  if (!parsed.ok) {
+    // The usage line stays last.
+    const [first = "", ...rest] = parsed.error.split("\n");
+    throw new CliExit(EXIT_ERROR, prompting ? [nothingTyped(first), ...rest].join("\n") : parsed.error);
+  }
+  const s = prompting ? beforeTyping(() => locate(authorise())) : locate(authorise());
   const { command } = parsed;
   switch (command.cmd) {
     case "open":

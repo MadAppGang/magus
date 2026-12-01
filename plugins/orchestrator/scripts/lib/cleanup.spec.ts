@@ -98,6 +98,8 @@ type SessionOpts = {
   procStart?: string | null;
   deps?: OrchestratorDep[];
   panes?: boolean;
+  product?: string;
+  parent?: string | null;
 };
 
 /** Writes a record (identity, progress, aliases) for a session that ran in `cwd`. */
@@ -109,9 +111,9 @@ function session(w: World, cwd: string, opts: SessionOpts = {}): { key: string; 
   const updatedAt = doneAt ?? T - (opts.updatedAgo ?? HOUR);
   const previousIds = opts.previousIds ?? [];
   const i = identity({
-    key, sessionId, previousIds, role: opts.role ?? "child", name: `name-${w.n}`, product: w.main, cwd,
+    key, sessionId, previousIds, role: opts.role ?? "child", name: `name-${w.n}`, product: opts.product ?? w.main, cwd,
     pid: opts.pid === undefined ? 701 : opts.pid, procStart: opts.procStart === undefined ? START : opts.procStart,
-    createdAt: updatedAt - 1000, updatedAt,
+    createdAt: updatedAt - 1000, updatedAt, ...(opts.parent === undefined ? {} : { parent: opts.parent }),
   });
   writeFileSync(join(w.ctx.stateDir, "sessions", `${key}.json`), JSON.stringify(i));
   const p = progress({ key, rev: 1, updatedAt, state: doneAt === null ? "active" : "done", doneAt, deps: opts.deps ?? [] });
@@ -393,6 +395,39 @@ describe("cleanup of ended sessions", () => {
     run(w);
     expect(hasRecord(w, target.key)).toBe(true);
     expect(aliasExists(w, target.sessionId)).toBe(true);
+    expect(lines(w).find((l) => l.startsWith(`KEPT record ${target.key}:`))).toContain("waits on it");
+  });
+
+  test("keeps an ended record while a live session below it works in another repo, so that session keeps its family", () => {
+    const w = world();
+    const manager = session(w, join(w.main, ".claude", "worktrees", "long-gone"), { role: "manager", doneAgo: 25 * HOUR });
+    const repoX = join(w.root, "repo-x");
+    session(w, repoX, { role: "child", product: repoX, parent: manager.key, pid: process.pid, procStart: START });
+    run(w);
+    expect(hasRecord(w, manager.key)).toBe(true);
+    expect(lines(w).find((l) => l.startsWith(`KEPT record ${manager.key}:`))).toContain("is on the parent chain of the live session");
+  });
+
+  test("prune keeps a long-quiet ancestor of a live session in another repo, and removes the same record with no live descendant", () => {
+    const w = world();
+    const quiet = { role: "manager" as const, updatedAgo: 8 * DAY };
+    const grand = session(w, join(w.root, "somewhere"), quiet);
+    const manager = session(w, join(w.root, "somewhere"), { ...quiet, parent: grand.key });
+    const repoX = join(w.root, "repo-x");
+    session(w, repoX, { role: "child", product: repoX, parent: manager.key, pid: process.pid, procStart: START });
+    const lonely = session(w, join(w.root, "somewhere"), quiet);
+    run(w);
+    expect(hasRecord(w, grand.key)).toBe(true);
+    expect(hasRecord(w, manager.key)).toBe(true);
+    expect(hasRecord(w, lonely.key)).toBe(false);
+  });
+
+  test("keeps a record that a live session of its family waits on from another repo", () => {
+    const w = world();
+    const target = session(w, join(w.main, ".claude", "worktrees", "long-gone"), { doneAgo: 25 * HOUR });
+    session(w, join(w.root, "repo-x"), { role: "manager", product: join(w.root, "repo-x"), pid: process.pid, procStart: START, deps: [{ kind: "session", ref: target.key, note: null, since: T, doneAt: null }] });
+    run(w);
+    expect(hasRecord(w, target.key)).toBe(true);
     expect(lines(w).find((l) => l.startsWith(`KEPT record ${target.key}:`))).toContain("waits on it");
   });
 

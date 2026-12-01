@@ -66,7 +66,7 @@ import {
   tryLock,
   writeAtomic,
 } from "./record-store.ts";
-import { type OrchestratorIdentity, type OrchestratorRecord, mergeRecord, parseIdentity, parseLstart, parsePsStarts, psAllArgv, sameProcess } from "./state-core.ts";
+import { type OrchestratorIdentity, type OrchestratorRecord, ancestorsOf, familyRootLookup, inScope, mergeRecord, parentLookup, parseIdentity, parseLstart, parsePsStarts, psAllArgv, sameProcess } from "./state-core.ts";
 import { lockPathFor, mainCheckoutFromCommonDir } from "./window.ts";
 
 export { freeLock, tryLock } from "./record-store.ts";
@@ -445,16 +445,29 @@ class Run {
     const live = (identity: OrchestratorIdentity) => identityLiveIn(this.ctx, identity, starts);
     const seen = listIdentities(this.ctx).map((identity) => this.see(identity, live(identity), now));
 
-    // A record a live session of its product waits on stays, or that dependency could never close.
-    const waited = new Map<string, string>();
+    // A record a live session of its scope (its product or its family) waits on stays, or that
+    // dependency could never close.
+    const parentOf = parentLookup(seen.map((s) => s.identity));
+    const rootOf = familyRootLookup(parentOf);
+    const waits: { waiter: OrchestratorIdentity; ref: string }[] = [];
+    // A record on the parent chain of a live session stays too: a session in another repo
+    // reaches its family (holds, dependencies, the band) only through that chain.
+    const below = new Map<string, OrchestratorIdentity>();
     for (const s of seen) {
       if (!live(s.identity)) continue;
       for (const dep of s.record.deps) {
-        if (dep.kind === "session" && dep.doneAt === null) waited.set(`${s.identity.product}\0${dep.ref}`, s.identity.name ?? s.identity.key);
+        if (dep.kind === "session" && dep.doneAt === null) waits.push({ waiter: s.identity, ref: dep.ref });
       }
+      for (const key of ancestorsOf(s.identity.key, parentOf)) if (!below.has(key)) below.set(key, s.identity);
     }
-    const waiterOf = (identity: OrchestratorIdentity) =>
-      waited.get(`${identity.product}\0${identity.key}`) ?? (identity.name === null ? undefined : waited.get(`${identity.product}\0${identity.name}`));
+    const waiterOf = (identity: OrchestratorIdentity) => {
+      const w = waits.find(({ waiter, ref }) => (ref === identity.key || ref === identity.name) && inScope(waiter, identity, rootOf));
+      return w === undefined ? undefined : (w.waiter.name ?? w.waiter.key);
+    };
+    const descendantOf = (identity: OrchestratorIdentity) => {
+      const d = below.get(identity.key);
+      return d === undefined ? undefined : (d.name ?? d.key);
+    };
 
     const removedRoots = new Set<string>();
     if (lsof !== null) {
@@ -475,6 +488,11 @@ class Run {
       const waiter = waiterOf(s.identity);
       if (waiter !== undefined) {
         this.add("KEPT", "record", s.identity.key, `${label(s.identity)} has ended, but the live session ${waiter} waits on it`);
+        continue;
+      }
+      const descendant = descendantOf(s.identity);
+      if (descendant !== undefined) {
+        this.add("KEPT", "record", s.identity.key, `${label(s.identity)} has ended, but it is on the parent chain of the live session ${descendant}`);
         continue;
       }
       const gone = s.state === "gone";
@@ -505,7 +523,8 @@ class Run {
       for (const file of result.failed) this.add("FAILED", "record", s.identity.key, `a file of the removed record could not be removed: ${file}`);
     }
 
-    // Prune never removes a record a live session waits on; one whose worktree is on disk it keeps by itself.
+    // Prune never removes a record a live session waits on; one whose worktree is on disk, or
+    // on the parent chain of a live session, it keeps by itself.
     this.prune(live, (identity) => waiterOf(identity) !== undefined, now);
   }
 

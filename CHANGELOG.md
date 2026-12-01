@@ -4,6 +4,28 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [orchestrator 0.8.1] - 2026-12-02
+
+### Fixed
+
+- **A session's record names the repo it works in.** A launched session used to copy its
+  launcher's product, so a manager in one repo could record another. The record now takes
+  the repo git finds at its working directory, from any worktree or subdirectory. Holds,
+  session dependencies, the status band and the cleanup match sessions of the same repo or
+  the same family, so a family still reaches across repos. The cleanup and `prune` keep
+  every record on the parent chain of a live session.
+- **A child whose checkout does not load the orchestrator plugin is named.**
+  `child-pane wait --until up` reports `status: "unbound"` and `unboundMs`. After 45 s of
+  unbound time, the error names the plugin as the likely cause and the directory to check.
+  It stays exit 4 and is a hint: the manager keeps waiting its usual 10 minutes.
+  `prompt`'s exit 13 `unbound` names the plugin the same way.
+- **`child-pane prompt` exit 1 says whether a resend is safe.** Every refusal before typing
+  says "nothing was typed". A delivery failure that may follow typing says to read the pane
+  first. The manager skill's table gives exit 1 one row for both cases. A delivered prompt
+  whose file cannot be removed exits 0 with `promptFileKept`.
+
+---
+
 ## [orchestrator 0.8.0] - 2026-12-01
 
 ### Added

@@ -384,8 +384,94 @@ export type OrchestratorBindFacts = {
   now: number;
 };
 
-/** The identity a claim's first bind writes. */
-export function recordFromClaim(claim: OrchestratorClaim, bind: OrchestratorBindFacts): OrchestratorIdentity {
+/**
+ * A lookup of each record's `parent` by key, for `familyRoot` and `inScope`:
+ * undefined for a key with no record.
+ */
+export function parentLookup(records: readonly Pick<OrchestratorIdentity, "key" | "parent">[]): (key: string) => string | null | undefined {
+  const byKey = new Map(records.map((r) => [r.key, r.parent] as const));
+  return (key) => byKey.get(key);
+}
+
+/**
+ * The top of `key`'s family: the furthest key its parent chain reaches,
+ * a parent with no record included, or `key` itself. A chain that runs into a
+ * parent cycle (corrupt records) has the cycle's smallest key as its top, so
+ * every member of the cycle gets the same root.
+ */
+export function familyRoot(key: string, parentOf: (key: string) => string | null | undefined): string {
+  return familyRootLookup(parentOf)(key);
+}
+
+/**
+ * `familyRoot` for many keys over one snapshot of records: each root is
+ * computed once, and every key on a walked chain is remembered with it, so
+ * each parent link is followed at most once however often a root is asked.
+ */
+export function familyRootLookup(parentOf: (key: string) => string | null | undefined): (key: string) => string {
+  const roots = new Map<string, string>();
+  return (key) => {
+    const path: string[] = [];
+    const at = new Map<string, number>();
+    let root: string | undefined;
+    for (let k: string = key; ; ) {
+      const known = roots.get(k);
+      if (known !== undefined) {
+        root = known;
+        break;
+      }
+      const cycleAt = at.get(k);
+      if (cycleAt !== undefined) {
+        root = path.slice(cycleAt).reduce((a, b) => (b < a ? b : a));
+        break;
+      }
+      at.set(k, path.length);
+      path.push(k);
+      const p = parentOf(k);
+      if (typeof p !== "string") {
+        root = k;
+        break;
+      }
+      k = p;
+    }
+    for (const k of path) roots.set(k, root);
+    return root;
+  };
+}
+
+/**
+ * The keys above `key` that have a record, nearest first: the parent chain
+ * upward, stopping at a parent with no record or where a cycle closes.
+ */
+export function ancestorsOf(key: string, parentOf: (key: string) => string | null | undefined): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>([key]);
+  for (let p = parentOf(key); typeof p === "string" && !seen.has(p) && parentOf(p) !== undefined; p = parentOf(p)) {
+    seen.add(p);
+    out.push(p);
+  }
+  return out;
+}
+
+/**
+ * Whether `other` is in `self`'s scope, the records a session dependency or a
+ * hold of `self` reaches: the same product, or the same family. A family spans
+ * products when its sessions work in different repos.
+ */
+export function inScope(
+  self: Pick<OrchestratorIdentity, "key" | "product">,
+  other: Pick<OrchestratorIdentity, "key" | "product">,
+  rootOf: (key: string) => string,
+): boolean {
+  return other.product === self.product || rootOf(other.key) === rootOf(self.key);
+}
+
+/**
+ * The identity a claim's first bind writes. `product` is the repository the
+ * session works in, which the caller derives from `bind.cwd`: the claim's own
+ * product is the launcher's, and a launcher may start a session in another repo.
+ */
+export function recordFromClaim(claim: OrchestratorClaim, bind: OrchestratorBindFacts, product: string): OrchestratorIdentity {
   return {
     schema: 1,
     key: claim.key,
@@ -395,7 +481,7 @@ export function recordFromClaim(claim: OrchestratorClaim, bind: OrchestratorBind
     name: claim.name,
     ticket: claim.ticket,
     parent: claim.parent,
-    product: claim.product,
+    product,
     cwd: bind.cwd,
     pid: bind.pid,
     procStart: bind.procStart,

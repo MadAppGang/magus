@@ -10,7 +10,7 @@
 // the pane is placed.
 
 import type { OrchestratorRecord, OrchestratorRow } from '../../types'
-import { isSessionId, parseIdentity, parsePsStarts, psAllArgv } from '../../scripts/lib/state-core'
+import { familyRootLookup, isSessionId, parentLookup, parseIdentity, parsePsStarts, psAllArgv } from '../../scripts/lib/state-core'
 import {
   ACTIVE_TICK_MS,
   AGE_REFRESH_MS,
@@ -31,7 +31,7 @@ import { screenNote } from './layout'
 import {
   SESSION_FILE_RE,
   aliasPathOf,
-  familyTree,
+  candidatesOf,
   hasIncarnation,
   identityPathOf,
   isActive,
@@ -261,10 +261,11 @@ async function familyRows(host: Host, paths: Paths, selfKey: string, now: number
   const records = await readRecords(host, paths, now)
   const self = records.find(r => r.key === selfKey)
   if (!self) return { rows: [], unreadable: null }
-  const inTree = new Set(familyTree(selfKey, records).map(e => e.key))
-  const candidates = records.filter(r => r.product === self.product || inTree.has(r.key))
+  // one root lookup for the whole tick, over every record read
+  const rootOf = familyRootLookup(parentLookup(records))
+  const candidates = candidatesOf(selfKey, records, rootOf)
   const { live, known, unreadable } = await livenessAll(host, paths, candidates, now)
-  return { rows: mergeRows({ selfKey, records: candidates, live, known, now }), unreadable }
+  return { rows: mergeRows({ selfKey, records: candidates, live, known, now, rootOf }), unreadable }
 }
 
 /** One tick; then the next is scheduled by what it found. */

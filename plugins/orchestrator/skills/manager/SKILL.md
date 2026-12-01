@@ -205,8 +205,11 @@ child-pane wait --pane P --until up --timeout-ms 100000
 ```
 
 Exit 4: wait again, for up to 10 minutes in all, then `child-pane read --pane P` and report
-what it shows. Exit 7: the checkout is untrusted; go to step 3. Exit 13 `other-agent`: the
-pane runs another agent, not this child; tell the user and never prompt it.
+what it shows. An error that names the orchestrator plugin is a hint, not a stop: keep
+waiting. Pass it on to the user only if the 10 minutes run out with the child still
+unbound, with the directory it names for `claude plugin list`. Exit 7: the checkout is
+untrusted; go to step 3. Exit 13 `other-agent`: the pane runs another agent, not this child;
+tell the user and never prompt it.
 
 **3. Trust refused (exit 7).** Only for a repo the workbook's "Repos for children" or the
 user named; any other repo: ask the user, because trusting a folder is a security decision.
@@ -238,11 +241,11 @@ because a worktree guard refuses that word in a heredoc.
 | Exit | Do |
 |---|---|
 | 0 | Run `orch-state dep add session:<name>` and go on |
-| 1 naming the paste limit | The prompt has no `/orchestrator:child <id> <url> — ` head, or the head is too long. Nothing was typed. Fix the prompt and run `prompt` again |
+| 1 | Error says `nothing was typed`: the pane is untouched. Fix what it names (for the paste limit, start the prompt with its `/orchestrator:child <id> <url> — ` head, or shorten the head), then run `prompt` again. Any other exit 1 may follow a typed prompt: `read` first, and never `prompt` again blind |
 | 4 | `status:"working"`: `child-pane list`, then try once more. Otherwise `read`; try once more only if the prompt is not on screen |
 | 7 | Step 3 |
 | 8 | **Never type the prompt again.** `inInput:true`: send one `--key enter`, then `list` (working or done means it was taken). `inInput:false`: `read` and tell the user what it shows |
-| 13 | `not-up`: step 2. `blocked`: `read`, then decide. `unbound`: `read`, then tell the user. `other-agent`: tell the user |
+| 13 | `not-up`: step 2. `blocked`: `read`, then decide. `unbound`: back to step 2 within its 10 minutes, then `prompt` again; tell the user only as step 2 says. `other-agent`: tell the user |
 | The Bash call timed out | The prompt may already be typed. `read` first, and never `prompt` again blind |
 
 **5. Drive the start.** `child-pane read --pane P` until the workflow runs. Answer setup

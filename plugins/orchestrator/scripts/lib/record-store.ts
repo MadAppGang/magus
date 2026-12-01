@@ -24,7 +24,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { worktreeRootOf } from "./ended.ts";
-import { lockIsStale } from "./window.ts";
+import { lockIsStale, mainCheckoutFromCommonDir } from "./window.ts";
 import {
   type OrchestratorBindFacts,
   type OrchestratorHold,
@@ -37,12 +37,16 @@ import {
   type OrchestratorRecord,
   type OrchestratorRole,
   type OrchestratorTicket,
+  ancestorsOf,
   applyOp,
+  familyRootLookup,
   heldByCurrent,
   holdName,
+  inScope,
   isFamilyKey,
   isSessionId,
   mergeRecord,
+  parentLookup,
   parseClaim,
   parseIdentity,
   parseProgress,
@@ -468,6 +472,26 @@ function isSelf(identity: OrchestratorIdentity, self: Incarnation | null): boole
   return self !== null && identity.pid === self.pid && sameProcess(identity.procStart, self.procStart);
 }
 
+// --- product ----------------------------------------------------------------------
+
+/**
+ * The product a session in `cwd` works on: the main checkout of the repository
+ * git finds there (`git rev-parse --git-common-dir`), else `cwd` itself. The
+ * one derivation of `product`, for a claim bind and for `register` alike, so a
+ * worktree anywhere, a subdirectory and a symlinked path of one repository all
+ * name the same product. Git answers with the real path.
+ */
+export function productOf(cwd: string): string {
+  try {
+    const p = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, stdout: "pipe", stderr: "ignore" });
+    const main = p.exitCode === 0 ? mainCheckoutFromCommonDir(p.stdout.toString()) : null;
+    if (main !== null) return main;
+  } catch {
+    // not a directory git can run in
+  }
+  return cwd;
+}
+
 // --- writes -----------------------------------------------------------------------
 
 /** Writes the alias `by-session/<sessionId>` → `key` unless it already names that key. */
@@ -601,7 +625,8 @@ function newIdentity(key: string, input: BindInput, reg: NonNullable<BindInput["
  *   session stays unbound (`live-owner`).
  * - **claim**: `claimId` names a claim and `sessions/<launch id>.json` does not
  *   exist → create it from the claim with `linkSync`, so exactly one session
- *   wins. The claim file stays; `prune` deletes it.
+ *   wins. Its product is the repo of its cwd (`productOf`, as `register`
+ *   derives it), not the claim's. The claim file stays; `prune` deletes it.
  * - **clear** (when `allowClear`): no alias for this id, and a record whose
  *   recorded incarnation is this process → rebind it.
  * - **new** (`register` only): triage → `t-<hash(product)>`, created, or
@@ -627,7 +652,7 @@ export function bindSession(ctx: StoreContext, input: BindInput): BindResult {
   if (input.claimId !== null) {
     const claim = readClaim(ctx, input.claimId);
     if (claim !== null && !existsSync(identityPath(ctx, claim.key))) {
-      const created = create(ctx, recordFromClaim(claim, bindFacts(input)), input, "claim");
+      const created = create(ctx, recordFromClaim(claim, bindFacts(input), productOf(input.cwd)), input, "claim");
       if (created !== null) return created;
     }
   }
@@ -676,8 +701,8 @@ export function fillTicket(ctx: StoreContext, identity: OrchestratorIdentity, ti
 export type HoldClaim = { key: string; name: string | null; role: OrchestratorRole; sessionId: string; what: string; since: number };
 
 /**
- * The other records of `self`'s product that hold `name` (`holdName`), one claim
- * each, split by whether the hold is live: the record's session is live and
+ * The other records in `self`'s scope (its product or its family, `inScope`)
+ * that hold `name` (`holdName`), one claim each, split by whether the hold is live: the record's session is live and
  * the hold was taken by the process it runs in now (`heldByCurrent`). A hold
  * an earlier process of a resumed session took is `gone` until that session
  * takes it again. Liveness is asked only of the records that hold the name.
@@ -686,8 +711,10 @@ export function liveHolders(ctx: StoreContext, self: OrchestratorIdentity, name:
   const live: HoldClaim[] = [];
   const gone: HoldClaim[] = [];
   const earliestOf = (holds: OrchestratorHold[]) => holds.reduce<OrchestratorHold | null>((a, h) => (a === null || h.since < a.since ? h : a), null);
-  for (const identity of listIdentities(ctx)) {
-    if (identity.key === self.key || identity.product !== self.product) continue;
+  const identities = listIdentities(ctx);
+  const rootOf = familyRootLookup(parentLookup(identities));
+  for (const identity of identities) {
+    if (identity.key === self.key || !inScope(self, identity, rootOf)) continue;
     const named = readProgress(ctx, identity.key).holds.filter((hold) => holdName(hold.what) === name);
     if (named.length === 0) continue;
     const claimOf = (hold: OrchestratorHold): HoldClaim => ({ key: identity.key, name: identity.name, role: identity.role, sessionId: identity.sessionId, what: hold.what, since: hold.since });
@@ -698,9 +725,13 @@ export function liveHolders(ctx: StoreContext, self: OrchestratorIdentity, name:
   return { live: live.sort(holdOrder), gone: gone.sort(holdOrder) };
 }
 
-/** Where `takeHold` serialises the holds of one name in one product. */
-export function holdLockPath(ctx: StoreContext, product: string, name: string): string {
-  return join(ctx.stateDir, "locks", `hold-${createHash("sha256").update(`${product}\0${name}`).digest("hex").slice(0, 24)}`);
+/**
+ * Where `takeHold` serialises the holds of one name. One lock per name across
+ * products: scopes overlap (a family spans products), so no narrower key
+ * serialises every pair of takers that can conflict.
+ */
+export function holdLockPath(ctx: StoreContext, name: string): string {
+  return join(ctx.stateDir, "locks", `hold-${createHash("sha256").update(name).digest("hex").slice(0, 24)}`);
 }
 
 const HOLD_LOCK_WAIT_MS = 5_000;
@@ -721,8 +752,8 @@ export type TakeHold = { ok: true; progress: OrchestratorProgress; gone: HoldCla
 export type TakeHoldSteps = { afterCheck?: () => void; beforeVerify?: () => void; lockWaitMs?: number };
 
 /**
- * Adds the hold `what` to `self`'s own progress unless a live session of the
- * same product holds its name. No other session's file is written:
+ * Adds the hold `what` to `self`'s own progress unless a live session in its
+ * scope (`liveHolders`) holds its name. No other session's file is written:
  *
  * 1. A text `self`'s current process already holds is a no-op: nothing is
  *    checked or written. The same text taken by an earlier process of a
@@ -746,7 +777,7 @@ export function takeHold(ctx: StoreContext, self: OrchestratorIdentity, what: st
   if (own.holds.some((h) => h.what === what && heldByCurrent(self, h))) return { ok: true, progress: own, gone: [] };
   const name = holdName(what);
 
-  const lock = holdLockPath(ctx, self.product, name);
+  const lock = holdLockPath(ctx, name);
   const deadline = Date.now() + (steps.lockWaitMs ?? HOLD_LOCK_WAIT_MS);
   while (!tryLock(lock, `hold ${self.key}`)) {
     if (Date.now() >= deadline) throw new Error(`another session is taking a hold on ${JSON.stringify(name)} (it holds ${lock}); try again`);
@@ -826,8 +857,9 @@ export function pruneNow(env: NodeJS.ProcessEnv): number {
  * - records (both files) whose session is not live and that were not updated
  *   for `days` days, except a record whose worktree
  *   (`<main>/.claude/worktrees/<name>`, at or above its cwd) is still on disk,
- *   and one `opts.keep` names: a session can be resumed in its worktree for as
- *   long as both exist, so its record goes only with or after the worktree;
+ *   one `opts.keep` names, and one on the parent chain of a live session: a
+ *   session can be resumed in its worktree for as long as both exist, so its
+ *   record goes only with or after the worktree;
  * - aliases naming a record deleted in this run, and aliases older than 1 h
  *   naming a key that has no identity file (bind writes the identity before
  *   the alias, so such an alias is never a bind in progress);
@@ -862,9 +894,25 @@ export function prune(
     return root !== null && existsSync(root);
   };
 
-  for (const identity of listIdentities(ctx)) {
+  const identities = listIdentities(ctx);
+  const candidates = identities.filter((identity) => {
     const updatedAt = Math.max(identity.updatedAt, readProgress(ctx, identity.key).updatedAt);
-    if (updatedAt >= cutoff || worktreeOnDisk(identity) || opts.keep?.(identity) === true || live(identity)) continue;
+    return !(updatedAt >= cutoff || worktreeOnDisk(identity) || opts.keep?.(identity) === true || live(identity));
+  });
+  // A record on the parent chain of a live session stays: a session in another repo reaches
+  // its family (holds, dependencies, the band) only through that chain.
+  const onLiveChain = new Set<string>();
+  if (candidates.length > 0) {
+    const parentOf = parentLookup(identities);
+    const candidateKeys = new Set(candidates.map((identity) => identity.key));
+    for (const identity of identities) {
+      if (candidateKeys.has(identity.key) || !live(identity)) continue;
+      for (const key of ancestorsOf(identity.key, parentOf)) onLiveChain.add(key);
+    }
+  }
+
+  for (const identity of candidates) {
+    if (onLiveChain.has(identity.key)) continue;
     // A record whose identity file cannot be removed is still there: not reported, and its aliases stay.
     if (!drop(identityPath(ctx, identity.key))) continue;
     drop(progressPath(ctx, identity.key));

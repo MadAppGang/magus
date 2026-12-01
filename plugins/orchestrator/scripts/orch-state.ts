@@ -16,7 +16,7 @@
 //                             the session holds a shared environment. The name
 //                             is the text before the first colon ("dev cloud:
 //                             apply" holds "dev cloud"); while a live session of
-//                             the same product holds that name, the hold is
+//                             the same product or family holds that name, the hold is
 //                             refused with exit 5. --wait retries every 5 s for
 //                             --timeout seconds. A gone session's hold never
 //                             refuses.
@@ -66,7 +66,7 @@
 //   4  the write failed; the message names the path. cleanup (not
 //      --background): an item FAILED, so something it set out to read or
 //      remove was not; the FAILED lines say what
-//   5  hold only: a live session of the product holds that name. stderr names
+//   5  hold only: a live session of the product or family holds that name. stderr names
 //      the holder; the JSON line has ok: false and `held` { name, what, since,
 //      by { key, name, role, sessionId } }
 
@@ -81,6 +81,7 @@ import {
   fillTicket,
   ownPid,
   ownedKey,
+  productOf,
   prune,
   pruneNow,
   readIdentity,
@@ -107,7 +108,7 @@ import { cleanupLine } from "./lib/ended.ts";
 import { herdrIdsOf } from "./lib/herdr-meta.ts";
 import { type HerdrOutcome, publishRecord } from "./lib/herdr-publish.ts";
 import { recordMuxOf, sessionMuxNow } from "./lib/mux/session.ts";
-import { mainCheckoutFromCommonDir, stateDir } from "./lib/window.ts";
+import { stateDir } from "./lib/window.ts";
 
 const EXIT_BAD_INPUT = 1;
 const EXIT_NO_SESSION = 2;
@@ -205,12 +206,6 @@ function gitOut(args: string[], cwd: string): string | null {
   } catch {
     return null;
   }
-}
-
-/** The main checkout of `cwd`'s repository, or `cwd` itself outside a repository. */
-function productOf(cwd: string): string {
-  const common = gitOut(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd);
-  return (common !== null ? mainCheckoutFromCommonDir(common) : null) ?? cwd;
 }
 
 function originRepoOf(cwd: string): string | null {
@@ -395,7 +390,7 @@ function holderLabel(holder: HoldClaim): string {
 /**
  * Takes a hold on a shared environment for the record this session owns. The
  * hold's name is the text before its first colon; while a live session of the
- * same product holds that name, the hold is refused with exit 5 and the holder
+ * same product or family holds that name, the hold is refused with exit 5 and the holder
  * is named. With --wait, the same attempt repeats every 5 s until it is granted
  * or --timeout seconds (default 90) have passed.
  */

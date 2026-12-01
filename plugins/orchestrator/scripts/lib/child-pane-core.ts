@@ -392,6 +392,52 @@ export function occupantOf(agentSession: string | null, record: { sessionId: str
   return knownElsewhere ? "other-agent" : "unbound";
 }
 
+/**
+ * How long an agent may stay unbound, while it counts as having had its chance
+ * to bind, before the error adds a hint naming a missing orchestrator plugin.
+ * The binding hook stops after 5 s, so 45 s is nine times that; it stays under
+ * prompt's 60 s bind window so both wait and prompt can give the hint. The hint
+ * never stops a wait: a slow start can still bind after it.
+ */
+export const BIND_SUSPECT_MS = 45_000;
+
+/** Since when one named session has been up and unbound. */
+export interface UnboundClock {
+  session: string;
+  since: number;
+}
+
+/**
+ * Advances the unbound clock by one look at the pane. It runs only while the
+ * agent is named by session, past `starting`, not `blocked` (a dialog or a
+ * question holds the start up) and unbound; any other look stops it, and a new
+ * session id starts it again.
+ */
+export function tickUnbound(
+  clock: UnboundClock | null,
+  look: { session: string | null; status: string; occupant: Occupant | null },
+  now: number,
+): UnboundClock | null {
+  if (look.session === null || look.status === "starting" || look.status === "blocked" || look.occupant !== "unbound") return null;
+  if (clock !== null && clock.session === look.session) return clock;
+  return { session: look.session, since: now };
+}
+
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * The directory the child's Claude Code runs in: for the default launch,
+ * `claude -w <name>` in the checkout, its worktree `<dir>/.claude/worktrees/<name>`.
+ * Null for a launch command, which chooses its own directory.
+ */
+export function childRunDir(entry: Pick<PaneEntry, "dir" | "name" | "line">): string | null {
+  const name = escapeRegex(entry.name);
+  const defaultLaunch = new RegExp(`(?:^|\\s)CLAUDE_WT_NAME=${name} CLAUDE_WT_COLOUR=\\S+ claude -w ${name} -n ${name}(?:\\s|$)`);
+  return defaultLaunch.test(entry.line) ? join(entry.dir, ".claude", "worktrees", entry.name) : null;
+}
+
 /** True when the pane's shell itself is in the foreground: at least one foreground pid, and all of them the shell's. */
 export function shellInForeground(procs: { shellPid: number; foregroundPids: number[] }): boolean {
   return procs.foregroundPids.length > 0 && procs.foregroundPids.every((pid) => pid === procs.shellPid);
