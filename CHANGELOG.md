@@ -4,6 +4,19 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [magus 8.0.1] - 2026-12-01
+
+### Fixed
+
+- **`magus sync` no longer stalls 10 seconds after a marketplace refresh.** A magus process
+  that ended while it held the lock on its catalog cache left the lock file behind, and
+  every later write waited the full 10-second timeout, then failed without a word. So the
+  refresh time was never saved, and the same marketplace was pulled and stalled on every
+  sync. magus now removes a lock whose process is gone, or one older than 30 seconds. The
+  cache's refresh times, catalogs and rate-limit cooldowns are saved again.
+
+---
+
 ## [magus plugin 1.2.1] - 2026-12-01
 
 ### Fixed
