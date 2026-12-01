@@ -23,6 +23,12 @@ the same way. "Update magus" is `magus update`, which updates the magus tool its
 - Run a changing verb **without** `--yes` first. Apply only with `--yes=<planId>`, the
   `planId` taken from the JSON of the plan the user approved. Never plain `--yes`: it
   plans again and can apply a plan the user never saw.
+- **Every plan needs its own yes.** A yes approves only the plan the user saw before
+  giving it: never a later plan, `skill edit` copies included, and never a plan behind
+  an offer you made. A yes to an offer lets you plan it; show that plan and ask again
+  before its `--yes=<planId>`.
+- Do only the change the user asked for. Anything else you notice (another skill, a
+  setting to change) goes in the report as a suggestion; never start it unasked.
 - `--force` only after a `conflict`, `no-base` or `base-guessed` answer, and only when
   the user has explicitly agreed to replace the plugin's version.
 

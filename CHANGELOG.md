@@ -4,6 +4,16 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [magus plugin 1.2.1] - 2026-12-01
+
+### Fixed
+
+- The market skill asks again before every apply. A yes approves only the plan the user
+  saw, so a follow-up `skill edit` or an offered extra change gets its own plan and its
+  own answer, and the agent no longer starts a change the user did not ask for.
+
+---
+
 ## [magus 8.0.0] - 2026-12-01
 
 ### Changed

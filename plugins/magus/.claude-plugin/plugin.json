@@ -1,6 +1,6 @@
 {
   "name": "magus",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Teaches the magus CLI and TUI: profiles and scopes, sync and update, doctor, per-subagent model routing, every TUI tab, what to commit to git, and company plugin marketplaces. Answers from the real commands and drives magus market to publish skill edits.",
   "author": {
     "name": "Jack Rudenko",

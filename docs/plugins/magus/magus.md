@@ -7,7 +7,7 @@ Teaches the magus CLI and TUI: profiles and scopes, sync and update, doctor, per
 
 | | |
 |---|---|
-| Version | `1.2.0` |
+| Version | `1.2.1` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 0 |
 | Subagents | 0 |

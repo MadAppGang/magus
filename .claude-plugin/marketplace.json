@@ -626,7 +626,7 @@
       "name": "magus",
       "source": "./plugins/magus",
       "description": "Teaches the magus CLI and TUI: profiles and scopes, sync and update, doctor, per-subagent model routing, every TUI tab, what to commit to git, and company plugin marketplaces. Answers from the real commands and drives magus market to publish skill edits.",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -644,6 +644,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "1.2.1",
+          "date": "2026-12-01",
+          "kinds": [
+            "Fixed"
+          ],
+          "summary": "The market skill asks again before every apply. A yes approves only the plan the user saw, so a\u2026"
+        },
         {
           "version": "1.2.0",
           "date": "2026-12-01",
@@ -675,14 +683,6 @@
             "Fixed"
           ],
           "summary": "The market skill finds changes made to a company plugin itself"
-        },
-        {
-          "version": "1.0.0",
-          "date": "2026-11-14",
-          "kinds": [
-            "Added"
-          ],
-          "summary": "The magus plugin teaches magus (MTL-461)"
         }
       ]
     },
