@@ -5,7 +5,7 @@ import {
   recordFromClaim, rebindIdentity, nextUpdatedAt, applyOp, depKey, parseDepSpec,
   resolveDeps, openDeps, normaliseTicketId, parseTasksTable, renderTasksTable,
   progressOf, parseLstart, sameProcess, psArgv, psAllArgv, parsePsStarts, parseTmuxField,
-  type OrchestratorOp,
+  holdName, type OrchestratorOp,
 } from "./state-core";
 import { identity, progress, record, claim, taskRows, NOW, START, MANAGER, TRIAGE, SELF, PRODUCT } from "../../tests/testdata";
 
@@ -245,5 +245,20 @@ describe("formats and limits [R1.2, R1.8, R5.3, R5.6; §4.1]", () => {
     expect(parseTmuxField("circle:@95.%474")).toEqual({ session: "circle", window: "@95", pane: "%474" });
     expect(parseTmuxField("%474")).toEqual({ session: null, window: null, pane: "%474" });
     for (const text of ["circle:95.474", "@95", "circle:@95", "%474 junk", ""]) expect(parseTmuxField(text)).toBeNull();
+  });
+});
+
+describe("hold names", () => {
+  test("holdName takes the text before the first colon", () => {
+    expect(holdName("Dev  Cloud : x")).toBe("dev cloud");
+    expect(holdName("dev cloud: y")).toBe("dev cloud");
+    expect(holdName("dev cloud: support Slack secrets: targeted apply")).toBe("dev cloud");
+    expect(holdName("  Staging\tServer  ")).toBe("staging server");
+    expect(holdName("staging")).toBe("staging");
+    expect(holdName("api production release: cut from abc123 or earlier")).toBe("api production release");
+  });
+
+  test("holdName of a text with nothing before its colon is the whole text", () => {
+    expect(holdName(": Something  Else")).toBe(": something else");
   });
 });

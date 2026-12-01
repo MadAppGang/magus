@@ -18,7 +18,7 @@ export function sandbox() {
   const bin = join(root, "bin");
   for (const dir of [home, bin, join(ctx.claudeConfigDir, "sessions"), ...["sessions", "progress", "claims", "by-session"].map(d => join(ctx.stateDir, d))]) mkdirSync(dir, { recursive: true });
   // Only test-owned shims and explicitly admitted system utilities are reachable.
-  for (const name of ["git", "ps", "env", "sh", "bash", "sleep", "touch", "mkdir", "rm", "date"]) {
+  for (const name of ["git", "ps", "lsof", "env", "sh", "bash", "sleep", "touch", "mkdir", "rm", "date"]) {
     const real = Bun.which(name);
     if (real) symlinkSync(real, join(bin, name));
   }
@@ -36,6 +36,8 @@ export function sandbox() {
     TMPDIR: tmpdir(), LANG: "C", LC_ALL: "C",
     CLAUDE_CONFIG_DIR: ctx.claudeConfigDir, ORCHESTRATOR_STATE_DIR: ctx.stateDir,
     ORCHESTRATOR_PRUNE_NOW: String(NOW),
+    // The SessionStart hook would start a detached cleanup in every test that binds; a test that wants one clears this.
+    ORCHESTRATOR_CLEANUP: "off",
   };
   const log = join(root, "herdr-calls.jsonl");
   return {

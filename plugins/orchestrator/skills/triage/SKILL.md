@@ -130,7 +130,9 @@ Which repos take a child, and the folder trust already granted.
 
 ## Shared environments
 The environments sessions share (a test server, a staging database, a device). A session
-using one says so with `orch-state hold`; nobody waits for a hold to be released.
+using one says so with `orch-state hold "<environment>: <what>"`. The name is the text
+before the colon; one live session holds it at a time, and a refused session records the
+holder as a dependency instead of waiting.
 
 ## Areas
 Which parts of the product collide. Feeds the packing rule and overlap checks.
@@ -176,7 +178,13 @@ enough.
   plus its uncommitted and untracked files (`git -C <worktree> status --short`). Any shared
   part is an overlap: name the parts and say which can go last. Say whether you compared
   files or only scope.
-- **"Status" or "progress".** The block, with what changed since last time.
+- **"Status" or "progress".** The block, with what changed since last time. Then run
+  `bun --env-file=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-state.ts" cleanup --dry-run`
+  and name every `WOULD KEEP worktree` line: the worktree and why it is kept. Those
+  worktrees belong to ended sessions and stay until the user decides; never remove one
+  without the user's yes. A `WOULD CHECK worktree` line is one the next real run removes
+  only if its squash or rebase merge holds up; say so, no decision needed. A `FAILED` line
+  (exit 4) means the run could not read or remove something: name it.
 - **"What's left?"** at the end of a task means this session's leftovers, not the roadmap.
 - **"All remaining tasks".** Release projects only, one line each, running ones marked.
 - **A repeat question** you just investigated gets the latest answer without a rerun.

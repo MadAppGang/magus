@@ -84,12 +84,21 @@ plainly and fix it.
 triage is placed only when triage replies `taken` with where it went. Until then it is
 open: keep it in your table or final report as open.
 
-**A hold is a notice, not a lock.** A session using a shared environment (a test server, a
-staging database, a device) says so with `orch-state hold "<what>"` and clears it with
-`orch-state release "<what>"` when done. A hold tells others what may change under them;
-nobody waits for one to be released. A deploy or apply that is actually running is
-different: ask its owner by SendMessage before starting another on the same environment.
-The workbook's "Shared environments" names the environments sessions share.
+**One live session holds an environment at a time.** A session using a shared environment
+(a test server, a staging database, a device) says so with
+`orch-state hold "<environment>: <what you do there>"` and clears it with
+`orch-state release` and the same text when done. The name is the text before the colon,
+compared without case: `dev cloud: apply` and `Dev Cloud: deploy` hold the same name. Other
+sessions of the product cannot hold that name while yours is live. One session may hold
+several entries under one name. When another live session holds it, `hold` exits 5, names
+the holder and writes nothing. Then run `orch-state dep add session:<holder>`, tell the
+holder once by SendMessage, and go on with other work; the holder tells you when it
+releases. To wait instead, run `hold` again with `--wait`: it retries every 5 seconds for up
+to 90 (`--timeout <seconds>` to change it). A hold left by a session that is gone does not
+block: the hold is granted, with a note naming the gone session. A hold belongs to the
+process that took it: after a session is resumed, its earlier holds no longer count, so run
+`hold` again for an environment you still use. The workbook's "Shared
+environments" names the environments sessions share.
 
 **Tracker text names a pull request by its full URL.** Never a bare `PR #N`: a tracker
 links a bare number to whichever repo it guesses. Write
@@ -104,7 +113,11 @@ ticket IDs, the team's decision-making, or plans to address something later. Tho
 the tracker, commit messages and PRs.
 
 **Finish or kill.** Every leftover branch, stash or worktree is merged or deleted, never
-parked or pushed as a backup.
+parked or pushed as a backup. A session that ran `orch-state done` leaves its worktree to
+the cleanup: 24 hours later, once its process has ended, `orch-state cleanup` removes the
+worktree, its proven-merged branch and its record when the worktree is clean and merged into
+`origin/<default>`, and otherwise keeps it and logs why in `cleanup.log`. Removing a kept
+worktree by hand needs the user's yes.
 
 **One checkout, one session.** Never run two sessions in one checkout. The main checkout
 stays on the default branch; all branch work goes in a worktree, however small. A stray
@@ -137,7 +150,7 @@ Every call is `bun --env-file=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-stat
 | `tasks` (the progress table on stdin) | the manager; a child optionally | in the same step that updates the progress table. It prints the table back; show the user that printout |
 | `dep add <kind>:<ref> [--note "<who clears it>"]` / `dep done` / `dep drop` | any level | when it starts waiting on a session (`session:<name>`), a pull request (`pr:<full URL>`) or a release (`release:"<artifact> <version>"`), and when that arrives or stops mattering. For a `pr:` or `release:`, `--note` names the session that clears it |
 | `block "<reason>"` / `unblock` | any level | only when the session cannot go on without the user, and when it can again |
-| `hold "<what>"` / `release "<what>"` | any level | when it starts and stops using a shared environment. A notice: nobody waits on it |
+| `hold "<what>"` / `release "<what>"` | any level | when it starts and stops using a shared environment. One live session holds a name (the text before the colon) at a time; `hold` exits 5 and names the holder |
 | `done` | manager, child | after its final report |
 | `show [--table]` | any level | to read its own record |
 
@@ -273,7 +286,8 @@ answer too, so you know what "A" or "yes" referred to.
 ## Not waiting on each other
 
 Sessions run side by side. A session waits only for what it cannot go on without, says so,
-and hears the moment it is done. Holds follow "A hold is a notice, not a lock" above.
+and hears the moment it is done. Holds follow "One live session holds an environment at a
+time" above.
 
 **Only Request changes blocks a merge.** A reviewer's "please", suggestion or nit never
 blocks a merge. Each such item goes into the next PR.
@@ -308,8 +322,10 @@ a change that is unsafe in production until another change ships tells every ses
 releases that repo, by SendMessage at merge time, and triage. The message names the last
 commit a production release may be cut from. Record it with
 `orch-state hold "<repo> production release: cut from <commit> or earlier"` so the band shows
-it. Once the other change ships, lift it the same way: a message to the same sessions, then
-`orch-state release` with the same text.
+it. Its name is `<repo> production release`, so one live session holds it per repo. When
+`hold` exits 5 there, another session already holds a cut-off for that repo: agree on one
+commit with the holder by SendMessage. Once the other change ships, lift it the same way: a
+message to the same sessions, then `orch-state release` with the same text.
 
 **A session that is gone gets a new owner at once.** When the band shows a session `gone`
 with open pull requests or holds, triage names a new owner for each and tells that owner and
@@ -355,8 +371,10 @@ commit lands, so running managers also get it by message and pass it to their ch
 | `orch-state` exits 3 | This session owns no record. Run its role skill again, or `orch-state register --role <role>` |
 | The launcher logs `UNTRUSTED` | Claude Code has never been trusted in that checkout, and `claude -w` refused at once. The lock is already released. Trusting a folder is the user's decision: give them the log line's fix (run `claude` once there and accept the trust dialog), then start again |
 | The trust dialog: `❯ No, exit` / `Yes, I trust this folder` | `Down`, then `Enter` accepts. Only for a repo the workbook or the user named for children |
-| `/quit` in a worktree session: `1. Keep worktree` / `2. Remove worktree` | `Enter` keeps it. `Down`, then `Enter` removes the worktree **and deletes its branch** (`Worktree removed.`), so choose Remove only once the work is proven merged. Menu text not as expected: `Escape`, keep the worktree, report |
+| `/quit` in a worktree session: `1. Keep worktree` / `2. Remove worktree` | `Enter` keeps it. `Down`, then `Enter` removes the worktree **and deletes its branch** (`Worktree removed.`), so choose Remove only once the work is proven merged. Menu text not as expected: `Escape`, keep the worktree, report. A kept worktree of a session that ran `orch-state done` is removed by the cleanup a day later when it is clean and merged |
+| A worktree the cleanup keeps (`KEPT worktree` in `cleanup.log`, `WOULD KEEP` from `orch-state cleanup --dry-run`) | The line names why: changed, untracked or hand-made ignored files, a checkout inside an ignored directory, unmerged commits, a lock, a process inside, a session not ended. Report it; remove it by hand only on the user's yes. `WOULD CHECK` is a worktree only a squash or rebase merge could clear; the next real run decides it |
 | The launcher logs `TIMEOUT` ("never became ready; not typed") | Read the log line, start again once. Never retry in a loop |
+| The launcher logs `TIMEOUT` ("still working when the prompt was due; not typed") | Claude Code is up but was busy. Wait until it is idle, then send the prompt once (`child-pane prompt` for a child). Never retry in a loop |
 | The launcher exits 2 | The main checkout is off its default branch. Report the branch; never switch it, it may hold uncommitted work. Ask the user |
 | The launcher exits 3 | The worktree already exists: the ticket is probably running elsewhere |
 | The launcher exits 6 | Another start in the same checkout is still running. Wait; do not loop or open the window by hand |

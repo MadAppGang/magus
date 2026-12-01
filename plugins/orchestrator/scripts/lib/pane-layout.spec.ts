@@ -1,7 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { LAYOUTS, planLayout, mainColumnsShare, roundRatio, planArgs, parsePaneLayout, parsePaneList, checkApplied, recoveryTarget, type LayoutPlan, type LayoutRequest, type PaneLayoutView } from "./pane-layout";
+import { LAYOUTS, planLayout, mainColumnsShare, roundRatio, planArgs, parsePaneLayout, parsePaneList, parseTabFocused, checkApplied, recoveryTarget, type LayoutPlan, type LayoutRequest, type PaneLayoutView } from "./pane-layout";
+
+test("parseTabFocused reads .result.tab.focused, and null for anything else", () => {
+  const tab = JSON.parse(capture("herdr-tab-create.json")).result.tab;
+  expect(parseTabFocused(JSON.stringify({ id: "cli:tab:get", result: { type: "tab_info", tab: { ...tab, focused: true } } }))).toBe(true);
+  expect(parseTabFocused(JSON.stringify({ id: "cli:tab:get", result: { type: "tab_info", tab } }))).toBe(false);
+  for (const text of ["", "not json", "{}", '{"result":{}}', '{"result":{"tab":{"focused":"yes"}}}', '{"error":{"code":"tab_not_found"}}']) {
+    expect(parseTabFocused(text)).toBeNull();
+  }
+});
 
 const capture = (name: string) => readFileSync(join(import.meta.dir, "testdata", name), "utf8");
 function planned(req: LayoutRequest): LayoutPlan {

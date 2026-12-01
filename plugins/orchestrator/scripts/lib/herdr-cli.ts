@@ -10,6 +10,7 @@ import {
   type PaneLayoutView,
   parsePaneLayout,
   parsePaneList,
+  parseTabFocused,
   planArgs,
   planLayout,
   recoveryTarget,
@@ -90,6 +91,16 @@ export function readTabLayout(run: HerdrRunner, pane: string): { ok: true; view:
   return view === null ? { ok: false, error: `${command(args)}: unreadable answer` } : { ok: true, view };
 }
 
+/**
+ * Whether `tab` is the tab the user is looking at. Anything but a clear yes is
+ * false: a herdr `--focus` brings its pane's tab and workspace to the front, so
+ * a doubt must never become one.
+ */
+export function tabInFront(run: HerdrRunner, tab: string): boolean {
+  const result = run(["tab", "get", tab]);
+  return result.ok && parseTabFocused(result.stdout) === true;
+}
+
 export function readLivePanes(run: HerdrRunner): { ok: true; live: LivePanes } | { ok: false; error: string } {
   const args = ["pane", "list"];
   const result = run(args);
@@ -140,22 +151,39 @@ interface PlanRun {
   done: number;
   error: string | null;
   uncertain: string | null;
+  /** False once a move that was to focus went without `--focus`, because the tab was no longer in front. */
+  focusKept: boolean;
+}
+
+/**
+ * `args` with `--focus` kept only while `tab` is in front right now. The user
+ * may have gone to another tab since the layout began, and `--focus` would
+ * bring this one back to the front. herdr has no conditional focus, so one
+ * `tab get` round trip before the move is as narrow as the check can get.
+ */
+function focusIfInFront(run: HerdrRunner, args: readonly string[], tab: string): { args: string[]; focusDropped: boolean } {
+  const at = args.indexOf("--focus");
+  if (at < 0 || tabInFront(run, tab)) return { args: [...args], focusDropped: false };
+  return { args: args.map((arg, i) => (i === at ? "--no-focus" : arg)), focusDropped: true };
 }
 
 /** Runs parks then replays, stopping at the first failure. `done` counts the calls that worked. */
 function runPlan(run: HerdrRunner, plan: LayoutPlan, tab: string): PlanRun {
   const calls = planArgs(plan, tab);
-  for (const [index, args] of calls.entries()) {
+  let focusKept = true;
+  for (const [index, planned] of calls.entries()) {
+    const { args, focusDropped } = focusIfInFront(run, planned, tab);
+    if (focusDropped) focusKept = false;
     const result = run(args);
     if (!result.ok) {
       const pane = index < plan.park.length ? plan.park[index] : plan.moves[index - plan.park.length]?.pane;
-      return { done: index, error: `${command(args)}: ${failureDetail(result)}`, uncertain: result.timedOut ? (pane ?? null) : null };
+      return { done: index, error: `${command(args)}: ${failureDetail(result)}`, uncertain: result.timedOut ? (pane ?? null) : null, focusKept };
     }
     if (index < plan.park.length && parkDidNotMove(result)) {
-      return { done: index, error: `${command(args)}: the pane did not leave the tab`, uncertain: null };
+      return { done: index, error: `${command(args)}: the pane did not leave the tab`, uncertain: null, focusKept };
     }
   }
-  return { done: calls.length, error: null, uncertain: null };
+  return { done: calls.length, error: null, uncertain: null, focusKept };
 }
 
 /** What must still be in the tab after `done` calls, for when herdr cannot be asked. The uncertain pane counts as out, so it is moved back. */
@@ -170,8 +198,8 @@ function expectedInTab(plan: LayoutPlan, done: number, uncertain: string | null)
 /**
  * Puts every parked pane back after a failed plan, walking `plan.order` and
  * inserting each pane directly after its nearest predecessor in the tab, so
- * no partial state can invert two panes. The pane that held the focus takes it
- * back as it returns. A pane that cannot go back does not stop the others; one
+ * no partial state can invert two panes. `focused`, when not null, takes the
+ * focus back as it returns. A pane that cannot go back does not stop the others; one
  * that no longer exists is reported as closed, since nothing can put it back.
  * The tab is read once more at the end and the report is built from that read,
  * since a move that timed out can land at any time: a planned pane missing then
@@ -212,7 +240,7 @@ function restoreParked(run: HerdrRunner, plan: LayoutPlan, tab: string, ran: Pla
     if (!parked.has(pane) || inTab.has(pane)) continue;
     const args = moveBack(pane, inTab);
     const focusFlag = pane === focused ? "--focus" : "--no-focus";
-    if (run([...args.slice(0, -1), focusFlag]).ok) {
+    if (run(focusIfInFront(run, [...args.slice(0, -1), focusFlag], tab).args).ok) {
       restored.add(pane);
       inTab.add(pane);
     } else {
@@ -264,7 +292,13 @@ export function applyLayout(run: HerdrRunner, req: LayoutCommand): LayoutOutcome
   }
   if (order.length === 1 && order[0] === req.main) return outcome("unchanged", order);
 
-  const focusedBefore = view.focused;
+  // `pane layout` names the tab's own focused pane even while the user is in
+  // another tab or workspace. Giving it back with `--focus` would bring this tab
+  // to the front, so that is done only when the tab is already in front; else
+  // no move focuses, and the tab's focus is not checked afterwards. The user can
+  // leave while panes are parked, so it is asked again right before each move
+  // that would focus.
+  const focusedBefore = tabInFront(run, view.tabId) ? view.focused : null;
   const planned = planLayout({
     layout: req.layout,
     panes: order,
@@ -278,7 +312,7 @@ export function applyLayout(run: HerdrRunner, req: LayoutCommand): LayoutOutcome
   const { plan } = planned;
 
   if (view.zoomed) {
-    const args = ["pane", "zoom", focusedBefore ?? req.main, "--off"];
+    const args = ["pane", "zoom", view.focused ?? req.main, "--off"];
     const zoom = run(args);
     if (!zoom.ok) return outcome("failed", order, { error: `${command(args)}: ${failureDetail(zoom)}` });
   }
@@ -288,7 +322,7 @@ export function applyLayout(run: HerdrRunner, req: LayoutCommand): LayoutOutcome
 
   const after = readTabLayout(run, plan.anchor);
   if (!after.ok) return outcome("failed", plan.order, { error: after.error });
-  const broken = checkApplied(after.view, plan, focusedBefore);
+  const broken = checkApplied(after.view, plan, ran.focusKept ? focusedBefore : null);
   return broken === null
     ? outcome("applied", paneIds(after.view))
     : outcome("failed", paneIds(after.view), { error: broken });

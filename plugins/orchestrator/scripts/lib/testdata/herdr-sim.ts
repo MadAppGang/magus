@@ -13,7 +13,10 @@ export interface SimPane {
   takesPrompt?: boolean; shellAfterQuitMs?: number;
   onRun?: { append?: string; agent?: boolean; agentAfterMs?: number; agentSession?: string }[];
   agentReadyAt?: number; shellReadyAt?: number; input?: string;
+  /** Rows on screen; herdr refuses an `agent read` of more lines than this while the agent works. */
+  rows?: number;
 }
+const DEFAULT_ROWS = 50;
 export type SimNode = { pane: SimPane } | { direction: "right" | "down"; ratio: number; first: SimNode; second: SimNode };
 export interface SimState {
   width: number; height: number; nextPane: number; nextTerminal: number;
@@ -21,7 +24,10 @@ export interface SimState {
   restartWhen?: { argv: string[]; nth: number };
   failArgv?: string[];
   workspaces: { id: string; focused: boolean }[];
+  /** `focused` is the tab's own remembered pane, reported whether or not the user is looking at the tab. */
   tabs: { id: string; workspace: string; tree: SimNode; focused: string; zoomed?: boolean }[];
+  /** The tab the user is looking at; unset means the first tab of the focused workspace. */
+  focusedTab?: string;
   callCounts?: Record<string, number>;
   // Scriptable external failures, consumed only on matching calls.
   responses?: { argv: string[]; times?: number; stdout?: string; stderr?: string; exitCode?: number; timedOut?: boolean; after?: "restart" | "remove-agent" }[];
@@ -104,6 +110,17 @@ function paneBody(tab: Tab, p: SimPane) {
     agent_status: agent ? p.agentStatus : "unknown",
     ...(agent && p.agentSession ? { agent_session: { agent: "claude", kind: "id", source: "herdr:claude", value: p.agentSession } } : {}) };
 }
+/** The id of the tab the user is looking at, or null when no workspace is focused. */
+export function userTab(state: SimState): string | null {
+  if (state.focusedTab !== undefined) return state.focusedTab;
+  const workspace = state.workspaces.find(w => w.focused);
+  return state.tabs.find(t => t.workspace === workspace?.id)?.id ?? null;
+}
+/** herdr has one focused pane per server: focusing a pane brings its tab and workspace to the front. */
+function focusTab(state: SimState, tab: Tab): void {
+  state.focusedTab = tab.id;
+  for (const w of state.workspaces) w.focused = w.id === tab.workspace;
+}
 function layout(state: SimState, t: Tab) {
   const rects = rectsOf(state, t.id);
   return { area: { x: 0, y: 0, width: state.width, height: state.height }, tab_id: t.id,
@@ -155,6 +172,12 @@ export function simRunner(state: SimState, opts: { failOn?: (args: readonly stri
       state.tabs.push(t);
       return success(id, "tab_created", { tab: { tab_id: t.id, workspace_id: workspace, focused: false, label: value(args, "--label") ?? "test", number: state.tabs.length, pane_count: 1, agent_status: "unknown" }, root_pane: paneBody(t, p) });
     }
+    if (noun === "tab" && verb === "get") {
+      const t = state.tabs.find(t => t.id === args[2]);
+      if (!t) return failure(id, "tab_not_found", "tab target " + args[2] + " not found");
+      return success(id, "tab_info", { tab: { tab_id: t.id, workspace_id: t.workspace, focused: userTab(state) === t.id, label: "test",
+        number: state.tabs.filter(x => x.workspace === t.workspace).indexOf(t) + 1, pane_count: panesOf(t.tree).length, agent_status: "unknown" } });
+    }
     const pid = value(args, "--pane") ?? args[2];
     const tab = state.tabs.find(t => panesOf(t.tree).some(p => p.id === pid));
     const p = tab && panesOf(tab.tree).find(p => p.id === pid);
@@ -192,7 +215,7 @@ export function simRunner(state: SimState, opts: { failOn?: (args: readonly stri
       } else {
         dest.tree = insert(dest.tree, value(args, "--target-pane")!, p, value(args, "--split") === "down" ? "down" : "right",
           opts.ignoreRatio ? 0.5 : Number(value(args, "--ratio") ?? 0.5));
-        if (args.includes("--focus")) dest.focused = p.id;
+        if (args.includes("--focus")) { dest.focused = p.id; focusTab(state, dest); }
       }
       return success(id, "pane_move", { move_result: { changed: true, pane: paneBody(dest, p), previous_tab_id: oldTab,
         focused_pane_id: dest.focused, previous_pane_id: p.id, previous_workspace_id: tab.workspace, ...(created ? { created_tab: created } : {}), ...(!left ? { closed_tab_id: oldTab } : {}),
@@ -208,8 +231,14 @@ export function simRunner(state: SimState, opts: { failOn?: (args: readonly stri
     if (noun === "agent" && ["get", "wait", "read", "focus"].includes(verb!)) {
       if ((p.agentAfterCalls ?? 0) > 0) { p.agentAfterCalls!--; return failure(id, "agent_not_found", "agent target " + p.id + " not found"); }
       if (!p.agentStatus || p.agentStatus === "unknown" || p.agentReadyAt !== undefined) return failure(id, "agent_not_found", "agent target " + p.id + " not found");
-      if (verb === "read") return result(currentScreen(p, true));
-      if (verb === "focus") { tab.focused = p.id; return success(id, "agent_info", { agent: paneBody(tab, p) }); }
+      if (verb === "read") {
+        const lines = Number(value(args, "--lines") ?? 0);
+        // Captured from herdr 0.9.5: history beyond the screen is read by scrolling, which it refuses while the agent works.
+        if (value(args, "--source") !== "visible" && p.agentStatus === "working" && lines > (p.rows ?? DEFAULT_ROWS))
+          return failure(id, "agent_not_idle", `cannot read ${lines} lines while ${p.id} is working: its alternate-screen history can only be captured by scrolling while idle. Wait and retry, or use --source visible`);
+        return result(currentScreen(p, true));
+      }
+      if (verb === "focus") { tab.focused = p.id; focusTab(state, tab); return success(id, "agent_info", { agent: paneBody(tab, p) }); }
       const until = args.flatMap((x, i) => x === "--until" ? [args[i + 1]!] : []);
       if (verb === "get" && p.statusSequence?.length) p.agentStatus = p.statusSequence.shift() as NonNullable<SimPane["agentStatus"]>;
       if (verb === "wait") {

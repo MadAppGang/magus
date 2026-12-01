@@ -89,7 +89,10 @@ export interface PaneIO {
   agentWait(pane: string, until: readonly WaitStatus[], timeoutMs: number): WaitOutcome;
   /** Whether the pane's own shell is in the foreground; null when that could not be read. */
   shellForeground(pane: string): boolean | null;
-  /** "visible": the screen as shown now. "recent": the last `lines` lines, unwrapped. */
+  /**
+   * "visible": the screen as shown now. "recent": the last `lines` lines, unwrapped;
+   * under herdr, a recent read of a working agent returns the visible screen.
+   */
   read(pane: string, opts: { lines: number; source: "visible" | "recent" }): ReadResult;
   /** Waits for any of the literal `patterns` in the recent screen. */
   waitOutput(pane: string, patterns: readonly string[], timeoutMs: number): OutputOutcome;
@@ -281,6 +284,8 @@ function herdrIO(run: HerdrRunner, env: Readonly<Record<string, string | undefin
     read: (pane, { lines, source }) => {
       if (source === "visible") return readAnswer(paneRead(pane, "visible"), pane);
       const viaAgent = run(["agent", "read", pane, "--source", "recent-unwrapped", "--lines", String(lines)]);
+      // herdr reads history by scrolling, which it refuses while the agent works; the screen as shown is what it can give then.
+      if (viaAgent.errorCode === "agent_not_idle") return readAnswer(paneRead(pane, "visible"), pane);
       return readAnswer(viaAgent.errorCode === "agent_not_found" ? paneRead(pane, "recent-unwrapped", lines) : viaAgent, pane);
     },
     waitOutput: (pane, patterns, timeoutMs) => {

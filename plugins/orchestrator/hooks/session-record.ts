@@ -8,8 +8,11 @@
 // record whose session is gone (resume), ORCHESTRATOR_CLAIM names an unbound
 // claim (claim), or a /clear left this very process's record on the old id
 // (clear). A nested session that inherited ORCHESTRATOR_CLAIM meets none of
-// them and binds nothing. After a bind the record is published to herdr and
-// records gone for 7 days are pruned.
+// them and binds nothing. After a bind the record is published to herdr, and
+// when the last cleanup is more than 15 minutes old, `orch-state cleanup
+// --background` is started detached: it removes what ended sessions left
+// behind and prunes old state, outside this hook's watchdog. One `stat` of the
+// stamp decides; ORCHESTRATOR_CLEANUP=off starts nothing.
 //
 // SessionEnd (any reason but clear, whose SessionStart follows at once): when
 // this session owns its record and this process holds it (not a second
@@ -31,17 +34,15 @@ import {
   bindSession,
   claudeConfigDirOf,
   ownPid,
-  prune,
-  pruneNow,
   readRecord,
   safeCwd,
   writableKey,
 } from "../scripts/lib/record-store.ts";
+import { maybeSpawnCleanup } from "../scripts/lib/cleanup-spawn.ts";
 import { isSessionId } from "../scripts/lib/state-core.ts";
 import { stateDir } from "../scripts/lib/window.ts";
 
 const WATCHDOG_MS = 3_000;
-const PRUNE_DAYS = 7;
 
 type HookPayload = { session_id?: unknown; hook_event_name?: unknown; source?: unknown; reason?: unknown; cwd?: unknown };
 
@@ -73,7 +74,7 @@ function sessionStart(ctx: StoreContext, sessionId: string, payload: HookPayload
 
   const record = readRecord(ctx, bound.key);
   if (record !== null) publishRecord(record, env);
-  prune(ctx, { days: PRUNE_DAYS, now: pruneNow(env) });
+  maybeSpawnCleanup(ctx, env);
 }
 
 function sessionEnd(ctx: StoreContext, sessionId: string, payload: HookPayload, env: NodeJS.ProcessEnv): void {

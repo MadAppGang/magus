@@ -6,6 +6,52 @@ import { runBun, psTable, spawnEval, collect, script } from "./process-testdata"
 import { panesOf } from "./testdata/herdr-sim";
 import { readIdentity } from "./record-store";
 import { MANAGER, SELF } from "../../tests/testdata";
+import { paneIO } from "./mux/io";
+import type { HerdrResult } from "./herdr-cli";
+
+const herdrOk = (stdout: string): HerdrResult => ({ ok: true, exitCode: 0, stdout, stderr: "", timedOut: false, json: null, errorCode: null });
+const herdrRefused = (code: string, message: string): HerdrResult => {
+  const stderr = JSON.stringify({ error: { code, message }, id: "cli:agent:read" });
+  return { ok: false, exitCode: 1, stdout: "", stderr, timedOut: false, json: JSON.parse(stderr), errorCode: code };
+};
+const NOT_IDLE = "cannot read 200 lines while w1:p2 is working: its alternate-screen history can only be captured by scrolling while idle. Wait and retry, or use --source visible";
+/** A herdr whose `agent read` gives `agentRead`, and whose `pane read` gives the screen named by its source. */
+function fakeHerdr(agentRead: HerdrResult) {
+  const calls: string[][] = [];
+  const herdr = (args: readonly string[]): HerdrResult => {
+    calls.push([...args]);
+    if (args[0] === "agent" && args[1] === "read") return agentRead;
+    if (args[0] === "pane" && args[1] === "read") return herdrOk("screen from pane read " + args[4]);
+    return herdrRefused("unsupported_test_command", args.join(" "));
+  };
+  return { calls, io: paneIO("herdr", { herdr }) };
+}
+test("herdr read falls back to the visible screen while the agent works", () => {
+  const { calls, io } = fakeHerdr(herdrRefused("agent_not_idle", NOT_IDLE));
+  expect(io.read("w1:p2", { lines: 200, source: "recent" })).toEqual({ ok: true, text: "screen from pane read visible" });
+  expect(calls).toEqual([
+    ["agent", "read", "w1:p2", "--source", "recent-unwrapped", "--lines", "200"],
+    ["pane", "read", "w1:p2", "--source", "visible"],
+  ]);
+});
+for (const refusal of [herdrRefused("sim_failure", "staged herdr failure"), { ...herdrRefused("timeout", "x"), errorCode: null, json: null, stderr: "", timedOut: true, exitCode: null }])
+  test("herdr read still reports a refusal it does not know: " + (refusal.errorCode ?? "timed out"), () => {
+    const { calls, io } = fakeHerdr(refusal);
+    expect(io.read("w1:p2", { lines: 200, source: "recent" })).toMatchObject({ ok: false, gone: false, error: expect.stringContaining("could not read w1:p2") });
+    expect(calls).toEqual([["agent", "read", "w1:p2", "--source", "recent-unwrapped", "--lines", "200"]]);
+  });
+test("herdr read of a pane with no agent still asks pane read for recent lines", () => {
+  const { calls, io } = fakeHerdr(herdrRefused("agent_not_found", "agent target w1:p2 not found"));
+  expect(io.read("w1:p2", { lines: 200, source: "recent" })).toEqual({ ok: true, text: "screen from pane read recent-unwrapped" });
+  expect(calls.at(-1)).toEqual(["pane", "read", "w1:p2", "--source", "recent-unwrapped", "--lines", "200"]);
+});
+test("tmux read argv is unchanged", () => {
+  const calls: string[][] = [];
+  const io = paneIO("tmux", { tmux: argv => { calls.push([...argv]); return { ok: true, out: "tmux screen" }; } });
+  expect(io.read("%5", { lines: 200, source: "recent" })).toEqual({ ok: true, text: "tmux screen" });
+  expect(io.read("%5", { lines: 200, source: "visible" })).toEqual({ ok: true, text: "tmux screen" });
+  expect(calls).toEqual([["capture-pane", "-p", "-J", "-t", "%5", "-S", "-200"], ["capture-pane", "-p", "-t", "%5"]]);
+});
 const contexts: ManagerSpace[] = [];
 const space = async () => { const c = await managerSpace(); contexts.push(c); return c; };
 afterEach(async () => { for (const c of contexts.splice(0)) await c.cleanup(); });

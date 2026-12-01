@@ -591,6 +591,48 @@ test("[REQ-423] TEST-2715 prompt files in a checkout, empty text and inner newli
   }
   expect(inputCalls(c)).toEqual([]);
 }, 30_000);
+const HEAD = "/orchestrator:child ABC-1 https://example.test/ABC-1";
+const briefName = (name: string) => new RegExp(`^${name}\\.\\d+(-\\d+)?\\.brief\\.txt$`);
+const briefsOf = (c: ManagerSpace, name: string) => (existsSync(join(c.s.ctx.stateDir, "prompts")) ? readdirSync(join(c.s.ctx.stateDir, "prompts")) : []).filter(f => briefName(name).test(f));
+test("a long prompt goes to a brief file, and only its head and the brief's path are typed", async () => {
+  const c = await space(), e = c.seed(), text = `${HEAD} — ${"the part this child does, ".repeat(60)}`;
+  expect(text.length).toBeGreaterThan(1_000);
+  const r = await c.run(["prompt", "--pane", e.pane, "--prompt-file", c.promptFile(text)]);
+  expect({ code: r.code, stdout: r.stdout }).toEqual({ code: 0, stdout: expect.any(String) });
+  const body = json(r), brief: string = body.brief;
+  expect(brief.startsWith(join(c.s.ctx.stateDir, "prompts") + "/")).toBe(true);
+  expect(brief.split("/").pop()).toMatch(briefName(e.name));
+  expect(body).toMatchObject({ pane: e.pane, outcome: "sent" });
+  expect(readFileSync(brief, "utf8")).toBe(text);
+  const typed = c.s.calls().filter(a => a[1] === "send-text");
+  expect(typed).toEqual([["pane", "send-text", e.pane, `${HEAD} — Your brief is in ${brief}; read it before anything else.`]]);
+  expect(typed[0]![3]!.length).toBeLessThanOrEqual(600);
+}, 30_000);
+test("a second long prompt to the same child gets its own brief and leaves the first one as it was", async () => {
+  const c = await space(), e = c.seed();
+  const first = `${HEAD} — ${"the first part, ".repeat(60)}`, second = `${HEAD} — ${"the second part, ".repeat(60)}`;
+  const a = json(await c.run(["prompt", "--pane", e.pane, "--prompt-file", c.promptFile(first)]));
+  // The child finished the first turn and is at rest again.
+  editChild(c, e.pane, { agentStatus: "done", statusSequence: [] });
+  const b = json(await c.run(["prompt", "--pane", e.pane, "--prompt-file", c.promptFile(second)]));
+  expect(a.outcome).toBe("sent"); expect(b.outcome).toBe("sent");
+  expect(b.brief).not.toBe(a.brief);
+  expect(readFileSync(a.brief, "utf8")).toBe(first);
+  expect(readFileSync(b.brief, "utf8")).toBe(second);
+  const typed = c.s.calls().filter(x => x[1] === "send-text").map(x => x[3]);
+  expect(typed).toEqual([`${HEAD} — Your brief is in ${a.brief}; read it before anything else.`, `${HEAD} — Your brief is in ${b.brief}; read it before anything else.`]);
+}, 45_000);
+for (const [label, text] of [
+  ["no ' — ' head", "x".repeat(700)],
+  ["a head that is still too long", `${HEAD} ${"y".repeat(600)} — the rest`],
+] as const) test(`a long prompt with ${label} is refused and nothing is typed`, async () => {
+  const c = await space(), e = c.seed(), p = c.promptFile(text);
+  const body = error(await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]), 1);
+  expect(body.error).toContain("paste");
+  expect(inputCalls(c)).toEqual([]);
+  expect(existsSync(p)).toBe(true);
+  expect(briefsOf(c, e.name)).toEqual([]);
+}, 30_000);
 test("[REQ-424] TEST-2716 prompt refuses blocked, not-up and unbound occupants without deleting retry files", async () => {
   const c = await space(), e = c.seed({ agentStatus: "blocked" }), p = c.promptFile("report");
   error(await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]), 13, "blocked");
@@ -765,6 +807,14 @@ test("[REQ-428, REQ-421] TEST-2724 read is agent-first plain text with shell fal
   expect(c.s.calls()).toContainEqual(["pane", "read", e.pane, "--source", "recent-unwrapped", "--lines", "12"]);
   expect(readFileSync(c.path, "utf8")).toBe(before);
   error(await c.run(["read", "--pane", "w1:pZ"]), 11);
+}, 15_000);
+test("child-pane read returns the screen of a working child", async () => {
+  const c = await space(), e = c.seed({ agentStatus: "working", screens: [simAgentScreen("halfway through")] });
+  const r = await c.run(["read", "--pane", e.pane]);
+  expect(r.stderr).toBe("");
+  expect(r.code).toBe(0);
+  expect(r.stdout.trimEnd()).toBe(simAgentScreen("halfway through").trimEnd());
+  expect(c.s.calls()).toContainEqual(["pane", "read", e.pane, "--source", "visible"]);
 }, 15_000);
 test("[REQ-429] TEST-2725 stranded layout exits 14 but open still types and returns its full JSON", async () => {
   const c = await space(); c.seed();

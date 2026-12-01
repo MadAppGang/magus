@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { managerSpace, mutateSim, until, json, type ManagerSpace } from "./lib/child-process-testdata";
-import { runBun } from "./lib/process-testdata";
+import { collect, runBun, spawnBun } from "./lib/process-testdata";
 import { lockPathFor } from "./lib/window";
 const contexts: ManagerSpace[] = [];
 const space = async () => { const c = await managerSpace(); contexts.push(c); return c; };
@@ -71,3 +71,54 @@ test("[REQ-425] TEST-2602 a failed pane witness prevents even the launch line an
   expect(c.s.calls().filter(a => a[1] === "run")).toEqual([]);
   expect(existsSync(lockPathFor(c.s.ctx.stateDir, c.dir))).toBe(false);
 }, 15_000);
+// Delivery waits out a settle, the Enter delay and the post-Enter pause, so it needs more than runBun's default cap.
+const deliver = (c: ManagerSpace, pane: string, prompt: string) =>
+  collect(spawnBun(c.s, "scripts/ticket-window.ts", ["--deliver-to", pane, "--mux", "herdr", "--prompt", prompt], c.s.env), "", 25_000);
+const windowLog = (c: ManagerSpace) => readFileSync(join(c.s.ctx.stateDir, "ticket-window.log"), "utf8");
+const enters = (c: ManagerSpace, pane: string) => c.s.calls().filter(a => a[0] === "pane" && a[1] === "send-keys" && a[2] === pane && a[3] === "enter");
+test("deliver logs SENT when the session starts working on the prompt", async () => {
+  const c = await space(), e = c.seed();
+  const r = await deliver(c, e.pane, "report the result");
+  expect(windowLog(c)).toContain(`${e.pane} SENT: report the result`);
+  expect(r.code).toBe(0);
+  expect(c.s.calls().filter(a => a[1] === "send-text")).toEqual([["pane", "send-text", e.pane, "report the result"]]);
+  expect(enters(c, e.pane)).toHaveLength(1);
+}, 30_000);
+test("deliver types nothing into a session that started working after it was ready, and stops as TIMEOUT", async () => {
+  const c = await space(), e = c.seed();
+  const atRest = JSON.stringify({ id: "cli:agent:wait", result: { type: "agent_info", agent: { pane_id: e.pane, agent: "claude", agent_status: "idle" } } });
+  const working = JSON.stringify({ error: { code: "timeout", message: "timed out waiting for agent status" }, id: "cli:agent:wait" });
+  // The ready check sees the session at rest; every wait after it finds it working.
+  mutateSim(c, s => { s.responses = [
+    { argv: ["agent", "wait", e.pane], times: 1, stdout: atRest },
+    { argv: ["agent", "wait", e.pane], times: 10, exitCode: 1, stderr: working },
+  ]; });
+  const r = await deliver(c, e.pane, "report the result");
+  expect(r.code).toBe(4);
+  expect(c.s.calls().filter(a => ["send-text", "send-keys"].includes(a[1]!))).toEqual([]);
+  expect(windowLog(c)).toContain(`${e.pane} TIMEOUT`);
+  expect(windowLog(c)).toContain("not typed: report the result");
+  const waits = c.s.calls().filter(a => a[0] === "agent" && a[1] === "wait");
+  expect(waits.at(-1)).toEqual(expect.arrayContaining(["--until", "idle", "done"]));
+}, 30_000);
+test("deliver never counts a turn that finished while it waited to type as the prompt landing", async () => {
+  // Working when sampled, done once the wait before typing is over; every typed copy is lost.
+  const c = await space(), e = c.seed({ agentStatus: "working", statusSequence: ["done"], dropSendTexts: 2 });
+  const atRest = JSON.stringify({ id: "cli:agent:wait", result: { type: "agent_info", agent: { pane_id: e.pane, agent: "claude", agent_status: "idle" } } });
+  mutateSim(c, s => { s.responses = [{ argv: ["agent", "wait", e.pane], times: 1, stdout: atRest }]; });
+  const r = await deliver(c, e.pane, "report the result");
+  expect(windowLog(c)).not.toContain(`${e.pane} SENT`);
+  expect(windowLog(c)).toContain(`${e.pane} NOT_SENT`);
+  expect(r.code).toBe(8);
+  expect(c.s.calls().filter(a => a[1] === "send-text")).toHaveLength(2);
+}, 30_000);
+test("deliver presses a second Enter when the prompt stays in the input box", async () => {
+  const c = await space(), e = c.seed();
+  // The first Enter reaches herdr but Claude Code ignores it, so the prompt stays typed in the input box.
+  mutateSim(c, s => { s.responses = [{ argv: ["pane", "send-keys", e.pane, "enter"], stdout: JSON.stringify({ id: "cli:pane:send-keys", result: { type: "pane_send_keys", pane_id: e.pane } }) }]; });
+  const r = await deliver(c, e.pane, "report the result");
+  expect(windowLog(c)).toContain(`${e.pane} SENT (needed a second Enter): report the result`);
+  expect(r.code).toBe(0);
+  expect(c.s.calls().filter(a => a[1] === "send-text")).toHaveLength(1);
+  expect(enters(c, e.pane)).toHaveLength(2);
+}, 30_000);

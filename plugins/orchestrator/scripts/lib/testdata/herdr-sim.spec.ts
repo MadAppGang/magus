@@ -1,7 +1,26 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { simRunner, simTab, simRestart, simAgentScreen, panesOf, rectsOf } from "./herdr-sim";
+import { simRunner, simTab, simRestart, simAgentScreen, panesOf, rectsOf, userTab } from "./herdr-sim";
+
+test("simulator: pane move --focus brings the destination tab and workspace to the front; --no-focus does not", () => {
+  const state = simTab(["w1:p1", "w1:p2", "w1:p3"]), run = simRunner(state);
+  state.workspaces = [{ id: "w1", focused: false }, { id: "w2", focused: true }];
+  state.tabs.push({ id: "w2:t1", workspace: "w2", tree: { pane: { id: "w2:p1", terminal: "term_9" } }, focused: "w2:p1" });
+  const focusedOf = (tab: string) => (run(["tab", "get", tab]).json as { result: { tab: { focused: boolean } } }).result.tab.focused;
+  expect(userTab(state)).toBe("w2:t1");
+  expect([focusedOf("w1:t1"), focusedOf("w2:t1")]).toEqual([false, true]);
+  run(["pane", "move", "w1:p2", "--new-tab", "--no-focus"]);
+  run(["pane", "move", "w1:p2", "--tab", "w1:t1", "--target-pane", "w1:p1", "--split", "right", "--ratio", "0.5", "--no-focus"]);
+  expect(userTab(state)).toBe("w2:t1");
+  run(["pane", "move", "w1:p3", "--new-tab", "--no-focus"]);
+  run(["pane", "move", "w1:p3", "--tab", "w1:t1", "--target-pane", "w1:p2", "--split", "right", "--ratio", "0.5", "--focus"]);
+  expect(userTab(state)).toBe("w1:t1");
+  expect([focusedOf("w1:t1"), focusedOf("w2:t1")]).toEqual([true, false]);
+  const workspaces = (run(["workspace", "list"]).json as { result: { workspaces: { workspace_id: string; focused: boolean }[] } }).result.workspaces;
+  expect(workspaces.map(w => [w.workspace_id, w.focused])).toEqual([["w1", true], ["w2", false]]);
+  expect(run(["tab", "get", "w9:t9"]).errorCode).toBe("tab_not_found");
+});
 
 test("[REQ-434, REQ-436] TEST-3101 simulator error envelopes use captured stderr-only bodies", () => {
   const run = simRunner(simTab(["w1:p1"]));

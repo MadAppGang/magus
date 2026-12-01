@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, readdirSync, writeFileSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { sandbox, runBun, spawnBun, collect, ancestor, type Sandbox } from "../scripts/lib/process-testdata";
 import { readIdentity, readRecord, ownedKey } from "../scripts/lib/record-store";
+import { CLEANUP_INTERVAL_MS, cleanupArgv, cleanupStampPath, maybeSpawnCleanup } from "../scripts/lib/cleanup-spawn";
+import { cleanupLockPath } from "../scripts/lib/cleanup";
 import { identity, progress, claim, taskRows, SELF, MANAGER, CHILD } from "../tests/testdata";
 
 const spaces: Sandbox[] = [];
@@ -128,6 +130,85 @@ test("[REQ-432] TEST-807 a plain session with inherited herdr variables never pr
   expect(await runBun(s, "hooks/session-record.ts", [], start(s, "plain001"))).toEqual({ code: 0, stdout: "", stderr: "" });
   expect(s.calls()).toEqual([]);
   expect(readdirSync(join(s.ctx.stateDir, "sessions"))).toEqual([]);
+});
+
+describe("background cleanup from SessionStart", () => {
+  const waitFor = async (check: () => boolean, ms: number) => {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) { if (check()) return true; await Bun.sleep(50); }
+    return check();
+  };
+
+  test("the hook returns within its deadline while a cleanup is due, and the cleanup runs outside it", async () => {
+    const s = space();
+    s.claim(claim({ product: s.root }));
+    const a = await ancestor(s, SELF);
+    try {
+      const started = performance.now();
+      const r = await a.run("hooks/session-record.ts", [], start(s), { ORCHESTRATOR_CLAIM: MANAGER, ORCHESTRATOR_CLEANUP: "" });
+      expect(r).toEqual({ code: 0, stdout: "", stderr: "" });
+      expect(performance.now() - started).toBeLessThan(3000);
+      expect(ownedKey(s.ctx, SELF)).toBe(MANAGER);
+      expect(await waitFor(() => existsSync(cleanupStampPath(s.ctx)) && !existsSync(cleanupLockPath(s.ctx)), 15_000)).toBe(true);
+    } finally { await a.stop(); }
+  }, 30_000);
+
+  test("a slow herdr does not stop the cleanup from starting", async () => {
+    const s = space();
+    // The probe answers just inside its 1 s timeout and the publish never answers within its 2 s:
+    // together they outlast the hook's 3 s watchdog.
+    writeFileSync(join(s.bin, "herdr"), '#!/bin/sh\ncase " $* " in *" report-metadata "*) exec sleep 8 ;; esac\nsleep 0.97\nexit 0\n');
+    chmodSync(join(s.bin, "herdr"), 0o755);
+    s.claim(claim({ product: s.root }));
+    const a = await ancestor(s, SELF);
+    try {
+      const env = { ORCHESTRATOR_CLAIM: MANAGER, ORCHESTRATOR_CLEANUP: "", HERDR_ENV: "1", HERDR_PANE_ID: "pane-a" };
+      expect((await a.run("hooks/session-record.ts", [], start(s), env)).code).toBe(0);
+      expect(ownedKey(s.ctx, SELF)).toBe(MANAGER);
+      expect(await waitFor(() => existsSync(cleanupStampPath(s.ctx)), 15_000)).toBe(true);
+    } finally { await a.stop(); }
+  }, 40_000);
+
+  test("ORCHESTRATOR_CLEANUP=off starts nothing", async () => {
+    const s = space();
+    s.claim(claim({ product: s.root }));
+    const a = await ancestor(s, SELF);
+    try {
+      const r = await a.run("hooks/session-record.ts", [], start(s), { ORCHESTRATOR_CLAIM: MANAGER, ORCHESTRATOR_CLEANUP: "off" });
+      expect(r).toEqual({ code: 0, stdout: "", stderr: "" });
+      expect(ownedKey(s.ctx, SELF)).toBe(MANAGER);
+      expect(await waitFor(() => existsSync(cleanupStampPath(s.ctx)), 1500)).toBe(false);
+    } finally { await a.stop(); }
+  }, 30_000);
+
+  test("a plain session that binds nothing starts no cleanup", async () => {
+    const s = space();
+    expect(await runBun(s, "hooks/session-record.ts", [], start(s, "plain002"), { ORCHESTRATOR_CLEANUP: "" })).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(await waitFor(() => existsSync(cleanupStampPath(s.ctx)), 1500)).toBe(false);
+  });
+
+  test("maybeSpawnCleanup spawns the background verb detached in the state dir only when the stamp is due", () => {
+    const s = space();
+    const calls: { argv: string[]; cwd: string }[] = [];
+    const spy = (argv: string[], cwd: string) => { calls.push({ argv, cwd }); };
+    expect(maybeSpawnCleanup(s.ctx, {}, Date.now(), spy)).toBe("spawned");
+    expect(calls).toEqual([{ argv: cleanupArgv(), cwd: s.ctx.stateDir }]);
+    expect(cleanupArgv().slice(1)).toEqual(["--env-file=/dev/null", join(import.meta.dir, "..", "scripts", "orch-state.ts"), "cleanup", "--background"]);
+    writeFileSync(cleanupStampPath(s.ctx), "");
+    expect(maybeSpawnCleanup(s.ctx, {}, Date.now(), spy)).toBe("not-due");
+    const old = new Date(Date.now() - CLEANUP_INTERVAL_MS - 1000);
+    utimesSync(cleanupStampPath(s.ctx), old, old);
+    expect(maybeSpawnCleanup(s.ctx, {}, Date.now(), spy)).toBe("spawned");
+    expect(calls).toHaveLength(2);
+    for (const value of ["off", "OFF", " off "]) expect(maybeSpawnCleanup(s.ctx, { ORCHESTRATOR_CLEANUP: value }, Date.now(), spy)).toBe("off");
+    expect(calls).toHaveLength(2);
+  });
+
+  test("a cleanup that cannot start never throws", () => {
+    const s = space();
+    const missing = (argv: string[], cwd: string) => { Bun.spawn([join(s.root, "no-such-binary"), ...argv.slice(1)], { cwd, stdio: ["ignore", "ignore", "ignore"], detached: true }); };
+    expect(maybeSpawnCleanup(s.ctx, {}, Date.now(), missing)).toBe("failed");
+  });
 });
 
 describe("hook failures and deadlines [R3.4; §4.3, §4.5]", () => {

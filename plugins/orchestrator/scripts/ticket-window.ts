@@ -73,7 +73,8 @@
 //   NOT_SENT                      the retyped copy did not land either; never typed a third time
 //   READY                         Claude Code is up; there was no prompt to type
 //   TIMEOUT, GONE, UNTRUSTED      Claude Code never came up in the pane, or GONE: the pane closed
-//   FAILED                        the multiplexer gave no usable answer, or a send failed on a pane
+//   TIMEOUT (… when the prompt was due)  Claude Code was up but not at rest within 30 s; not typed
+//   FAILED                       the multiplexer gave no usable answer, or a send failed on a pane
 //                                 still there; nothing more is typed
 //
 // The line is typed into an interactive shell, as a person would, so a launch
@@ -85,7 +86,7 @@
 // screen. With --expect-witness, the pane must still show that witness (herdr's
 // terminal id, or tmux `<pane_id>:<pane_pid>`) before every input, and an agent
 // must still run in it before the prompt and its Enter; otherwise nothing more
-// is sent. Its exit codes: 0 sent or ready, 1 FAILED, 4 TIMEOUT, 5 GONE,
+// is sent. The prompt is typed only into an agent at rest (idle or done). Its exit codes: 0 sent or ready, 1 FAILED, 4 TIMEOUT, 5 GONE,
 // 7 UNTRUSTED, 8 NOT_SENT.
 
 import { randomUUID } from "node:crypto";
@@ -145,6 +146,8 @@ const DELIVER_DEADLINE_MS = 15 * 60_000;
 const SHELL_READY_DEADLINE_MS = 15_000;
 /** How long one readiness check waits for the agent to be at rest. */
 const READY_POLL_MS = 500;
+/** How long a prompt waits for a session that is working to come to rest before it is typed. */
+const AT_REST_BEFORE_TYPING_MS = 30_000;
 /** How many lines of screen and scrollback stage 2 reads. */
 const SCREEN_LINES = 200;
 const NO_HERDR_SERVER =
@@ -347,15 +350,30 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness }: Deliver
 
   // A failed send is never retried: whether any of it reached the pane is
   // unknown, so the stage stops as GONE or FAILED and the prompt is kept.
-  const typeOnce = (): void => {
+  // A session that started a turn since it was ready (a hook, a message from
+  // another session) would queue the prompt as a message, so it must be at rest
+  // right before the text goes. Returns what `landed` compares against, read
+  // after that wait: a turn that ends during it leaves `done` and a changed
+  // screen behind, and neither may count as the prompt's own turn.
+  const typeOnce = (): { wasDone: boolean; before: string } => {
+    const rest = io.agentWait(pane, ["idle", "done"], AT_REST_BEFORE_TYPING_MS);
+    if (rest === "gone") gone("the pane closed before the prompt was typed");
+    if (rest === "no-agent") gone("Claude Code no longer runs in the pane");
+    if (rest === "failed") failed(`${mux} gave no usable answer on whether ${pane} is at rest`);
+    if (rest !== "reached") {
+      log(`${pane} TIMEOUT: the session was still working when the prompt was due; not typed: ${prompt}`);
+      freeLock();
+      process.exit(EXIT_TIMEOUT);
+    }
+    const baseline = { wasDone: io.finishedTurn(pane), before: recentScreen(io, pane) };
     requireWitness(true);
     sent(io.sendText(pane, prompt));
     Bun.sleepSync(2000);
     requireWitness(true);
     sent(io.sendKeys(pane, ["enter"]));
+    return baseline;
   };
-  const wasDone = io.finishedTurn(pane);
-  typeOnce();
+  const first = typeOnce();
 
   // A prompt still in the input box gets one more Enter, never another copy.
   Bun.sleepSync(3000);
@@ -365,7 +383,7 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness }: Deliver
     sent(io.sendKeys(pane, ["enter"]));
   }
 
-  if (io.landed(pane, prompt, settled, wasDone)) {
+  if (io.landed(pane, prompt, first.before, first.wasDone)) {
     log(secondEnter ? `${pane} SENT (needed a second Enter): ${prompt}` : `${pane} SENT: ${prompt}`);
     process.exit(0);
   }
@@ -379,8 +397,8 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness }: Deliver
     log(`${pane} SENT (unconfirmed): the prompt is on screen but Claude Code was not seen starting on it: ${prompt}`);
     process.exit(0);
   }
-  typeOnce();
-  if (io.landed(pane, prompt, before, wasDone)) {
+  const again = typeOnce();
+  if (io.landed(pane, prompt, again.before, again.wasDone)) {
     log(`${pane} SENT (retyped once: the first copy was dropped): ${prompt}`);
     process.exit(0);
   }

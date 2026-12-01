@@ -2,7 +2,7 @@
 name: child
 description: Runs this session as a child of a ticket's manager, the bottom of three levels. It does one named part, usually in another repo, asks and reports only to its manager, and leaves closing to it. Use when a pane opens with /orchestrator:child.
 disable-model-invocation: true
-argument-hint: "<ticket-id> <ticket-url> — <this child's part>"
+argument-hint: "<ticket-id> <ticket-url> — <this child's part, or the path of its brief>"
 allowed-tools: Bash(bun:*)
 ---
 
@@ -27,6 +27,9 @@ Exit 1 "already <role>": this session has another role; tell the manager and sto
 error: report it once to the manager and carry on.
 
 Then read `${CLAUDE_PLUGIN_ROOT}/references/three-levels.md`, before anything else.
+
+If the arguments say "Your brief is in <path>", read that file first. It is the full prompt
+and holds the part this child does.
 
 If that read is skipped, these still hold:
 
@@ -72,7 +75,7 @@ prompt. If the prompt names none, ask the manager once.
   | You start waiting on a pull request, a release or another session, your manager's answer included | `dep add pr:<full PR URL> --note "<who merges it>"`, `dep add release:"<artifact> <version>" --note "<who ships it>"`, `dep add session:<name>` |
   | It arrives | `dep done <the same kind:ref>`; `dep drop` when it stops mattering |
   | You cannot go on without the user's answer | `block "<what you need>"`, then `unblock` once answered |
-  | You start or stop using a shared environment (a test server, a staging database) | `hold "<what>"`, `release "<what>"`. A notice: never wait on another session's hold. A deploy or apply already running there: ask your manager before starting one |
+  | You start or stop using a shared environment (a test server, a staging database) | `hold "<environment>: <what>"`, `release` with the same text. One live session holds a name (the text before the colon) at a time. Exit 5 names the holder: `dep add session:<holder>`, tell your manager once, and go on; or `hold ... --wait`. A gone session's hold does not block |
 
 - **You run in a pane of your manager's tmux window or herdr tab.** Every terminal slot you
   open takes `isolated: true`, on slot 2 or higher: test suites, builds, servers, REPLs.
@@ -95,4 +98,7 @@ or tag, what changed, what you checked and how, what is left and who owns it. If
 is unsafe in production until another change ships, say so in the first line, with the last
 commit a production release may be cut from: your manager sends the notice. Name your
 worktree, its branch and last commit, and say whether `git log origin/<default>..HEAD` is
-empty (every commit is on the default branch). Then run `orch-state done`.
+empty (every commit is on the default branch). Then run `orch-state done`: a worktree your
+manager kept is removed by the cleanup 24 hours later if it is clean and its work is proven
+merged, and is otherwise kept and logged. Removing a kept worktree by hand needs the user's
+yes, asked through your manager.

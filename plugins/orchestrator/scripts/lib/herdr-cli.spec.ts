@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { applyLayout, herdrRunner, readLivePanes, HERDR_TIMEOUT_MS, type HerdrRunner, type HerdrResult } from "./herdr-cli";
 import { resolveHerdrBin } from "../../hooks/lib/mux-core";
 import { planLayout, planArgs, parsePaneLayout, checkApplied, type LayoutPlan } from "./pane-layout";
-import { simTab, simRunner, panesOf, rectsOf } from "./testdata/herdr-sim";
+import { simTab, simRunner, panesOf, rectsOf, userTab, type SimState } from "./testdata/herdr-sim";
 import { sandbox, type Sandbox } from "./process-testdata";
 
 const spaces: Sandbox[] = [];
@@ -121,7 +121,7 @@ test("[REQ-412] TEST-2306 valid zoomed layout unzooms once; invalid parameters l
   expect(run.calls.some(a => a[1] === "zoom")).toBe(false);
   run.calls.length = 0;
   expect(applyLayout(run, { layout: "main-columns", main: "w1:p1" }).status).toBe("applied");
-  expect(run.calls[1]).toEqual(["pane", "zoom", "w1:p1", "--off"]);
+  expect(run.calls.find(a => a[1] === "zoom")).toEqual(["pane", "zoom", "w1:p1", "--off"]);
   expect(run.calls.filter(a => a[1] === "zoom")).toHaveLength(1);
 });
 test("[REQ-434] TEST-2307 runner parses captured stderr errors, never throws and times out a sleeping executable", () => {
@@ -218,6 +218,89 @@ test("[REQ-435] TEST-2309 malformed move order and half-ratio chains are rejecte
     for (const args of planArgs(bad, "w1:t1")) expect(run(args).ok).toBe(true);
     expect(checkApplied(view(run), p, ids[0]!)).toEqual(expect.any(String));
   }
+});
+/** The user looks at a tab in another workspace while the layout runs. */
+function userElsewhere(state: SimState): void {
+  state.workspaces = [{ id: "w1", focused: false }, { id: "w2", focused: true }];
+  state.tabs.push({ id: "w2:t1", workspace: "w2", tree: { pane: { id: "w2:p1", terminal: "term_99" } }, focused: "w2:p1" });
+  state.focusedTab = "w2:t1";
+}
+const focusing = (run: { calls: string[][] }) => run.calls.filter(a => a.includes("--focus"));
+test("a layout while the user is in another tab sends no --focus and leaves that tab in front", () => {
+  const ids = ["w1:p1", "w1:p2", "w1:p3", "w1:p4"], state = simTab(ids);
+  state.tabs[0]!.focused = ids[2]!;
+  userElsewhere(state);
+  const run = simRunner(state);
+  expect(applyLayout(run, { layout: "main-columns", main: ids[0]!, members: ids })).toMatchObject({ status: "applied", order: ids, error: null });
+  expect(focusing(run)).toEqual([]);
+  expect(userTab(state)).toBe("w2:t1");
+  expect(run.calls).toContainEqual(["tab", "get", "w1:t1"]);
+});
+test("a layout whose tab focus cannot be read sends no --focus", () => {
+  const ids = ["w1:p1", "w1:p2", "w1:p3", "w1:p4"], state = simTab(ids);
+  state.tabs[0]!.focused = ids[2]!;
+  state.failArgv = ["tab", "get"];
+  const run = simRunner(state);
+  expect(applyLayout(run, { layout: "main-columns", main: ids[0]!, members: ids })).toMatchObject({ status: "applied", order: ids, error: null });
+  expect(focusing(run)).toEqual([]);
+});
+test("a layout in the tab the user is looking at gives the focus back to the pane that held it", () => {
+  const ids = ["w1:p1", "w1:p2", "w1:p3", "w1:p4"], state = simTab(ids);
+  state.tabs[0]!.focused = ids[2]!;
+  const run = simRunner(state);
+  expect(applyLayout(run, { layout: "main-columns", main: ids[0]!, members: ids })).toMatchObject({ status: "applied", order: ids, error: null });
+  expect(focusing(run).map(a => a[2])).toEqual([ids[2]]);
+  expect(view(run).focused).toBe(ids[2]!);
+  expect(userTab(state)).toBe("w1:t1");
+});
+test("a failed layout while the user is in another tab puts the panes back without --focus", () => {
+  const ids = ["w1:p1", "w1:p2", "w1:p3", "w1:p4"], state = simTab(ids);
+  state.tabs[0]!.focused = ids[2]!;
+  userElsewhere(state);
+  let failed = false;
+  const run = simRunner(state, { failOn: a => {
+    if (!failed && a[1] === "move" && a.includes("--tab")) { failed = true; return true; } return false;
+  } });
+  const outcome = applyLayout(run, { layout: "main-columns", main: ids[0]! });
+  expect(failed).toBe(true);
+  expect(outcome).toMatchObject({ status: "failed", stranded: [], order: ids });
+  expect(outcome.restored).toContain(ids[2]!);
+  expect(focusing(run)).toEqual([]);
+  expect(userTab(state)).toBe("w2:t1");
+});
+/** A runner over `state` that sends the user to another tab right after the first call `when` matches. */
+function leavesMidway(state: SimState, when: (args: readonly string[]) => boolean, opts: Parameters<typeof simRunner>[1] = {}) {
+  const inner = simRunner(state, opts);
+  let left = false;
+  const run = ((args: readonly string[], timeoutMs?: number) => {
+    const result = inner(args, timeoutMs);
+    if (!left && when(args)) { left = true; userElsewhere(state); }
+    return result;
+  }) as HerdrRunner;
+  return { run, inner, left: () => left };
+}
+test("a layout whose user leaves the tab while panes are parked sends no --focus and leaves the other tab in front", () => {
+  const ids = ["w1:p1", "w1:p2", "w1:p3", "w1:p4"], state = simTab(ids);
+  state.tabs[0]!.focused = ids[2]!;
+  const { run, inner, left } = leavesMidway(state, a => a[1] === "move" && a.includes("--new-tab"));
+  expect(applyLayout(run, { layout: "main-columns", main: ids[0]!, members: ids })).toMatchObject({ status: "applied", order: ids, error: null });
+  expect(left()).toBe(true);
+  expect(focusing(inner)).toEqual([]);
+  expect(userTab(state)).toBe("w2:t1");
+});
+test("a failed layout whose user leaves the tab before the panes go back puts them back without --focus", () => {
+  const ids = ["w1:p1", "w1:p2", "w1:p3", "w1:p4"], state = simTab(ids);
+  state.tabs[0]!.focused = ids[2]!;
+  let failed = false;
+  const { run, inner, left } = leavesMidway(state, a => a[1] === "move" && a.includes("--tab"), { failOn: a => {
+    if (!failed && a[1] === "move" && a.includes("--tab")) { failed = true; return true; } return false;
+  } });
+  const outcome = applyLayout(run, { layout: "main-columns", main: ids[0]! });
+  expect(failed).toBe(true); expect(left()).toBe(true);
+  expect(outcome).toMatchObject({ status: "failed", stranded: [], order: ids });
+  expect(outcome.restored).toContain(ids[2]!);
+  expect(focusing(inner)).toEqual([]);
+  expect(userTab(state)).toBe("w2:t1");
 });
 test("[REQ-435] TEST-2309 splitting repeatedly from main reverses start order, unlike last-family splitting", () => {
   const run = simRunner(simTab(["w1:p1"])), created: string[] = ["w1:p1"];

@@ -116,13 +116,14 @@ These hold from now until the final report, including every phase of the workflo
    | You start waiting on a session, a pull request or a release | `dep add session:<name>`, `dep add pr:<full PR URL> --note "<who merges it>"`, `dep add release:"<artifact> <version>" --note "<who ships it>"`; then tell that session once, by SendMessage, with your session name |
    | It arrives | `dep done <the same kind:ref>`; `dep drop` when it stops mattering |
    | You cannot go on without the user | `block "<what you need>"`, then `unblock` once answered |
-   | You start or stop using a shared environment (the workbook's "Shared environments") | `hold "<what>"`, `release "<what>"`. A notice: never wait on another session's hold. Before a deploy or apply there, ask the owner of one already running |
+   | You start or stop using a shared environment (the workbook's "Shared environments") | `hold "<environment>: <what>"`, `release` with the same text. One live session holds a name (the text before the colon) at a time. Exit 5 names the holder: `dep add session:<holder>`, one SendMessage to the holder, and go on; or `hold ... --wait`. A gone session's hold does not block |
    | After the final report | `done` |
 
    Run one `orch-state` call at a time, never in the background.
 6. **Tracker text names a pull request by its full URL**, never a bare `PR #N`.
-7. **Nobody waits by default.** Only Request changes blocks your merge, and a hold is a
-   notice. When you clear what another session waits on, tell it by SendMessage at once.
+7. **Nobody waits by default.** Only Request changes blocks your merge, and a refused hold
+   is a dependency to record, not a wait. When you clear what another session waits on,
+   a released hold included, tell it by SendMessage at once.
 
 ## Starting a child
 
@@ -134,7 +135,9 @@ bun --env-file=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/ticket-ref.ts" '<ticket-
 
 **Colour** by kind of work: bug red, feature green, improvement blue.
 
-**The prompt** is one line with no line breaks: `/orchestrator:child <id> <url> — ` and then:
+**The prompt** is one line with no line breaks, of any length. A prompt over 600 characters
+is moved into a brief file by the script, which types only the part before " — ", so keep
+that part short. It is `/orchestrator:child <id> <url> — ` and then:
 
 1. The workflow: `dev:fix` for a bug, `dev:dev` for a feature or improvement, `dev:debug`
    when the cause is unknown.
@@ -235,6 +238,7 @@ because a worktree guard refuses that word in a heredoc.
 | Exit | Do |
 |---|---|
 | 0 | Run `orch-state dep add session:<name>` and go on |
+| 1 naming the paste limit | The prompt has no `/orchestrator:child <id> <url> — ` head, or the head is too long. Nothing was typed. Fix the prompt and run `prompt` again |
 | 4 | `status:"working"`: `child-pane list`, then try once more. Otherwise `read`; try once more only if the prompt is not on screen |
 | 7 | Step 3 |
 | 8 | **Never type the prompt again.** `inInput:true`: send one `--key enter`, then `list` (working or done means it was taken). `inInput:false`: `read` and tell the user what it shows |
@@ -324,4 +328,7 @@ proven and how, what is not and where it was recorded, and which child panes are
 every line of the progress table, say whether it is done, moved (to which ticket), or dropped
 by the user. For every child worktree, say whether it was removed (merged proven, and how) or
 kept; name each kept one with its worktree path, branch and last commit, and why it was kept.
-Removing a kept worktree needs the user's yes. Then run `orch-state done`.
+Then run `orch-state done`. 24 hours after it, once this session has ended, the cleanup
+removes this worktree, its branch and its record if the worktree is clean and its work is
+proven merged into `origin/<default>`; otherwise it keeps them and logs why. Removing a kept
+worktree by hand still needs the user's yes.

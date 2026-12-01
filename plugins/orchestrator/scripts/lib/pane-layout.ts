@@ -58,7 +58,7 @@ export interface LayoutRequest {
   panes: readonly string[];
   /** Default: the first pane; for *-mirrored: the last pane. */
   main?: string;
-  /** The tab's focused pane; its replay Move gets focus:true. */
+  /** The pane to focus as it is replayed; its Move gets focus:true. null or absent: no Move focuses. */
   focused?: string | null;
   /** main-columns floor for the main pane's share, default 0.3, in (0,1). */
   mainMin?: number;
@@ -329,6 +329,15 @@ export function parsePaneLayout(stdout: string): PaneLayoutView | null {
     zoomed: layout.zoomed === true,
     panes,
   };
+}
+
+/** Parses `herdr tab get <tab>` stdout: whether the tab is the one the user is looking at
+ *  (`.result.tab.focused`). null when the answer is not that shape. Never throws. */
+export function parseTabFocused(stdout: string): boolean | null {
+  const root = parseJson(stdout);
+  if (!isRecord(root) || !isRecord(root.result) || !isRecord(root.result.tab)) return null;
+  const focused = root.result.tab.focused;
+  return typeof focused === "boolean" ? focused : null;
 }
 
 /** Parses `herdr pane list` stdout. null when not JSON, when `.result.panes` is not an array,

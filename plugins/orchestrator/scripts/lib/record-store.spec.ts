@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync, existsSync, utimesSync, rmSync, openSync, closeSync, fstatSync, statSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, utimesSync, rmSync, openSync, closeSync, fstatSync, statSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
   readRecord, readIdentity, readProgress, ownedKey, aliasKey, writableKey, readClaim,
   bindSession, updateProgress, writeClaim, fillTicket, prune, ownPid, identityLive,
-  claudeConfigDirOf, pruneNow, type BindInput,
+  claudeConfigDirOf, pruneNow, liveHolders, takeHold, holdLockPath, identityLiveIn, type BindInput,
 } from "./record-store";
-import { parseRecord, renderTasksTable } from "./state-core";
-import { sandbox, actualStart, ancestor, runBun, spawnEval, collect, script, type Sandbox } from "./process-testdata";
+import { parseRecord, renderTasksTable, type OrchestratorIdentity } from "./state-core";
+import { sandbox, actualStart, ancestor, runBun, spawnBun, spawnEval, collect, script, type Sandbox } from "./process-testdata";
 import { identity, progress, claim, NOW, START, LATER_START, MANAGER, CHILD, SELF, PRODUCT, taskRows } from "../../tests/testdata";
 
 const spaces: Sandbox[] = [];
@@ -25,6 +25,16 @@ const ownIdentity = (s: Sandbox) => {
 };
 const idPath = (s: Sandbox, key = MANAGER) => join(s.ctx.stateDir, "sessions", key + ".json");
 const progPath = (s: Sandbox, key = MANAGER) => join(s.ctx.stateDir, "progress", key + ".json");
+/** Every file under `dir` with its mtime and contents, sorted. */
+function stateListing(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    out.push(`${path} ${statSync(path).mtimeMs} ${readFileSync(path, "utf8")}`);
+  }
+  return out.sort();
+}
 
 test("[REQ-433] TEST-2901 prune distinguishes owned panes, orphan panes, old tmp and prompt files and permanent config", () => {
   const s = space(), now = Date.now(), hour = 3600_000, day = 24 * hour;
@@ -40,7 +50,7 @@ test("[REQ-433] TEST-2901 prune distinguishes owned panes, orphan panes, old tmp
   for (const [path, age] of [[temp, hour + 1000], [oldPrompt, day + 1000], [config, 10 * day], [freshTemp, hour - 1000], [freshPrompt, day - 1000]] as const)
     utimesSync(path, new Date(now - age), new Date(now - age));
   const r = prune(s.ctx, { days: 7, now });
-  expect(r).toEqual({ records: [], aliases: 0, claims: 0, temps: 1, panes: 1, prompts: 1 });
+  expect(r).toEqual({ records: [], aliases: [], claims: [], temps: ["panes/orphan.tmp"], panes: ["l-000000000099"], prompts: ["old.txt"] });
   for (const path of [keep, freshTemp, freshPrompt, config]) expect(readFileSync(path, "utf8")).toBe("original");
   for (const path of [orphan, temp, oldPrompt]) expect(existsSync(path)).toBe(false);
 });
@@ -337,7 +347,7 @@ describe("atomic storage and command protocol [R1.4, R1.8; §6 Store]", () => {
     writeFileSync(oldTemp, "partial"); writeFileSync(newTemp, "partial");
     utimesSync(oldTemp, new Date(now - 3600_001), new Date(now - 3600_001));
     const r = prune(s.ctx, { days: 7, now });
-    expect(r).toEqual({ records: [CHILD], aliases: 2, claims: 1, temps: 1, panes: 0, prompts: 0 });
+    expect(r).toEqual({ records: [CHILD], aliases: ["dead0001", "old00001"], claims: ["l-oldclaim1"], temps: ["progress/old.tmp"], panes: [], prompts: [] });
     expect(existsSync(idPath(s))).toBe(true);
     expect(existsSync(progPath(s))).toBe(true);
     expect(existsSync(idPath(s, CHILD))).toBe(false);
@@ -346,6 +356,85 @@ describe("atomic storage and command protocol [R1.4, R1.8; §6 Store]", () => {
     expect(existsSync(newTemp)).toBe(true);
     expect(existsSync(oldTemp)).toBe(false);
     expect(readClaim(s.ctx, "l-newclaim1")).not.toBeNull();
+  });
+
+  test("prune removes an alias that names no record, with no record deleted in the same run", () => {
+    const s = space(), now = Date.now(), hour = 3600_000;
+    s.alias("orphan01", "l-000000009f00");
+    s.alias("garbage1", "not a key");
+    for (const id of ["orphan01", "garbage1"]) utimesSync(join(s.ctx.stateDir, "by-session", id), new Date(now - hour - 1000), new Date(now - hour - 1000));
+    const r = prune(s.ctx, { days: 7, now });
+    expect(r.records).toEqual([]);
+    expect(r.aliases).toEqual(["garbage1", "orphan01"]);
+    expect(existsSync(join(s.ctx.stateDir, "by-session", "orphan01"))).toBe(false);
+  });
+
+  test("prune keeps a fresh alias with no record: a bind may be writing it", () => {
+    const s = space(), now = Date.now();
+    s.alias("orphan02", "l-000000009f01");
+    utimesSync(join(s.ctx.stateDir, "by-session", "orphan02"), new Date(now - 3500_000), new Date(now - 3500_000));
+    expect(prune(s.ctx, { days: 7, now }).aliases).toEqual([]);
+    expect(aliasKey(s.ctx, "orphan02")).toBe("l-000000009f01");
+  });
+
+  test("prune keeps the aliases of a kept record, however old", () => {
+    const s = space(), now = Date.now(), day = 24 * 3600_000;
+    s.identity(identity({ previousIds: ["prev0001"], pid: null, procStart: null, updatedAt: now - day }));
+    s.alias(SELF, MANAGER); s.alias("prev0001", MANAGER);
+    for (const id of [SELF, "prev0001"]) utimesSync(join(s.ctx.stateDir, "by-session", id), new Date(now - 30 * day), new Date(now - 30 * day));
+    const r = prune(s.ctx, { days: 7, now });
+    expect(r).toMatchObject({ records: [], aliases: [] });
+    expect(aliasKey(s.ctx, SELF)).toBe(MANAGER);
+    expect(aliasKey(s.ctx, "prev0001")).toBe(MANAGER);
+  });
+
+  test("prune asks the liveness it is given, so a caller with one ps snapshot decides", () => {
+    const s = space(), now = Date.now(), day = 24 * 3600_000;
+    s.identity(identity({ pid: null, procStart: null, updatedAt: now - 9 * day }));
+    expect(prune(s.ctx, { days: 7, now, live: () => true }).records).toEqual([]);
+    expect(prune(s.ctx, { days: 7, now, live: () => false }).records).toEqual([MANAGER]);
+  });
+
+  test("a dry prune returns what a real prune removes, and removes nothing", () => {
+    const s = space(), now = Date.now(), hour = 3600_000, day = 24 * hour;
+    for (const dir of ["panes", "prompts"]) mkdirSync(join(s.ctx.stateDir, dir), { recursive: true });
+    const old = identity({ key: CHILD, sessionId: "dead0001", previousIds: ["old00001"], pid: null, procStart: null, updatedAt: now - 9 * day });
+    s.identity(old); s.progress(progress({ key: CHILD, updatedAt: old.updatedAt }));
+    s.alias("dead0001", CHILD); s.alias("old00001", CHILD);
+    writeFileSync(join(s.ctx.stateDir, "panes", CHILD + ".json"), "{}");
+    s.alias("orphan01", "l-000000009f00");
+    s.claim(claim({ key: "l-oldclaim1", createdAt: now - day - 1 }));
+    const files = {
+      orphanAlias: join(s.ctx.stateDir, "by-session", "orphan01"),
+      temp: join(s.ctx.stateDir, "progress", "old.tmp"),
+      prompt: join(s.ctx.stateDir, "prompts", "old.txt"),
+    };
+    writeFileSync(files.temp, "partial"); writeFileSync(files.prompt, "prompt");
+    for (const [path, age] of [[files.orphanAlias, hour + 1000], [files.temp, hour + 1000], [files.prompt, day + 1000]] as const)
+      utimesSync(path, new Date(now - age), new Date(now - age));
+    const snapshot = () => stateListing(s.ctx.stateDir);
+    const before = snapshot();
+
+    const dry = prune(s.ctx, { days: 7, now, live: () => false, dryRun: true });
+    expect(snapshot()).toEqual(before);
+    expect(dry).toEqual({
+      records: [CHILD], aliases: ["dead0001", "old00001", "orphan01"], claims: ["l-oldclaim1"],
+      temps: ["progress/old.tmp"], panes: [CHILD], prompts: ["old.txt"],
+    });
+    expect(prune(s.ctx, { days: 7, now, live: () => false })).toEqual(dry);
+    expect(snapshot()).not.toEqual(before);
+  });
+
+  test("identityLiveIn reads liveness from one ps snapshot", () => {
+    const s = space();
+    const recorded = identity({ pid: 4242, procStart: START });
+    expect(identityLiveIn(s.ctx, recorded, new Map([[4242, START]]))).toBe(true);
+    expect(identityLiveIn(s.ctx, recorded, new Map([[4242, LATER_START]]))).toBe(false);
+    expect(identityLiveIn(s.ctx, recorded, new Map())).toBe(false);
+    const unrecorded = identity({ pid: null, procStart: null });
+    writeFileSync(join(s.ctx.claudeConfigDir, "sessions", "5151.json"), JSON.stringify({ pid: 5151, procStart: START, sessionId: SELF }));
+    expect(identityLiveIn(s.ctx, unrecorded, new Map([[5151, START]]))).toBe(true);
+    expect(identityLiveIn(s.ctx, unrecorded, new Map())).toBe(false);
   });
 
   test("[REQ-4, REQ-8, REQ-16] TEST-809 orch-state prune compares stored dates against the prune clock", async () => {
@@ -423,5 +512,305 @@ describe("prune clock from the environment [R1.4; record-store contract]", () =>
 
   test("[REQ-4, REQ-8, REQ-16] TEST-808 only ORCHESTRATOR_PRUNE_NOW is read, never another clock-like variable", () => {
     realClock({ NOW: String(NOW), ORCHESTRATOR_NOW: String(NOW), PRUNE_NOW: String(NOW) });
+  });
+});
+
+describe("exclusive holds", () => {
+  const OTHER = "l-000000000004";
+  const HOLDER_ID = "holder01";
+  // The test runner is a real process with a real start time, so a record bound to it is live.
+  const liveIdentity = (patch: Partial<OrchestratorIdentity>) =>
+    identity({ pid: process.pid, procStart: actualStart(process.pid), ...patch });
+  // No incarnation and no Claude Code session file: never live.
+  const goneIdentity = (patch: Partial<OrchestratorIdentity>) => identity({ pid: null, procStart: null, ...patch });
+  const holder = (s: Sandbox, live: boolean, holds: { what: string; since: number }[], patch: Partial<OrchestratorIdentity> = {}) => {
+    const i = (live ? liveIdentity : goneIdentity)({ key: CHILD, sessionId: HOLDER_ID, role: "child", name: "api-child", parent: MANAGER, ...patch });
+    s.identity(i);
+    s.progress(progress({ key: i.key, holds, rev: 1, updatedAt: NOW }));
+    return i;
+  };
+  // The caller of the CLI: owns MANAGER, and has no live incarnation, so its process may write.
+  const caller = (s: Sandbox, holds: { what: string; since: number }[] = []) => {
+    const i = goneIdentity({});
+    s.identity(i); s.alias(SELF, MANAGER);
+    s.progress(progress({ holds, rev: 3, updatedAt: NOW }));
+    return i;
+  };
+  const clock = (start = NOW) => { let t = start; return () => t++; };
+  const fixed = (t = NOW) => () => t;
+
+  describe("liveHolders and takeHold", () => {
+    test("liveHolders splits the other holders of a name in the product into live and gone", () => {
+      const s = space();
+      const self = caller(s, [{ what: "dev cloud: mine", since: NOW - 9 }]);
+      holder(s, true, [{ what: "Dev Cloud: apply", since: NOW - 5 }, { what: "Dev cloud: second", since: NOW - 7 }]);
+      const gone = goneIdentity({ key: OTHER, sessionId: "gone0001", role: "child", name: "old-child" });
+      s.identity(gone); s.progress(progress({ key: OTHER, holds: [{ what: "dev cloud: old", since: NOW - 100 }] }));
+      const elsewhere = liveIdentity({ key: "l-000000000005", sessionId: "else0001", product: PRODUCT + "-other" });
+      s.identity(elsewhere); s.progress(progress({ key: elsewhere.key, holds: [{ what: "dev cloud: there", since: NOW - 200 }] }));
+      const unrelated = liveIdentity({ key: "l-000000000006", sessionId: "unrel001" });
+      s.identity(unrelated); s.progress(progress({ key: unrelated.key, holds: [{ what: "staging: tests", since: NOW - 300 }] }));
+      const r = liveHolders(s.ctx, self, "dev cloud");
+      expect(r.live).toEqual([{ key: CHILD, name: "api-child", role: "child", sessionId: HOLDER_ID, what: "Dev cloud: second", since: NOW - 7 }]);
+      expect(r.gone).toEqual([{ key: OTHER, name: "old-child", role: "child", sessionId: "gone0001", what: "dev cloud: old", since: NOW - 100 }]);
+    });
+
+    test("takeHold refuses while a live session of the product holds the name, and writes nothing", () => {
+      const s = space();
+      const self = caller(s);
+      holder(s, true, [{ what: "dev cloud: support Slack secrets, targeted apply", since: NOW - 5 }]);
+      const before = readFileSync(progPath(s), "utf8");
+      const r = takeHold(s.ctx, self, "Dev  Cloud: deploy", clock());
+      expect(r).toEqual({ ok: false, holder: { key: CHILD, name: "api-child", role: "child", sessionId: HOLDER_ID, what: "dev cloud: support Slack secrets, targeted apply", since: NOW - 5 }, withdrawn: false });
+      expect(readFileSync(progPath(s), "utf8")).toBe(before);
+    });
+
+    test("takeHold grants a name held only by a session that is gone, and names it", () => {
+      const s = space();
+      const self = caller(s);
+      holder(s, false, [{ what: "dev cloud: old", since: NOW - 5 }]);
+      const r = takeHold(s.ctx, self, "dev cloud: new", fixed());
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(r.gone.map(g => g.key)).toEqual([CHILD]);
+      expect(readProgress(s.ctx, MANAGER).holds).toEqual([{ what: "dev cloud: new", since: NOW }]);
+    });
+
+    test("takeHold of a text the session already holds is a no-op, even while another live session holds the name", () => {
+      const s = space();
+      const self = caller(s, [{ what: "dev cloud: mine", since: NOW - 50 }]);
+      holder(s, true, [{ what: "dev cloud: theirs", since: NOW - 5 }]);
+      const before = readFileSync(progPath(s), "utf8");
+      const r = takeHold(s.ctx, self, "dev cloud: mine", fixed());
+      expect(r).toMatchObject({ ok: true, gone: [] });
+      expect(readFileSync(progPath(s), "utf8")).toBe(before);
+    });
+
+    test("takeHold adds a second entry under a name the session holds alone", () => {
+      const s = space();
+      const self = caller(s, [{ what: "dev cloud: first", since: NOW - 50 }]);
+      expect(takeHold(s.ctx, self, "dev cloud: second", fixed()).ok).toBe(true);
+      expect(readProgress(s.ctx, MANAGER).holds.map(h => h.what)).toEqual(["dev cloud: first", "dev cloud: second"]);
+    });
+
+    test("the tie-break is since, then key: with equal since the larger key withdraws its own entry", () => {
+      const s = space();
+      // The caller is CHILD here, the competitor MANAGER: MANAGER sorts first.
+      const self = liveIdentity({ key: CHILD, sessionId: "caller01", role: "child", name: "late-child" });
+      s.identity(self); s.progress(progress({ key: CHILD }));
+      s.identity(liveIdentity({ key: MANAGER, sessionId: "rival001", name: "rival" }));
+      const r = takeHold(s.ctx, self, "dev cloud: mine", fixed(), {
+        beforeVerify: () => s.progress(progress({ key: MANAGER, holds: [{ what: "dev cloud: theirs", since: NOW }] })),
+      });
+      expect(r).toEqual({ ok: false, holder: { key: MANAGER, name: "rival", role: "manager", sessionId: "rival001", what: "dev cloud: theirs", since: NOW }, withdrawn: true });
+      expect(readProgress(s.ctx, CHILD).holds).toEqual([]);
+    });
+
+    test("the tie-break is since, then key: with equal since the smaller key keeps its entry", () => {
+      const s = space();
+      const self = liveIdentity({ key: MANAGER, sessionId: "caller01" });
+      s.identity(self); s.progress(progress({ key: MANAGER }));
+      s.identity(liveIdentity({ key: CHILD, sessionId: "rival001", role: "child", name: "rival" }));
+      const r = takeHold(s.ctx, self, "dev cloud: mine", fixed(), {
+        beforeVerify: () => s.progress(progress({ key: CHILD, holds: [{ what: "dev cloud: theirs", since: NOW }] })),
+      });
+      expect(r.ok).toBe(true);
+      expect(readProgress(s.ctx, MANAGER).holds).toEqual([{ what: "dev cloud: mine", since: NOW, pid: self.pid ?? undefined, procStart: self.procStart }]);
+    });
+
+    test("the tie-break is since first: an earlier since wins over a smaller key", () => {
+      const s = space();
+      const self = liveIdentity({ key: MANAGER, sessionId: "caller01" });
+      s.identity(self); s.progress(progress({ key: MANAGER }));
+      s.identity(liveIdentity({ key: CHILD, sessionId: "rival001", role: "child", name: "rival" }));
+      const r = takeHold(s.ctx, self, "dev cloud: mine", fixed(NOW + 1), {
+        beforeVerify: () => s.progress(progress({ key: CHILD, holds: [{ what: "dev cloud: theirs", since: NOW }] })),
+      });
+      expect(r).toMatchObject({ ok: false, holder: { key: CHILD } });
+      expect(readProgress(s.ctx, MANAGER).holds).toEqual([]);
+    });
+
+    test("a session that reads its clock before a rival publishes, and publishes after, still leaves one holder", () => {
+      const s = space();
+      const a = liveIdentity({ key: MANAGER, sessionId: "first001", name: "first" });
+      const b = liveIdentity({ key: CHILD, sessionId: "second01", role: "child", name: "second" });
+      for (const i of [a, b]) { s.identity(i); s.progress(progress({ key: i.key })); }
+      let paused = false;
+      // a reads its clock, then pauses before it writes; b checks, writes and verifies in that pause.
+      const aClock = () => {
+        if (!paused) {
+          paused = true;
+          try { takeHold(s.ctx, b, "dev cloud: b", () => NOW + 1, { lockWaitMs: 50 }); } catch { /* refused while a holds the name's lock */ }
+        }
+        return NOW;
+      };
+      takeHold(s.ctx, a, "dev cloud: a", aClock);
+      const holders = [MANAGER, CHILD].filter(k => readProgress(s.ctx, k).holds.length > 0);
+      expect(holders).toHaveLength(1);
+    });
+
+    test("a hold an earlier process of a resumed session took neither blocks others nor is renewed by a repeat", () => {
+      const s = space();
+      // b took the name while a was gone; a then resumed under a new process.
+      const a = liveIdentity({ key: MANAGER, sessionId: "first001", name: "resumed" });
+      const b = liveIdentity({ key: CHILD, sessionId: "second01", role: "child", name: "taker" });
+      s.identity(a); s.identity(b);
+      s.progress(progress({ key: MANAGER, holds: [{ what: "dev cloud: a", since: NOW - 100, pid: 999_999, procStart: START }] }));
+      s.progress(progress({ key: CHILD, holds: [{ what: "dev cloud: b", since: NOW - 50, pid: process.pid, procStart: b.procStart }] }));
+      expect(takeHold(s.ctx, a, "dev cloud: a", fixed())).toMatchObject({ ok: false, holder: { key: CHILD } });
+      expect(liveHolders(s.ctx, b, "dev cloud").live).toEqual([]);
+    });
+
+    for (const [first, second] of [[MANAGER, CHILD], [CHILD, MANAGER]] as const) {
+      test(`two sessions holding at the same instant leave one holder (${first} checks first)`, () => {
+        const s = space();
+        const a = liveIdentity({ key: first, sessionId: "first001", name: "first" });
+        const b = liveIdentity({ key: second, sessionId: "second01", name: "second" });
+        for (const i of [a, b]) { s.identity(i); s.progress(progress({ key: i.key })); }
+        const time = clock();
+        let inner: unknown = null;
+        // a checks and finds nothing; b tries in that gap and waits on the name's lock, which a holds.
+        const outer = takeHold(s.ctx, a, "dev cloud: a", time, {
+          afterCheck: () => { try { inner = takeHold(s.ctx, b, "dev cloud: b", time, { lockWaitMs: 50 }); } catch (err) { inner = err; } },
+        });
+        expect(inner).toBeInstanceOf(Error);
+        expect(String(inner)).toContain("another session is taking a hold on \"dev cloud\"");
+        expect(outer).toMatchObject({ ok: true });
+        const holders = [first, second].filter(k => readProgress(s.ctx, k).holds.length > 0);
+        expect(holders).toEqual([first]);
+      });
+    }
+
+    test("the name's lock is freed after every hold, so a later taker is answered at once", () => {
+      const s = space();
+      const self = caller(s);
+      holder(s, true, [{ what: "dev cloud: theirs", since: NOW - 5 }]);
+      expect(takeHold(s.ctx, self, "dev cloud: mine", fixed()).ok).toBe(false);
+      expect(existsSync(holdLockPath(s.ctx, self.product, "dev cloud"))).toBe(false);
+      expect(takeHold(s.ctx, self, "staging: x", fixed()).ok).toBe(true);
+      expect(existsSync(holdLockPath(s.ctx, self.product, "staging"))).toBe(false);
+    });
+  });
+
+  describe("orch-state hold", () => {
+    const run = (s: Sandbox, args: string[]) => runBun(s, "scripts/orch-state.ts", args, "", { CLAUDE_CODE_SESSION_ID: SELF });
+
+    test("hold is refused while a live session of the product holds the name", async () => {
+      const s = space();
+      caller(s);
+      holder(s, true, [{ what: "dev cloud: support Slack secrets, targeted apply", since: NOW - 5 }]);
+      const before = readFileSync(progPath(s), "utf8");
+      const r = await run(s, ["hold", "dev cloud: deploy"]);
+      expect(r.code).toBe(5);
+      expect(r.stderr).toContain(`"dev cloud" is held by api-child (child, record ${CHILD}, session ${HOLDER_ID}) since 2026-11-08T12:39:29Z`);
+      expect(r.stderr).toContain('"dev cloud: support Slack secrets, targeted apply"');
+      expect(r.stderr).toMatch(/Nothing was written/);
+      expect(r.stderr).toMatch(/--wait/);
+      expect(JSON.parse(r.stdout)).toMatchObject({
+        ok: false, key: MANAGER, sessionId: SELF,
+        held: { name: "dev cloud", what: "dev cloud: support Slack secrets, targeted apply", since: NOW - 5, by: { key: CHILD, name: "api-child", role: "child", sessionId: HOLDER_ID } },
+      });
+      expect(readFileSync(progPath(s), "utf8")).toBe(before);
+    });
+
+    test("hold with different text after the colon is still refused", async () => {
+      const s = space();
+      caller(s);
+      holder(s, true, [{ what: "dev cloud: abc-7 data keys, task role policy apply", since: NOW - 5 }]);
+      const before = readFileSync(progPath(s), "utf8");
+      const r = await run(s, ["hold", "DEV  Cloud : support AppSync applies 1 and 2"]);
+      expect(r.code).toBe(5);
+      expect(r.stderr).toContain("api-child");
+      expect(readFileSync(progPath(s), "utf8")).toBe(before);
+    });
+
+    test("a hold of a session that is gone does not block", async () => {
+      const s = space();
+      caller(s);
+      holder(s, false, [{ what: "dev cloud: old apply", since: NOW - 5 }]);
+      const r = await run(s, ["hold", "dev cloud: deploy"]);
+      expect(r.code).toBe(0);
+      expect(r.stderr).toContain('orch-state: note: "dev cloud" is also held by api-child, which is gone');
+      expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, key: MANAGER });
+      expect(readProgress(s.ctx, MANAGER).holds.map(h => h.what)).toEqual(["dev cloud: deploy"]);
+    });
+
+    test("a hold in another product does not block", async () => {
+      const s = space();
+      caller(s);
+      holder(s, true, [{ what: "dev cloud: there", since: NOW - 5 }], { product: PRODUCT + "-other" });
+      const r = await run(s, ["hold", "dev cloud: here"]);
+      expect(r.code).toBe(0);
+      expect(r.stderr).toBe("");
+      expect(readProgress(s.ctx, MANAGER).holds.map(h => h.what)).toEqual(["dev cloud: here"]);
+    });
+
+    test("holding the same text twice is idempotent, even while another live session holds the name", async () => {
+      const s = space();
+      caller(s, [{ what: "dev cloud: mine", since: NOW - 50 }]);
+      holder(s, true, [{ what: "dev cloud: theirs", since: NOW - 5 }]);
+      const r = await run(s, ["hold", "dev cloud: mine"]);
+      expect(r.code).toBe(0);
+      expect(readProgress(s.ctx, MANAGER).holds).toEqual([{ what: "dev cloud: mine", since: NOW - 50 }]);
+    });
+
+    test("a session may hold a second entry under a name it already holds alone", async () => {
+      const s = space();
+      caller(s, [{ what: "dev cloud: first", since: NOW - 50 }]);
+      const r = await run(s, ["hold", "dev cloud: second"]);
+      expect(r.code).toBe(0);
+      expect(readProgress(s.ctx, MANAGER).holds.map(h => h.what)).toEqual(["dev cloud: first", "dev cloud: second"]);
+    });
+
+    test("hold --wait is granted once the holder releases", async () => {
+      const s = space();
+      caller(s);
+      holder(s, true, [{ what: "dev cloud: theirs", since: NOW - 5 }]);
+      const started = Date.now();
+      const p = spawnBun(s, "scripts/orch-state.ts", ["hold", "dev cloud: mine", "--wait", "--timeout", "30"], { CLAUDE_CODE_SESSION_ID: SELF });
+      const done = collect(p, "", 40_000);
+      await Bun.sleep(1500);
+      expect(readProgress(s.ctx, MANAGER).holds).toEqual([]);
+      s.progress(progress({ key: CHILD, holds: [], rev: 2, updatedAt: NOW }));
+      const r = await done;
+      expect(r.code).toBe(0);
+      expect(Date.now() - started).toBeLessThan(15_000);
+      expect(readProgress(s.ctx, MANAGER).holds.map(h => h.what)).toEqual(["dev cloud: mine"]);
+    }, 45_000);
+
+    test("hold --wait times out with exit 5", async () => {
+      const s = space();
+      caller(s);
+      holder(s, true, [{ what: "dev cloud: theirs", since: NOW - 5 }]);
+      const before = readFileSync(progPath(s), "utf8");
+      const r = await run(s, ["hold", "dev cloud: mine", "--wait", "--timeout", "1"]);
+      expect(r.code).toBe(5);
+      expect(r.stderr).toContain("api-child");
+      expect(r.stderr).toContain("waited 1 s");
+      expect(readFileSync(progPath(s), "utf8")).toBe(before);
+    }, 20_000);
+
+    test("hold rejects a bad --timeout and a --timeout without --wait", async () => {
+      const s = space();
+      caller(s);
+      expect((await run(s, ["hold", "dev cloud: mine", "--wait", "--timeout", "soon"])).code).toBe(1);
+      expect((await run(s, ["hold", "dev cloud: mine", "--timeout", "5"])).code).toBe(1);
+    });
+
+    test("release and block are unchanged", async () => {
+      const s = space();
+      caller(s, [{ what: "dev cloud: mine", since: NOW - 50 }]);
+      holder(s, true, [{ what: "dev cloud: theirs", since: NOW - 5 }]);
+      const theirs = readFileSync(progPath(s, CHILD), "utf8");
+      let r = await run(s, ["release", "dev cloud: mine"]);
+      expect(r.code).toBe(0);
+      expect(readProgress(s.ctx, MANAGER).holds).toEqual([]);
+      r = await run(s, ["release", "never held"]);
+      expect(r.code).toBe(0);
+      r = await run(s, ["block", "dev cloud: choose a slot"]);
+      expect(r.code).toBe(0);
+      expect(readProgress(s.ctx, MANAGER).blocked?.reason).toBe("dev cloud: choose a slot");
+      expect(readFileSync(progPath(s, CHILD), "utf8")).toBe(theirs);
+    });
   });
 });

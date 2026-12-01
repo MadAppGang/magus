@@ -1,7 +1,47 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseChildPaneArgs, SEND_KEYS, MAX_ENDED, parsePanesFile, serializePanesFile, reconcile, familyOf, parseSlotRegistry, occupantOf, shellInForeground, alternationRegex, parseAgentInfo, type PaneEntry, type PanesFile } from "./child-pane-core";
+import { parseChildPaneArgs, SEND_KEYS, MAX_ENDED, parsePanesFile, serializePanesFile, reconcile, familyOf, parseSlotRegistry, occupantOf, shellInForeground, alternationRegex, parseAgentInfo, INLINE_PROMPT_LIMIT, briefPathFor, claimBriefPath, inlinePrompt, type PaneEntry, type PanesFile } from "./child-pane-core";
+
+const HEAD = "/orchestrator:child ABC-1 https://example.test/ABC-1";
+const BRIEF = "/state/prompts/child-one.brief.txt";
+test("inlinePrompt types a prompt at or under the limit unchanged", () => {
+  expect(INLINE_PROMPT_LIMIT).toBeLessThan(800);
+  for (const text of ["report", `${HEAD} — do the part`, "x".repeat(INLINE_PROMPT_LIMIT)]) {
+    expect(inlinePrompt(text, BRIEF)).toEqual({ ok: true, line: text, brief: null });
+  }
+});
+test("inlinePrompt moves a long prompt into a brief and types its head and the brief's path", () => {
+  const text = `${HEAD} — ${"part of the job, ".repeat(100)}`;
+  expect(text.length).toBeGreaterThan(1_500);
+  const r = inlinePrompt(text, BRIEF);
+  expect(r).toEqual({ ok: true, line: `${HEAD} — Your brief is in ${BRIEF}; read it before anything else.`, brief: text });
+  if (r.ok) expect(r.line.length).toBeLessThanOrEqual(INLINE_PROMPT_LIMIT);
+});
+test("inlinePrompt refuses a long prompt with no ' — ' head", () => {
+  const r = inlinePrompt("x".repeat(INLINE_PROMPT_LIMIT + 1), BRIEF);
+  expect(r.ok).toBe(false);
+  if (!r.ok) expect(r.error).toContain(`${INLINE_PROMPT_LIMIT + 1} characters`);
+});
+test("inlinePrompt refuses a long prompt whose short line would still be over the limit", () => {
+  const r = inlinePrompt(`${HEAD} ${"y".repeat(INLINE_PROMPT_LIMIT)} — the rest`, BRIEF);
+  expect(r.ok).toBe(false);
+  if (!r.ok) expect(r.error).toContain("still");
+});
+test("briefPathFor names <state dir>/prompts/<name>.<epoch ms>[-<attempt>].brief.txt, one name per delivery", () => {
+  expect(briefPathFor("/state", "child-one", 1_700_000_000_000)).toBe("/state/prompts/child-one.1700000000000.brief.txt");
+  expect(briefPathFor("/state", "child-one", 1_700_000_000_000, 2)).toBe("/state/prompts/child-one.1700000000000-2.brief.txt");
+  expect(briefPathFor("/state", "child-one", 1_700_000_000_001)).not.toBe(briefPathFor("/state", "child-one", 1_700_000_000_000));
+});
+test("claimBriefPath takes the first name nobody holds and never hands out a taken one", () => {
+  const taken = new Set(["/state/prompts/child-one.5.brief.txt", "/state/prompts/child-one.5-1.brief.txt"]);
+  const tried: string[] = [];
+  const create = (path: string) => { tried.push(path); if (taken.has(path)) return false; taken.add(path); return true; };
+  expect(claimBriefPath("/state", "child-one", 5, create)).toBe("/state/prompts/child-one.5-2.brief.txt");
+  expect(tried).toEqual(["/state/prompts/child-one.5.brief.txt", "/state/prompts/child-one.5-1.brief.txt", "/state/prompts/child-one.5-2.brief.txt"]);
+  expect(claimBriefPath("/state", "child-one", 5, create)).toBe("/state/prompts/child-one.5-3.brief.txt");
+  expect(claimBriefPath("/state", "child-one", 5, () => false, 3)).toBeNull();
+});
 
 export const entry = (patch: Partial<PaneEntry> = {}): PaneEntry => ({ pane: "w1:p2", terminal: "term_2", name: "child-one", claim: "l-000000000003", dir: join(import.meta.dir, "testdata"), line: "launch child-one green", openedAt: 100, ...patch });
 const file = (patch: Partial<PanesFile> = {}): PanesFile => ({ schema: 1, mux: "herdr", manager: "l-000000000002", main: "w1:p1", mainTerminal: "term_1", children: [entry()], ended: [], ...patch });

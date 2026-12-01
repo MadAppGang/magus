@@ -12,14 +12,37 @@
 //   dep drop <kind>:<ref>
 //   block "<reason>"          the session needs the user
 //   unblock
-//   hold "<what>"             the session holds a shared environment
+//   hold "<what>" [--wait [--timeout 90]]
+//                             the session holds a shared environment. The name
+//                             is the text before the first colon ("dev cloud:
+//                             apply" holds "dev cloud"); while a live session of
+//                             the same product holds that name, the hold is
+//                             refused with exit 5. --wait retries every 5 s for
+//                             --timeout seconds. A gone session's hold never
+//                             refuses.
 //   release "<what>"
 //   done                      after the final report
 //   show [--table]            print the record (or its task table)
-//   prune [--days 7]          delete records gone for that long, old claims and temp files
+//   prune [--days 7]          delete records gone for that long (never one whose
+//                             worktree is still on disk), aliases naming no
+//                             record, old claims and temp files; each removal is
+//                             a line in cleanup.log
+//   cleanup [--dry-run] [--json] [--background]
+//                             remove what ended sessions left behind: a clean,
+//                             merged worktree, its branch and its record, then
+//                             prune. Every action is a line in cleanup.log.
+//                             --dry-run prints WOULD REMOVE / WOULD KEEP and
+//                             writes nothing anywhere; a branch only a content
+//                             merge could prove is WOULD CHECK, since that
+//                             proof writes objects. --json prints the report as
+//                             JSON (ok: false when an item FAILED);
+//                             --background (started by the SessionStart hook)
+//                             prints nothing, runs at most every 15 minutes,
+//                             and always exits 0. A run that finds another
+//                             cleanup holding the lock does nothing.
 //
-// The session is CLAUDE_CODE_SESSION_ID. Every verb but register, show and
-// prune works on the record this session owns. Run one call at a time, never
+// The session is CLAUDE_CODE_SESSION_ID. Every verb but register, show, prune
+// and cleanup works on the record this session owns. Run one call at a time, never
 // in the background: each file has one writer, and one session's calls must
 // not overlap.
 //
@@ -40,12 +63,19 @@
 //   2  no session id (CLAUDE_CODE_SESSION_ID unset)
 //   3  this session owns no record (run the role skill, or register --role <role>),
 //      or another live process holds the record under the same session id
-//   4  the write failed; the message names the path
+//   4  the write failed; the message names the path. cleanup (not
+//      --background): an item FAILED, so something it set out to read or
+//      remove was not; the FAILED lines say what
+//   5  hold only: a live session of the product holds that name. stderr names
+//      the holder; the JSON line has ok: false and `held` { name, what, since,
+//      by { key, name, role, sessionId } }
 
 import { homedir } from "node:os";
 import {
   type BindResult,
+  type HoldClaim,
   type StoreContext,
+  type TakeHold,
   bindSession,
   claudeConfigDirOf,
   fillTicket,
@@ -53,8 +83,10 @@ import {
   ownedKey,
   prune,
   pruneNow,
+  readIdentity,
   readRecord,
   safeCwd,
+  takeHold,
   updateProgress,
   writableKey,
 } from "./lib/record-store.ts";
@@ -62,6 +94,7 @@ import {
   type OrchestratorOp,
   type OrchestratorRecord,
   type OrchestratorTask,
+  holdName,
   isRole,
   normaliseTicketId,
   parseDepSpec,
@@ -69,6 +102,8 @@ import {
   renderTasksTable,
 } from "./lib/state-core.ts";
 import { repoFromRemoteUrl } from "./lib/ticket.ts";
+import { appendCleanupLog, cleanupLockPath, pruneItems, runCleanup, systemDeps } from "./lib/cleanup.ts";
+import { cleanupLine } from "./lib/ended.ts";
 import { herdrIdsOf } from "./lib/herdr-meta.ts";
 import { type HerdrOutcome, publishRecord } from "./lib/herdr-publish.ts";
 import { recordMuxOf, sessionMuxNow } from "./lib/mux/session.ts";
@@ -78,6 +113,10 @@ const EXIT_BAD_INPUT = 1;
 const EXIT_NO_SESSION = 2;
 const EXIT_NOT_OWNED = 3;
 const EXIT_WRITE_FAILED = 4;
+const EXIT_HELD = 5;
+
+const HOLD_WAIT_DEFAULT_S = 90;
+const HOLD_WAIT_POLL_MS = 5_000;
 
 /** Same shape the launcher accepts for `--ticket`. */
 const TICKET_RE = /^[A-Za-z0-9#][A-Za-z0-9/#._-]{0,79}$/;
@@ -336,14 +375,86 @@ function dep(argv: readonly string[]): void {
   else writeOp({ op: "dep-drop", kind, ref });
 }
 
-function textVerb(verb: "block" | "hold" | "release", argv: readonly string[]): void {
+function textVerb(verb: "block" | "release", argv: readonly string[]): void {
   const parsed = parseFlags(argv, []);
   const [text] = exactPositional(parsed, 1, `${verb} "<text>"`);
   const value = (text ?? "").trim();
   if (value === "") die(EXIT_BAD_INPUT, `${verb} needs a non-empty text`);
   if (verb === "block") writeOp({ op: "block", reason: value });
-  else if (verb === "hold") writeOp({ op: "hold", what: value });
   else writeOp({ op: "release", what: value });
+}
+
+function isoSeconds(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function holderLabel(holder: HoldClaim): string {
+  return holder.name ?? holder.key;
+}
+
+/**
+ * Takes a hold on a shared environment for the record this session owns. The
+ * hold's name is the text before its first colon; while a live session of the
+ * same product holds that name, the hold is refused with exit 5 and the holder
+ * is named. With --wait, the same attempt repeats every 5 s until it is granted
+ * or --timeout seconds (default 90) have passed.
+ */
+async function holdVerb(argv: readonly string[]): Promise<void> {
+  const parsed = parseFlags(argv, ["timeout"], ["wait"]);
+  const usage = 'hold "<what>" [--wait [--timeout <seconds>]]';
+  const [text] = exactPositional(parsed, 1, usage);
+  const what = (text ?? "").trim();
+  if (what === "") die(EXIT_BAD_INPUT, "hold needs a non-empty text");
+  const wait = parsed.booleans.has("wait");
+  const timeoutText = parsed.flags.get("timeout");
+  if (timeoutText !== undefined && !wait) die(EXIT_BAD_INPUT, `--timeout needs --wait; usage: ${usage}`);
+  const timeoutS = Number(timeoutText ?? HOLD_WAIT_DEFAULT_S);
+  if (!/^\d+$/.test(timeoutText ?? String(HOLD_WAIT_DEFAULT_S)) || !Number.isSafeInteger(timeoutS)) {
+    die(EXIT_BAD_INPUT, `invalid --timeout ${JSON.stringify(timeoutText)}: whole seconds`);
+  }
+
+  const sessionId = sessionIdOrExit();
+  const ctx = storeContext();
+  const key = ownedOrExit(ctx, sessionId);
+  const self = readIdentity(ctx, key);
+  if (self === null) die(EXIT_NOT_OWNED, `record ${key} has no readable identity`);
+  const name = holdName(what);
+  const started = Date.now();
+
+  for (;;) {
+    let taken: TakeHold;
+    try {
+      taken = takeHold(ctx, self, what, Date.now);
+    } catch (err) {
+      writeFailed(err);
+    }
+    if (taken.ok) {
+      for (const gone of taken.gone) console.error(`orch-state: note: ${JSON.stringify(name)} is also held by ${holderLabel(gone)}, which is gone`);
+      const record = readRecord(ctx, key);
+      emit(result(key, sessionId, record, false, publish(record)));
+      return;
+    }
+    const remainingMs = started + timeoutS * 1000 - Date.now();
+    if (wait && remainingMs > 0) {
+      await Bun.sleep(Math.min(HOLD_WAIT_POLL_MS, remainingMs));
+      continue;
+    }
+    const holder = taken.holder;
+    const record = readRecord(ctx, key);
+    emit({
+      ...result(key, sessionId, record, false),
+      ok: false,
+      held: { name, what: holder.what, since: holder.since, by: { key: holder.key, name: holder.name, role: holder.role, sessionId: holder.sessionId } },
+    });
+    die(
+      EXIT_HELD,
+      `${JSON.stringify(name)} is held by ${holderLabel(holder)} (${holder.role}, record ${holder.key}, session ${holder.sessionId}) ` +
+        `since ${isoSeconds(holder.since)}: ${JSON.stringify(holder.what)}. ` +
+        (taken.withdrawn ? "That session took it first, so this hold was taken back. " : "Nothing was written. ") +
+        "Ask that session by SendMessage, or run hold with --wait" +
+        (wait ? `; waited ${timeoutS} s` : ""),
+    );
+  }
 }
 
 function bareVerb(verb: "unblock" | "done", argv: readonly string[]): void {
@@ -371,13 +482,52 @@ function pruneVerb(argv: readonly string[]): void {
   const days = Number(daysText);
   if (!/^\d+(\.\d+)?$/.test(daysText) || !Number.isFinite(days)) die(EXIT_BAD_INPUT, `invalid --days ${JSON.stringify(daysText)}`);
   const ctx = storeContext();
-  const pruned = prune(ctx, { days, now: pruneNow(process.env) });
+  const now = pruneNow(process.env);
+  const pruned = prune(ctx, { days, now });
+  const log = appendCleanupLog(ctx);
+  for (const item of pruneItems(pruned)) log(cleanupLine(now, item.action, item.kind, item.target, item.why));
   emit({ ok: true, pruned });
+}
+
+/**
+ * Removes what ended sessions left behind (see `lib/cleanup.ts`). --dry-run
+ * prints what a real run would do and changes nothing. --background is what
+ * the SessionStart hook starts: silent, spaced by the stamp, exit 0 always.
+ */
+function cleanupVerb(argv: readonly string[]): void {
+  const parsed = parseFlags(argv, [], ["dry-run", "json", "background"]);
+  exactPositional(parsed, 0, "cleanup [--dry-run] [--json] [--background]");
+  const dryRun = parsed.booleans.has("dry-run");
+  const background = parsed.booleans.has("background");
+  if (dryRun && background) die(EXIT_BAD_INPUT, "--background never runs dry: use one of --dry-run and --background");
+
+  if (background) {
+    try {
+      const home = process.env.HOME || homedir();
+      const ctx: StoreContext = { stateDir: stateDir(process.env, home), claudeConfigDir: claudeConfigDirOf(process.env, home) };
+      runCleanup(ctx, { dryRun: false, background: true }, systemDeps(ctx, process.env, () => pruneNow(process.env)));
+    } catch {
+      // Nothing to log to when the state dir itself is unusable; the hook never waits on this process.
+    }
+    return;
+  }
+
+  const ctx = storeContext();
+  const report = runCleanup(ctx, { dryRun, background: false }, systemDeps(ctx, process.env, () => pruneNow(process.env)));
+  if (report.status === "busy") console.error(`orch-state: another cleanup is running (it holds ${cleanupLockPath(ctx)}); nothing was done`);
+  const failed = report.items.filter((item) => item.action === "FAILED").length;
+  if (parsed.booleans.has("json")) {
+    emit({ ok: failed === 0, status: report.status, dryRun: report.dryRun, items: report.items });
+  } else {
+    const dryAction = { REMOVED: "WOULD REMOVE", KEPT: "WOULD KEEP", CHECK: "WOULD CHECK", FAILED: "FAILED" } as const;
+    for (const item of report.items) console.log(`${dryRun ? dryAction[item.action] : item.action} ${item.kind} ${item.target}: ${item.why}`);
+  }
+  if (failed > 0) die(EXIT_WRITE_FAILED, `${failed} cleanup ${failed === 1 ? "action" : "actions"} failed; see the FAILED ${failed === 1 ? "line" : "lines"}`);
 }
 
 // --- entry --------------------------------------------------------------------------------
 
-const VERBS = "register tasks dep block unblock hold release done show prune";
+const VERBS = "register tasks dep block unblock hold release done show prune cleanup";
 
 async function main(argv: readonly string[]): Promise<void> {
   const [verb, ...rest] = argv;
@@ -389,9 +539,10 @@ async function main(argv: readonly string[]): Promise<void> {
     case "dep":
       return dep(rest);
     case "block":
-    case "hold":
     case "release":
       return textVerb(verb, rest);
+    case "hold":
+      return holdVerb(rest);
     case "unblock":
     case "done":
       return bareVerb(verb, rest);
@@ -399,6 +550,8 @@ async function main(argv: readonly string[]): Promise<void> {
       return show(rest);
     case "prune":
       return pruneVerb(rest);
+    case "cleanup":
+      return cleanupVerb(rest);
     default:
       die(EXIT_BAD_INPUT, verb === undefined ? `a verb is required; one of: ${VERBS}` : `unknown verb ${JSON.stringify(verb)}; one of: ${VERBS}`);
   }

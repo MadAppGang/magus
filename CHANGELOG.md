@@ -4,6 +4,40 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [orchestrator 0.8.0] - 2026-12-01
+
+### Added
+
+- **Ended ticket sessions are cleaned up by themselves.** The SessionStart hook starts
+  `orch-state cleanup` in the background at most every 15 minutes. It removes the worktree
+  of an ended manager or child with a plain `git worktree remove`, deletes its branch when
+  the branch is proven merged, and removes its records, with one line per removal in
+  `cleanup.log` in the state directory. A worktree with uncommitted, untracked or unmerged
+  work, a live process, a live lock, or an ignored file outside the rebuildable list
+  (`node_modules`, `.mnemex`, `ai-docs/sessions`, build output) is kept and reported.
+  A session that said `done` stays resumable for 24 hours. `orch-state cleanup --dry-run`
+  lists what a run would remove and writes nothing; `ORCHESTRATOR_CLEANUP=off` turns the
+  automatic run off. The rule is in the README section "Ended sessions".
+
+### Changed
+
+- **`orch-state hold` is exclusive.** The name is the text before the first colon. A name
+  that a live session holds exits 5 and names the holder; a gone session's hold does not
+  block. `--wait [--timeout <s>]` waits for the name.
+- **A child prompt over 600 characters goes to a brief file.** Claude Code takes typed input
+  over about 800 characters as a paste, and a pasted `/orchestrator:child` never ran. The
+  script now types only the short command line with the brief's path.
+
+### Fixed
+
+- Under herdr the launcher logged `FAILED` for a prompt that reached the session, and
+  `child-pane read` of a working child failed: herdr refuses a long read while the agent
+  works. Both now read the visible screen. The launcher also waits up to 30 s for the
+  session to be idle before it types, and logs `TIMEOUT` without typing when it stays busy.
+- Laying out child panes no longer moves focus while you are in another tab.
+
+---
+
 ## [claudish 2.18.4] - 2026-12-01
 
 ### Changed

@@ -34,13 +34,21 @@
 // session file tied to the pane by process; until that file exists, the agent
 // reads as `starting`, which no wait target but the pane itself reaches.
 //
+// `prompt` types a prompt of up to 600 characters as it is. A longer one is
+// written, once, to a file of its own, <state dir>/prompts/<child name>.<epoch
+// ms>.brief.txt (named in the answer as "brief"), and only its head, the text
+// before its first " — ", is typed with the brief's path: Claude Code takes long
+// typed input as a paste and runs no slash command from it. A later delivery
+// never replaces a brief the child has not read yet.
+//
 // Output: one JSON document on stdout (plain text for a successful `read`); a
 // failure is { "error": "<sentence>", … }.
 //
 // Exit codes:
 //   0   done (for open and close, also when the layout was refused or failed with nothing stranded)
 //   1   bad input, a multiplexer error, the registry could not be read or written, a shell never ready,
-//       a claim expired, a registry of the other multiplexer, `wait --until done` under tmux
+//       a claim expired, a registry of the other multiplexer, `wait --until done` under tmux,
+//       prompt: a prompt over 600 characters with no "<command> — " head, or a head too long to type
 //   2   open: the checkout is off its default branch
 //   3   open: the worktree exists, or a live child already has that name
 //   4   wait, prompt: timeout
@@ -57,11 +65,11 @@
 //   14  the layout left a pane outside the tab; layout.error names the command that puts it back
 //   15  layout: refused for panes the orchestrator did not open
 
-import { mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type Multiplexer, NOT_IN_A_MULTIPLEXER, resolveHerdrBin } from "../hooks/lib/mux-core.ts";
-import { MAX_ENDED, type ChildPaneCommand, type Occupant, type PaneEntry, type PanesFile, familyOf, occupantOf, parseChildPaneArgs, parsePanesFile, reconcile, serializePanesFile } from "./lib/child-pane-core.ts";
+import { MAX_ENDED, type ChildPaneCommand, type Occupant, type PaneEntry, type PanesFile, BRIEF_ATTEMPTS, briefPathFor, claimBriefPath, familyOf, inlinePrompt, occupantOf, parseChildPaneArgs, parsePanesFile, reconcile, serializePanesFile } from "./lib/child-pane-core.ts";
 import { herdrRunner } from "./lib/herdr-cli.ts";
 import { type AgentSeen, type Family, type LayoutOutcome, type PaneIO, paneIO } from "./lib/mux/io.ts";
 import { sessionMuxNow } from "./lib/mux/session.ts";
@@ -736,14 +744,45 @@ function awaitRest(s: Session, entry: PaneEntry): void {
 
 const DELIVERY_OUTCOMES: Readonly<Record<number, string>> = { 0: "sent", 4: "timeout", 5: "gone", 7: "untrusted", 8: "not-sent" };
 
+/** Writes `text` to `path` only when nothing is there yet; false when the name is taken. */
+function createOnce(path: string, text: string): boolean {
+  try {
+    writeFileSync(path, text, { flag: "wx" });
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw err;
+  }
+}
+
 function prompt(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "prompt" }>): Outcome {
   const { entry } = readChild(s, cmd.pane);
   const { pane } = entry;
   const { text, owned } = readPrompt(s, cmd.promptFile);
+  // Checked against the longest name this delivery can get, so the line still fits once the file is claimed.
+  const checked = inlinePrompt(text, briefPathFor(s.ctx.stateDir, entry.name, Date.now(), BRIEF_ATTEMPTS));
+  if (!checked.ok) throw new CliExit(EXIT_ERROR, `${checked.error}; nothing was typed`, { pane });
   awaitRest(s, entry);
 
+  // The child reads its brief after the prompt is sent, so the file stays; prune removes it after 24 h.
+  let briefPath: string | null = null;
+  let typed = checked.line;
+  if (checked.brief !== null) {
+    const brief = checked.brief;
+    try {
+      mkdirSync(join(s.ctx.stateDir, "prompts"), { recursive: true });
+      briefPath = claimBriefPath(s.ctx.stateDir, entry.name, Date.now(), path => createOnce(path, brief));
+    } catch (err) {
+      throw new CliExit(EXIT_ERROR, `could not write a brief for ${entry.name}: ${String(err)}; nothing was typed`, { pane });
+    }
+    if (briefPath === null) throw new CliExit(EXIT_ERROR, `every brief name for ${entry.name} was taken; nothing was typed`, { pane });
+    const inline = inlinePrompt(text, briefPath);
+    if (!inline.ok) throw new CliExit(EXIT_ERROR, `${inline.error}; nothing was typed`, { pane });
+    typed = inline.line;
+  }
+
   const log = join(s.ctx.stateDir, "ticket-window.log");
-  const p = Bun.spawnSync(deliverArgv(s, entry, text), { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: DELIVER_TIMEOUT_MS });
+  const p = Bun.spawnSync(deliverArgv(s, entry, typed), { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: DELIVER_TIMEOUT_MS });
   const code = p.exitedDueToTimeout === true ? EXIT_TIMEOUT : (p.exitCode ?? EXIT_ERROR);
   const outcome = DELIVERY_OUTCOMES[code];
   if (outcome === undefined) throw new CliExit(EXIT_ERROR, `delivery failed: ${p.stderr.toString().trim() || `exit ${code}`}`, { pane });
@@ -751,11 +790,11 @@ function prompt(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "prompt" }>): 
   let inInput: boolean | null = null;
   if (outcome === "not-sent") {
     const screen = s.io.read(pane, { lines: SCREEN_LINES, source: "recent" });
-    inInput = screen.ok ? promptStillInInput(screen.text, text) : null;
+    inInput = screen.ok ? promptStillInInput(screen.text, typed) : null;
   }
   // Neither outcome is ever typed again; any other keeps the file for a retry.
-  if (owned !== null && (outcome === "sent" || outcome === "not-sent")) rmSync(owned, { force: true });
-  const view: Record<string, unknown> = { pane, outcome, inInput, log };
+  if (owned !== null && owned !== briefPath && (outcome === "sent" || outcome === "not-sent")) rmSync(owned, { force: true });
+  const view: Record<string, unknown> = { pane, outcome, inInput, log, ...(briefPath !== null ? { brief: briefPath } : {}) };
   if (code !== 0) view.error = `the prompt was not delivered: ${outcome}`;
   return { code, view };
 }

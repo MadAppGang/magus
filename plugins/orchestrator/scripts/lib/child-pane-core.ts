@@ -3,6 +3,7 @@
 // pane. No IO: nothing here reads the clock, the environment, the filesystem or
 // a multiplexer.
 
+import { join } from "node:path";
 import type { Multiplexer } from "../../hooks/lib/mux-core.ts";
 import { type LivePanes, isRecord, parseJson } from "./pane-layout.ts";
 import { type Colour, parseArgs } from "./window.ts";
@@ -412,4 +413,54 @@ export function parseAgentInfo(answer: unknown): { agent: string; session: strin
     session: typeof value === "string" && value !== "" ? value : null,
     status: typeof info.agent_status === "string" && info.agent_status !== "" ? info.agent_status : null,
   };
+}
+
+/**
+ * Claude Code takes typed input of more than 800 characters as a paste, and a
+ * message that starts inside a paste never runs as a slash command. The margin
+ * keeps a typed line clear of that limit if it moves a little.
+ */
+export const INLINE_PROMPT_LIMIT = 600;
+
+/** How many names `claimBriefPath` tries for one delivery before it gives up. */
+export const BRIEF_ATTEMPTS = 100;
+
+/**
+ * Where a prompt too long to type is written for the child to read:
+ * `<state dir>/prompts/<name>.<epoch ms>.brief.txt`, with `-<attempt>` after
+ * the time when an earlier attempt's name was taken. Each delivery gets its own
+ * file, so a brief the child has not read yet is never replaced.
+ */
+export function briefPathFor(stateDir: string, name: string, at: number, attempt = 0): string {
+  return join(stateDir, "prompts", `${name}.${attempt === 0 ? at : `${at}-${attempt}`}.brief.txt`);
+}
+
+/**
+ * The first brief path for this delivery that `create` made. `create` must make
+ * the file only when nothing is there and say whether it did, so two deliveries
+ * can never share a file. Null when every attempt was taken.
+ */
+export function claimBriefPath(stateDir: string, name: string, at: number, create: (path: string) => boolean, attempts = BRIEF_ATTEMPTS): string | null {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const path = briefPathFor(stateDir, name, at, attempt);
+    if (create(path)) return path;
+  }
+  return null;
+}
+
+/**
+ * The line to type for `text`. A prompt within `limit` is typed as it is. A
+ * longer one goes whole into the brief at `briefPath`, and the line keeps the
+ * prompt's head (the text before its first " — ", the command and its
+ * arguments) and names the brief. Refused when there is no head, or the line
+ * would still be over `limit`.
+ */
+export function inlinePrompt(text: string, briefPath: string, limit = INLINE_PROMPT_LIMIT): { ok: true; line: string; brief: string | null } | { ok: false; error: string } {
+  if (text.length <= limit) return { ok: true, line: text, brief: null };
+  const paste = `the prompt is ${text.length} characters; Claude Code takes more than 800 typed characters as a paste and runs no slash command from it`;
+  const cut = text.indexOf(" — ");
+  if (cut <= 0) return { ok: false, error: `${paste}. Start it with the command and its arguments, then " — " and the brief, so the brief can go to a file` };
+  const line = `${text.slice(0, cut)} — Your brief is in ${briefPath}; read it before anything else.`;
+  if (line.length > limit) return { ok: false, error: `${paste}, and with the brief moved to a file the line is still ${line.length} characters, over ${limit}. Shorten the text before " — "` };
+  return { ok: true, line, brief: text };
 }

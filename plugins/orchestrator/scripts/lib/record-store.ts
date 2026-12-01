@@ -12,7 +12,8 @@
 // Every write goes to `<file>.<pid>.<rand>.tmp` and is renamed over the file,
 // so a reader always sees a whole file. A file that must be created exactly
 // once (a claim's record, a triage key) is published with `linkSync`, which
-// fails when the file exists. There is no lock.
+// fails when the file exists. No lock guards a record's files; lock
+// directories (`tryLock`) serialise only a hold on one name and the cleanup.
 //
 // Ownership: a record is owned by the session whose id equals its identity's
 // `sessionId`. Liveness is by the recorded incarnation (pid + procStart),
@@ -21,9 +22,12 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { worktreeRootOf } from "./ended.ts";
+import { lockIsStale } from "./window.ts";
 import {
   type OrchestratorBindFacts,
+  type OrchestratorHold,
   type OrchestratorClaim,
   type OrchestratorHerdr,
   type OrchestratorIdentity,
@@ -34,6 +38,8 @@ import {
   type OrchestratorRole,
   type OrchestratorTicket,
   applyOp,
+  heldByCurrent,
+  holdName,
   isFamilyKey,
   isSessionId,
   mergeRecord,
@@ -162,6 +168,69 @@ export function awaitLockHandOver(lock: string, waitMs: number): boolean {
     if (Date.now() >= deadline) return false;
     Bun.sleepSync(LOCK_HAND_OVER_POLL_MS);
   }
+}
+
+/** A takeover directory older than this belongs to a taker that died mid-takeover. */
+const TAKEOVER_STALE_MS = 60_000;
+
+function lockIsDead(lock: string): boolean {
+  return lockIsStale({ infoText: readText(join(lock, "info.json")), lockMtimeMs: mtimeMs(lock), now: Date.now(), pidAlive });
+}
+
+/** Creates `dir` (the atomic step); false when it exists. Throws on any other failure. */
+function mkdirExclusive(dir: string): boolean {
+  try {
+    mkdirSync(dir);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw err;
+  }
+}
+
+/**
+ * Takes a lock directory without waiting, naming this process in its
+ * `info.json`. A lock whose holder is gone (`lockIsStale`) is taken over; the
+ * takeover is a check followed by a replace, so it runs under a second
+ * directory, `<lock>.takeover`, which one taker at a time holds: two takers
+ * of one dead lock never both win. False when the lock is busy.
+ * `steps.beforeTakeover` runs once the lock was judged dead, for tests.
+ */
+export function tryLock(lock: string, name: string, steps: { beforeTakeover?: () => void } = {}): boolean {
+  mkdirSync(dirname(lock), { recursive: true });
+  const take = (): boolean => {
+    if (!mkdirExclusive(lock)) return false;
+    writeAtomic(join(lock, "info.json"), JSON.stringify({ pid: process.pid, name, since: Date.now() }));
+    return true;
+  };
+  if (take()) return true;
+  if (!lockIsDead(lock)) return false;
+  const takeover = `${lock}.takeover`;
+  if (!mkdirExclusive(takeover)) {
+    const m = mtimeMs(takeover);
+    if (m !== null && Date.now() - m < TAKEOVER_STALE_MS) return false;
+    rmSync(takeover, { recursive: true, force: true });
+    if (!mkdirExclusive(takeover)) return false;
+  }
+  try {
+    steps.beforeTakeover?.();
+    // Judged again under the takeover: another taker may have replaced it in between.
+    if (!lockIsDead(lock)) return false;
+    rmSync(lock, { recursive: true, force: true });
+    return take();
+  } finally {
+    rmSync(takeover, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Frees a lock this process holds: only when its `info.json` names this
+ * process. A lock that names another process, or whose `info.json` is not
+ * written yet (another taker between its `mkdir` and its write), is left alone.
+ */
+export function freeLock(lock: string): void {
+  if (lockHolderPid(lock) !== process.pid) return;
+  rmSync(lock, { recursive: true, force: true });
 }
 
 /**
@@ -351,6 +420,22 @@ export function identityLive(ctx: StoreContext, identity: OrchestratorIdentity, 
     const file = readSessionFile(join(dir, name));
     if (file === null || file.pid === exceptPid) continue;
     if (file.sessionId === identity.sessionId && incarnationLive(file.pid, file.procStart)) return true;
+  }
+  return false;
+}
+
+/**
+ * `identityLive` answered from one `ps` snapshot (`parsePsStarts` of
+ * `psAllArgv`) instead of a `ps` call per record. A pid absent from the
+ * snapshot is not running.
+ */
+export function identityLiveIn(ctx: StoreContext, identity: OrchestratorIdentity, starts: ReadonlyMap<number, string>): boolean {
+  if (identity.pid !== null && identity.procStart !== null) return sameProcess(identity.procStart, starts.get(identity.pid) ?? null);
+  const dir = join(ctx.claudeConfigDir, "sessions");
+  for (const name of listDir(dir)) {
+    if (!/^\d+\.json$/.test(name)) continue;
+    const file = readSessionFile(join(dir, name));
+    if (file !== null && file.sessionId === identity.sessionId && sameProcess(file.procStart, starts.get(file.pid) ?? null)) return true;
   }
   return false;
 }
@@ -585,9 +670,118 @@ export function fillTicket(ctx: StoreContext, identity: OrchestratorIdentity, ti
   return next;
 }
 
+// --- holds ------------------------------------------------------------------------
+
+/** Another session's hold on a name: its record and its earliest entry under that name. */
+export type HoldClaim = { key: string; name: string | null; role: OrchestratorRole; sessionId: string; what: string; since: number };
+
+/**
+ * The other records of `self`'s product that hold `name` (`holdName`), one claim
+ * each, split by whether the hold is live: the record's session is live and
+ * the hold was taken by the process it runs in now (`heldByCurrent`). A hold
+ * an earlier process of a resumed session took is `gone` until that session
+ * takes it again. Liveness is asked only of the records that hold the name.
+ */
+export function liveHolders(ctx: StoreContext, self: OrchestratorIdentity, name: string): { live: HoldClaim[]; gone: HoldClaim[] } {
+  const live: HoldClaim[] = [];
+  const gone: HoldClaim[] = [];
+  const earliestOf = (holds: OrchestratorHold[]) => holds.reduce<OrchestratorHold | null>((a, h) => (a === null || h.since < a.since ? h : a), null);
+  for (const identity of listIdentities(ctx)) {
+    if (identity.key === self.key || identity.product !== self.product) continue;
+    const named = readProgress(ctx, identity.key).holds.filter((hold) => holdName(hold.what) === name);
+    if (named.length === 0) continue;
+    const claimOf = (hold: OrchestratorHold): HoldClaim => ({ key: identity.key, name: identity.name, role: identity.role, sessionId: identity.sessionId, what: hold.what, since: hold.since });
+    const current = earliestOf(named.filter((hold) => heldByCurrent(identity, hold)));
+    if (current !== null && identityLive(ctx, identity)) live.push(claimOf(current));
+    else gone.push(claimOf(earliestOf(named) as OrchestratorHold));
+  }
+  return { live: live.sort(holdOrder), gone: gone.sort(holdOrder) };
+}
+
+/** Where `takeHold` serialises the holds of one name in one product. */
+export function holdLockPath(ctx: StoreContext, product: string, name: string): string {
+  return join(ctx.stateDir, "locks", `hold-${createHash("sha256").update(`${product}\0${name}`).digest("hex").slice(0, 24)}`);
+}
+
+const HOLD_LOCK_WAIT_MS = 5_000;
+const HOLD_LOCK_POLL_MS = 25;
+
+/** Earlier `since` first; equal `since` by key. The first claim of a name wins it. */
+function holdOrder(a: { since: number; key: string }, b: { since: number; key: string }): number {
+  return a.since - b.since || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+}
+
+/** On a refusal, `withdrawn` says the entry was written and then taken back at the verify. */
+export type TakeHold = { ok: true; progress: OrchestratorProgress; gone: HoldClaim[] } | { ok: false; holder: HoldClaim; withdrawn: boolean };
+
+/**
+ * Points between the steps of `takeHold`, for driving an interleaving in
+ * tests, and how long to wait for the name's lock (default 5 s).
+ */
+export type TakeHoldSteps = { afterCheck?: () => void; beforeVerify?: () => void; lockWaitMs?: number };
+
+/**
+ * Adds the hold `what` to `self`'s own progress unless a live session of the
+ * same product holds its name. No other session's file is written:
+ *
+ * 1. A text `self`'s current process already holds is a no-op: nothing is
+ *    checked or written. The same text taken by an earlier process of a
+ *    resumed session is taken again, through the steps below.
+ * 2. Take the lock of the name (`holdLockPath`), waiting up to
+ *    `steps.lockWaitMs`; every taker of the name runs steps 3 to 5 under it,
+ *    one at a time.
+ * 3. Check: a live holder of the name refuses, and nothing is written.
+ * 4. Write the hold to `self`'s own progress with `self`'s incarnation,
+ *    stamped with `clock()`.
+ * 5. Verify: read the others again. When a live holder now sorts before the
+ *    new entry by `(since, key)`, `self` withdraws its entry from its own file
+ *    and is refused, naming that holder.
+ *
+ * The verify is a second guard behind the lock, for a taker that bypassed it.
+ * Holders that are not live never refuse; they come back in `gone`. Throws
+ * when a write fails, or when the lock stays busy for the whole wait.
+ */
+export function takeHold(ctx: StoreContext, self: OrchestratorIdentity, what: string, clock: () => number, steps: TakeHoldSteps = {}): TakeHold {
+  const own = readProgress(ctx, self.key);
+  if (own.holds.some((h) => h.what === what && heldByCurrent(self, h))) return { ok: true, progress: own, gone: [] };
+  const name = holdName(what);
+
+  const lock = holdLockPath(ctx, self.product, name);
+  const deadline = Date.now() + (steps.lockWaitMs ?? HOLD_LOCK_WAIT_MS);
+  while (!tryLock(lock, `hold ${self.key}`)) {
+    if (Date.now() >= deadline) throw new Error(`another session is taking a hold on ${JSON.stringify(name)} (it holds ${lock}); try again`);
+    Bun.sleepSync(HOLD_LOCK_POLL_MS);
+  }
+  try {
+    const checked = liveHolders(ctx, self, name);
+    const first = checked.live[0];
+    if (first !== undefined) return { ok: false, holder: first, withdrawn: false };
+    steps.afterCheck?.();
+
+    const incarnation = self.pid === null ? {} : { pid: self.pid, procStart: self.procStart };
+    const written = updateProgress(ctx, self.key, { op: "hold", what, ...incarnation }, clock());
+    const mine = written.holds.find((h) => h.what === what);
+    steps.beforeVerify?.();
+
+    const winner = liveHolders(ctx, self, name).live[0];
+    if (mine !== undefined && winner !== undefined && holdOrder(winner, { since: mine.since, key: self.key }) < 0) {
+      updateProgress(ctx, self.key, { op: "release", what }, clock());
+      return { ok: false, holder: winner, withdrawn: true };
+    }
+    return { ok: true, progress: written, gone: checked.gone };
+  } finally {
+    freeLock(lock);
+  }
+}
+
 // --- prune ------------------------------------------------------------------------
 
-export type PruneResult = { records: string[]; aliases: number; claims: number; temps: number; panes: number; prompts: number };
+/**
+ * What `prune` removed, by name, sorted: record keys, alias session ids, claim
+ * launch ids, temp files as `<dir>/<name>`, pane registry keys and prompt file
+ * names.
+ */
+export type PruneResult = { records: string[]; aliases: string[]; claims: string[]; temps: string[]; panes: string[]; prompts: string[] };
 
 function mtimeMs(path: string): number | null {
   try {
@@ -630,33 +824,63 @@ export function pruneNow(env: NodeJS.ProcessEnv): number {
  * Deletes what no live session needs:
  *
  * - records (both files) whose session is not live and that were not updated
- *   for `days` days, with the aliases that name them;
+ *   for `days` days, except a record whose worktree
+ *   (`<main>/.claude/worktrees/<name>`, at or above its cwd) is still on disk,
+ *   and one `opts.keep` names: a session can be resumed in its worktree for as
+ *   long as both exist, so its record goes only with or after the worktree;
+ * - aliases naming a record deleted in this run, and aliases older than 1 h
+ *   naming a key that has no identity file (bind writes the identity before
+ *   the alias, so such an alias is never a bind in progress);
  * - claims older than 24 h;
  * - child pane registries whose session record is gone;
  * - prompt files older than 24 h;
  * - `*.tmp` leftovers older than 1 h.
  *
- * A record whose session is live is never deleted, whatever its age.
+ * A record whose session is live is never deleted, whatever its age. Liveness
+ * is `opts.live` when given, else `identityLive`.
+ *
+ * With `opts.dryRun` it decides the same way and returns what it would delete,
+ * deleting nothing. A record it would delete counts as already gone, so the
+ * aliases and pane registry that go with it are reported too.
  */
-export function prune(ctx: StoreContext, opts: { days: number; now: number }): PruneResult {
-  const result: PruneResult = { records: [], aliases: 0, claims: 0, temps: 0, panes: 0, prompts: 0 };
+export function prune(
+  ctx: StoreContext,
+  opts: {
+    days: number;
+    now: number;
+    live?: (identity: OrchestratorIdentity) => boolean;
+    keep?: (identity: OrchestratorIdentity) => boolean;
+    dryRun?: boolean;
+  },
+): PruneResult {
+  const result: PruneResult = { records: [], aliases: [], claims: [], temps: [], panes: [], prompts: [] };
   const cutoff = opts.now - opts.days * 86_400_000;
+  const live = opts.live ?? ((identity: OrchestratorIdentity) => identityLive(ctx, identity));
+  const drop = (path: string): boolean => opts.dryRun === true || remove(path);
+  const worktreeOnDisk = (identity: OrchestratorIdentity): boolean => {
+    const root = worktreeRootOf(identity.cwd);
+    return root !== null && existsSync(root);
+  };
 
   for (const identity of listIdentities(ctx)) {
     const updatedAt = Math.max(identity.updatedAt, readProgress(ctx, identity.key).updatedAt);
-    if (updatedAt >= cutoff || identityLive(ctx, identity)) continue;
-    remove(identityPath(ctx, identity.key));
-    remove(progressPath(ctx, identity.key));
+    if (updatedAt >= cutoff || worktreeOnDisk(identity) || opts.keep?.(identity) === true || live(identity)) continue;
+    // A record whose identity file cannot be removed is still there: not reported, and its aliases stay.
+    if (!drop(identityPath(ctx, identity.key))) continue;
+    drop(progressPath(ctx, identity.key));
     result.records.push(identity.key);
   }
-  if (result.records.length > 0) {
-    const gone = new Set(result.records);
-    const aliasDir = join(ctx.stateDir, "by-session");
-    for (const name of listDir(aliasDir)) {
-      if (name.endsWith(".tmp")) continue;
-      const key = readText(join(aliasDir, name))?.trim() ?? "";
-      if (gone.has(key) && remove(join(aliasDir, name))) result.aliases++;
-    }
+
+  const gone = new Set(result.records);
+  const hasRecord = (key: string): boolean => !gone.has(key) && existsSync(identityPath(ctx, key));
+  const aliasDir = join(ctx.stateDir, "by-session");
+  for (const name of listDir(aliasDir)) {
+    if (name.endsWith(".tmp")) continue;
+    const path = join(aliasDir, name);
+    const key = readText(path)?.trim() ?? "";
+    const m = mtimeMs(path);
+    const orphan = !(isFamilyKey(key) && hasRecord(key)) && m !== null && opts.now - m > TMP_MAX_AGE_MS;
+    if ((gone.has(key) || orphan) && drop(path)) result.aliases.push(name);
   }
 
   const claimDir = join(ctx.stateDir, "claims");
@@ -666,20 +890,21 @@ export function prune(ctx: StoreContext, opts: { days: number; now: number }): P
     const text = readText(path);
     const claim = text === null ? null : parseClaim(text);
     const created = claim?.createdAt ?? mtimeMs(path);
-    if (created !== null && opts.now - created > CLAIM_MAX_AGE_MS && remove(path)) result.claims++;
+    if (created !== null && opts.now - created > CLAIM_MAX_AGE_MS && drop(path)) result.claims.push(name.slice(0, -".json".length));
   }
 
   const panesDir = join(ctx.stateDir, "panes");
   for (const name of listDir(panesDir)) {
     if (!name.endsWith(".json")) continue;
-    if (!existsSync(identityPath(ctx, name.slice(0, -".json".length))) && remove(join(panesDir, name))) result.panes++;
+    const key = name.slice(0, -".json".length);
+    if (!hasRecord(key) && drop(join(panesDir, name))) result.panes.push(key);
   }
 
   const promptDir = join(ctx.stateDir, "prompts");
   for (const name of listDir(promptDir)) {
     const path = join(promptDir, name);
     const m = mtimeMs(path);
-    if (m !== null && opts.now - m > PROMPT_MAX_AGE_MS && remove(path)) result.prompts++;
+    if (m !== null && opts.now - m > PROMPT_MAX_AGE_MS && drop(path)) result.prompts.push(name);
   }
 
   for (const sub of ["sessions", "progress", "by-session", "claims", "panes"]) {
@@ -688,8 +913,9 @@ export function prune(ctx: StoreContext, opts: { days: number; now: number }): P
       if (!name.endsWith(".tmp")) continue;
       const path = join(dir, name);
       const m = mtimeMs(path);
-      if (m !== null && opts.now - m > TMP_MAX_AGE_MS && remove(path)) result.temps++;
+      if (m !== null && opts.now - m > TMP_MAX_AGE_MS && drop(path)) result.temps.push(`${sub}/${name}`);
     }
   }
+  for (const list of Object.values(result)) list.sort();
   return result;
 }

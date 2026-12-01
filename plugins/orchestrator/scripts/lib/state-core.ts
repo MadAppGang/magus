@@ -63,7 +63,12 @@ export type OrchestratorDep = {
   doneAt: number | null;
 };
 
-export type OrchestratorHold = { what: string; since: number };
+/**
+ * One hold. `pid` and `procStart` name the process that took it, when the
+ * taker had a recorded incarnation; a hold that names none counts as taken by
+ * whichever process the record is bound to now.
+ */
+export type OrchestratorHold = { what: string; since: number; pid?: number; procStart?: string | null };
 
 /** `<stateDir>/progress/<key>.json`: written only by the owning session's `orch-state` verbs. */
 export type OrchestratorProgress = {
@@ -110,7 +115,7 @@ export type OrchestratorOp =
   | { op: "dep-drop"; kind: OrchestratorDepKind; ref: string }
   | { op: "block"; reason: string }
   | { op: "unblock" }
-  | { op: "hold"; what: string }
+  | { op: "hold"; what: string; pid?: number; procStart?: string | null }
   | { op: "release"; what: string }
   | { op: "done" };
 
@@ -263,7 +268,21 @@ function holdOf(value: unknown): OrchestratorHold | null {
   if (typeof value !== "object" || value === null) return null;
   const h = value as Obj;
   if (typeof h.what !== "string" || !isFiniteNumber(h.since)) return null;
-  return { what: h.what, since: h.since };
+  if (typeof h.pid !== "number" || !Number.isInteger(h.pid) || h.pid <= 0) return { what: h.what, since: h.since };
+  return { what: h.what, since: h.since, pid: h.pid, procStart: stringOrNull(h.procStart) };
+}
+
+/**
+ * Whether `hold` was taken by the process `owner` is bound to now: its
+ * recorded pid and start time are the owner's. A hold that names no process
+ * counts as the owner's. A resumed session runs in a new process, so a hold
+ * an earlier process took is not its own until it takes it again.
+ */
+export function heldByCurrent(owner: Pick<OrchestratorIdentity, "pid" | "procStart">, hold: OrchestratorHold): boolean {
+  if (hold.pid === undefined) return true;
+  if (hold.pid !== owner.pid) return false;
+  const start = hold.procStart ?? null;
+  return start === null ? owner.procStart === null : sameProcess(start, owner.procStart);
 }
 
 function listOf<T>(value: unknown, item: (v: unknown) => T | null): T[] {
@@ -435,7 +454,9 @@ type ProgressFields = Pick<OrchestratorProgress, "rev" | "updatedAt" | "tasks" |
  * - `dep-done` sets `doneAt` on the matching dependency; `dep-drop` removes it.
  *   Neither changes anything else when none matches.
  * - `block` sets `blocked` (a fresh `since`); `unblock` clears it.
- * - `hold` adds a hold unless one with the same text exists; `release` removes it.
+ * - `hold` adds a hold unless one with the same text exists; one with the same
+ *   text taken by another process (`pid`, `procStart`) is replaced, with a new
+ *   `since`. `release` removes it.
  * - `done` sets `state: done` and `doneAt: now`.
  */
 export function applyOp<T extends ProgressFields>(progress: T, op: OrchestratorOp, now: number): T {
@@ -484,10 +505,15 @@ export function applyOp<T extends ProgressFields>(progress: T, op: OrchestratorO
     case "unblock":
       next.blocked = null;
       break;
-    case "hold":
-      if (!next.holds.some((h) => h.what === op.what)) next.holds.push({ what: op.what, since: now });
+    case "hold": {
+      const entry: OrchestratorHold = op.pid === undefined ? { what: op.what, since: now } : { what: op.what, since: now, pid: op.pid, procStart: op.procStart ?? null };
+      const i = next.holds.findIndex((h) => h.what === op.what);
+      const existing = i >= 0 ? next.holds[i] : undefined;
+      if (existing === undefined) next.holds.push(entry);
+      else if ((existing.pid ?? null) !== (op.pid ?? null) || (existing.procStart ?? null) !== (op.procStart ?? null)) next.holds[i] = entry;
       reopen();
       break;
+    }
     case "release":
       next.holds = next.holds.filter((h) => h.what !== op.what);
       break;
@@ -497,6 +523,21 @@ export function applyOp<T extends ProgressFields>(progress: T, op: OrchestratorO
       break;
   }
   return next;
+}
+
+// --- holds ------------------------------------------------------------------------
+
+/**
+ * The name a hold excludes others by: the text before the first colon, trimmed,
+ * with runs of whitespace collapsed to one space, lower-cased. A text with no
+ * colon, or nothing before it, is all name. `"Dev  Cloud: apply"` and
+ * `"dev cloud: release"` share the name `dev cloud`.
+ */
+export function holdName(what: string): string {
+  const normalise = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
+  const colon = what.indexOf(":");
+  const head = colon < 0 ? "" : normalise(what.slice(0, colon));
+  return head === "" ? normalise(what) : head;
 }
 
 // --- dependencies -----------------------------------------------------------------

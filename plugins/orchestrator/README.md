@@ -20,8 +20,8 @@ children, while your attention stays in one place. Triage never splits tickets s
 caps them, or ends a session after one PR to keep them short.
 
 **Sessions do not wait on each other.** A reviewer's "please" never blocks a merge, each
-session ships its own release, a hold on a shared environment is only a notice, and the
-session that clears a wait tells the waiter at once. The rules are in
+session ships its own release, a refused hold on a shared environment names its holder
+instead of making you wait, and the session that clears a wait tells the waiter at once. The rules are in
 `references/three-levels.md`, under "Not waiting on each other".
 
 ## Requirements
@@ -160,7 +160,7 @@ bun scripts/child-pane.ts <command> …
 |---|---|
 | `open --name <slug> --colour <c> [--dir <main checkout>] [--ticket '<id>'] [--ticket-url <url>] [--model M] [--effort E] [--launch <cmd>] [--past-limit] [--no-wait]` | Checks the checkout, opens a pane, lays out the window or tab and types the child's launch line. Takes the checkout's start lock, held until Claude Code is up |
 | `wait --pane <p> [--until up\|detected\|idle\|working\|blocked\|done \| --pattern <text> …] [--timeout-ms N]` | Waits for an agent state or for text on the screen. At most 110 s per call. `done` is herdr's only |
-| `prompt --pane <p> --prompt-file <path\|->` | Delivers a one-line prompt under the same rules as a ticket start. The file must sit outside every checkout |
+| `prompt --pane <p> --prompt-file <path\|->` | Delivers a one-line prompt under the same rules as a ticket start. The file must sit outside every checkout. A prompt over 600 characters is written once, to a file of its own, `prompts/<child name>.<epoch ms>.brief.txt` (with a `-<n>` suffix after the time if that name is taken), and only its head (the text before the first " — ") is typed, with the brief's path. A prompt with no such head, or with a head too long to type, is refused with exit 1 and nothing typed |
 | `send --pane <p> [--text <t> \| --text-file <path\|->] [--key <name>]` | Types into a running agent, or sends one key |
 | `trust --pane <p>` | Types a plain `claude`, to accept the trust dialog |
 | `retype --pane <p>` | Types the child's launch line again |
@@ -182,7 +182,7 @@ status is `starting`.
 | Exit | Meaning |
 |---|---|
 | `0` | Done, including an `open` or `close` whose layout was refused or failed with nothing stranded |
-| `1` | Bad input, a multiplexer error, the registry could not be read or written, a shell never ready, a claim expired, a registry of children opened under the other multiplexer, `wait --until done` under tmux |
+| `1` | Bad input, a multiplexer error, the registry could not be read or written, a shell never ready, a claim expired, a registry of children opened under the other multiplexer, `wait --until done` under tmux, `prompt`: a prompt over 600 characters with no `<command> — ` head, or a head too long to type |
 | `2` | `open`: the checkout is off its default branch |
 | `3` | `open`: the worktree exists, or a live child already has that name |
 | `4` | `wait`, `prompt`: timeout |
@@ -209,7 +209,8 @@ The manager keeps at least 30 % of the width:
 | 3–4 | 33 % | 2 |
 | 5–6 and more | 30 % | 3 and more |
 
-Focus stays where you left it. A re-layout turns zoom off.
+A re-layout gives the focus back to the pane that held it only while you are looking at
+that tab, and it never brings the tab or its workspace to the front. A re-layout turns zoom off.
 
 **Terminal slots.** A visible slot the manager opened in its window or tab joins the layout
 and counts toward the columns, not toward the limit of 10, and it is never typed into or
@@ -308,7 +309,12 @@ set, else in `~/.claude/orchestrator/`:
 | `by-session/<session id>` | The key a session id belongs to, so a resumed session finds its record |
 | `config.json` | The per-user answer to where new ticket windows open. Written only by `orch-config.ts --set`, never pruned |
 | `panes/<key>.json` | A herdr manager's child panes. Written only by `child-pane.ts`; removed with the manager's record |
-| `prompts/` | Prompt files for herdr children. Deleted after delivery; `orch-state prune` removes any older than 24 hours |
+| `prompts/` | Prompt files for herdr children, deleted after delivery, and `<child name>.<epoch ms>.brief.txt` briefs for prompts too long to type, one per delivery, so a later prompt never replaces a brief the child has not read. The briefs are kept for the child to read. `orch-state prune` removes any file older than 24 hours |
+| `cleanup.log` | One line per action of `orch-state cleanup` and `prune`: `<time> REMOVED\|KEPT\|FAILED <kind> <target>: <why>`. Append-only |
+| `cleanup.stamp` | Touched by every cleanup run; the SessionStart hook starts one only when it is older than 15 minutes |
+| `cleanup-state.json` | The reasons each kept worktree was kept last time, so an unchanged one is logged once. Written only by a cleanup run that completed |
+| `locks/cleanup` | Held by the one cleanup that runs; another exits at once, before it reads anything. A lock whose holder died is taken over by one process at a time (`locks/cleanup.takeover`) |
+| `locks/hold-<hash>` | Held for a moment while one session takes a hold on a name, so two sessions never take the same name at once |
 
 `<key>` is the session's family key, which survives `/clear`, a resume and, for triage, a
 restart: `l-<id>` for a launched manager or child, `t-<hash>` for a product's triage,
@@ -321,6 +327,7 @@ screen shows it). The other prompt outcomes:
 
 - `SENT (retyped once: the first copy was dropped)`: the first copy never reached the screen, so it was typed once more.
 - `SENT (unconfirmed)`: the prompt is on screen but Claude Code was not seen starting on it; look at the pane before acting.
+- `TIMEOUT … when the prompt was due`: Claude Code was up but working and did not come to rest within 30 s, so nothing was typed. Check the pane and send the prompt again.
 - `NOT_SENT`: the retyped copy did not land either, and it is never typed a third time; send the prompt by hand.
 - `FAILED`: tmux or herdr gave no usable answer, or a send failed on a pane that is still there. Nothing more is typed and the prompt file is kept; read the pane, then send the prompt again.
 
@@ -371,10 +378,11 @@ bun scripts/orch-state.ts <verb> [flags]
 | `tasks` | replaces the task list with the markdown table on stdin (`\| # \| Step \| Who \| State \|`) and prints it back, normalised | the manager, in the same step that updates its progress table |
 | `dep add <kind>:<ref> [--note T]`, `dep done`, `dep drop` | a dependency on a session (`session:<name>`), a pull request (`pr:<full URL>`) or a release (`release:"<artifact> <version>"`); `--note` names who clears it | any level, when it starts waiting and when that arrives |
 | `block "<reason>"`, `unblock` | the session needs you | any level |
-| `hold "<what>"`, `release "<what>"` | the session is using a shared environment, such as a test server. A notice: nobody waits on it | any level |
+| `hold "<what>" [--wait [--timeout 90]]`, `release "<what>"` | the session is using a shared environment, such as a test server. The name is the text before the colon (`dev cloud: apply` holds `dev cloud`), and one live session of the product holds it at a time. A gone session's hold does not block, and neither does a hold a resumed session took before it was resumed: it holds the name again only by running `hold` again. `--wait` retries every 5 seconds until the timeout | any level |
 | `done` | the session finished, after its final report | manager, child |
 | `show [--table]` | prints the record, or its task table | anyone |
-| `prune [--days 7]` | deletes records of sessions gone that long with their pane registries, claims and prompt files older than 24 hours, and stale temporary files | anyone |
+| `prune [--days 7]` | deletes records of sessions gone that long with their pane registries (never a record whose worktree is still on disk), aliases that name no record, claims and prompt files older than 24 hours, and stale temporary files; logs each to `cleanup.log` | anyone |
+| `cleanup [--dry-run] [--json] [--background]` | removes what ended sessions left behind (see [Ended sessions](#ended-sessions)), then prunes. `--dry-run` prints `WOULD REMOVE` and `WOULD KEEP` lines and writes nothing anywhere; a worktree only a squash or rebase merge could clear is `WOULD CHECK`, because that proof writes objects. `--json` prints the report as one JSON line, `ok: false` when an item failed; `--background` is what the SessionStart hook starts. A foreground run with a `FAILED` item exits 4 | the hook, every 15 minutes at most; triage runs `--dry-run` in its status round |
 
 The session is `CLAUDE_CODE_SESSION_ID`, so the CLI runs from inside a Claude Code session.
 It prints one JSON line (`tasks` and `show --table` print the table on stdout and the JSON
@@ -386,7 +394,8 @@ on stderr).
 | `1` | Bad input: an unknown verb or flag, a bad dependency kind, a `pr:` that is not a full URL, a table with no rows, a role change, or another live triage owning the product |
 | `2` | `CLAUDE_CODE_SESSION_ID` is not set |
 | `3` | This session owns no record; run its role skill, or `register --role <role>`. Also: another live process of the same session holds the record, or the command cannot find the Claude Code process it runs under while the record's holder is live; it then writes nothing |
-| `4` | The write failed; the message names the path |
+| `4` | The write failed; the message names the path. For `cleanup`: an item failed, and its `FAILED` line says what was not read or not removed |
+| `5` | `hold` only: another live session of the product holds that name. The message names it (name, role, record, session, since, its text) and nothing was written. Run `dep add session:<holder>`, tell the holder once by SendMessage, and go on; or run `hold` with `--wait` |
 
 **How a session gets its role.** A launched manager or child binds to its launch claim as it
 starts. Each role skill also runs `register` as it loads, so triage (which no launcher
@@ -502,7 +511,7 @@ line in the product's `CLAUDE.md` makes every session find it.
 ## Release              release branch, release procedure, merge rule, scope check
 ## Status script        where it lives, how to run it
 ## Repos for children   which repos take a child, trust already granted
-## Shared environments  what sessions share; a hold is only a notice
+## Shared environments  what sessions share; one live session holds each at a time
 ## Areas                which parts collide (feeds the packing rule and overlap checks)
 ## Decisions            your words, quoted, and where each was recorded
 ```
@@ -531,6 +540,7 @@ the workbook (for example `prod..main`), and says whether anything in it is unpr
 | `ORCHESTRATOR_LAUNCH` | launcher | Your own launch command, as `--launch` |
 | `ORCHESTRATOR_MULTIPLEXER` | launcher, hooks, `orch-state`, `orch-config`, `child-pane` | `tmux` or `herdr` overrides detection and the stored choice; any other value is an error |
 | `ORCHESTRATOR_CLAIM` | hooks, `orch-state` | Set by the launcher on the line it types: the launch claim the new session binds to. Never set it yourself |
+| `ORCHESTRATOR_CLEANUP` | hooks | `off` stops the SessionStart hook from starting `orch-state cleanup --background`. That run also does the pruning, so with `off` nothing is swept automatically: old records, aliases, claims, prompts and temporary files stay until you run `orch-state cleanup` or `orch-state prune` by hand |
 | `TMUX` | launcher, hooks, `orch-state`, `orch-config`, `child-pane` | tmux detection |
 | `TMUX_PANE` | `child-pane`, hooks | In a tmux manager, the main pane its children open beside; set by tmux. Unset or naming no pane, `child-pane` exits 10 |
 | `HERDR_BIN_PATH` | launcher, hooks, `orch-config`, `child-pane`, band | The herdr binary, as an absolute path; looked for before `PATH` and `~/.local/bin/herdr` |
@@ -540,6 +550,65 @@ the workbook (for example `prod..main`), and says whether anything in it is unpr
 | `XDG_STATE_HOME` | `child-pane` | Where terminal-slot records are found. Default `~/.local/state` |
 | `CLAUDE_CODE_SESSION_ID` | `orch-state`, hooks | The session a call belongs to, set by Claude Code |
 | `CLAUDE_CONFIG_DIR` | `orch-state`, hooks, band | Where Claude Code's session files are. Default `~/.claude` |
+
+## Ended sessions
+
+A ticket session leaves a worktree, a branch and a record behind. `orch-state cleanup`
+removes them once the session has ended and nothing would be lost. The SessionStart hook
+starts it in the background at most every 15 minutes; run `orch-state cleanup --dry-run` to
+see what it would do.
+
+A manager or child session has ended when its Claude Code process is not running and one of
+these holds: it ran `orch-state done` at least 24 hours ago and has not changed since; its
+worktree is gone while its repository is there, and its record has not changed for 24
+hours; or its record has not changed for 7 days. Triage never ends this way. Not running
+alone is never ended: after a reboot every session is not running, and most are resumed.
+
+Its worktree is removed only when every one of these holds, and is otherwise kept and
+logged as `KEPT` with the reasons:
+
+- it is `<main checkout>/.claude/worktrees/<name>` and git lists it. Paths are compared as
+  real paths, so a symlinked `.claude` or `.claude/worktrees` is followed; a directory there
+  that git does not list is never taken for a removed worktree;
+- no changed file and no untracked file;
+- no ignored file outside the rebuildable directories: a hand-made `.env.local` or a local
+  database keeps it, and the `KEPT` line names the files. `node_modules`, `.mnemex`,
+  `ai-docs/sessions`, `.next` and `.turbo` count at any depth. `dist`, `build`, `coverage`
+  and `.cache`, names you might give a folder of your own, count only directly under the
+  worktree root or a directory holding `package.json`, `pyproject.toml`, `Cargo.toml` or
+  `go.mod`: `packages/app/dist/` is rebuildable when `packages/app/package.json` exists,
+  `secrets/build/` is not;
+- no git checkout inside a rebuildable ignored directory (another repository's worktree in
+  `.cache/`, say), since `git worktree remove` would delete it with its uncommitted files;
+- no rebase, merge, cherry-pick, revert or bisect in progress, and no other worktree inside it;
+- every commit is in `origin/<default branch>`, or merging the branch into it would change
+  nothing while the branch's own changes are not empty (a squash merge); the remote-tracking
+  branch is read as it is on disk, with no fetch. The merge test runs in a scratch
+  repository with no git configuration and no attributes, so a merge driver cannot make
+  unmerged work look merged;
+- no lock naming a running Claude Code, and no lock a person set;
+- no running process has its working directory inside it;
+- every session recorded in it has ended.
+
+Right before the removal, under the checkout's start lock, every one of these is read again:
+the processes, the open directories, the worktree list, the status with ignored files, and
+the records inside. Anything that changed in between keeps the worktree.
+
+Removal is `git worktree remove` without `--force`. The branch is deleted with it only when
+the merge was proven, never when it is the default branch or another worktree has it checked
+out, and only while it still points at the proven commit; the commit is in the log line, so
+`git branch <name> <commit>` brings it back. The record (identity, progress, pane list and
+every session id naming it) goes when its worktree was removed or was already gone, unless a
+running session still waits on it, and only while it is the record the run read: a session
+resumed during the run keeps it. While a worktree is kept, its record stays, so the session
+can still be resumed there; `prune` never removes a record whose worktree is on disk,
+however old.
+
+When the process list or the open working directories cannot be read, or their output does
+not list the cleanup's own process, the run removes no worktree and logs one `FAILED` line.
+A dry run writes nothing, not even scratch objects, so it cannot run the squash-merge test:
+such a worktree is `WOULD CHECK`. Removing a kept worktree is your call: look at what the
+`KEPT` line names, then remove it by hand.
 
 ## Resuming a session in another folder
 
