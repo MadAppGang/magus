@@ -8,7 +8,7 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   buildMainCodegraphIndex,
@@ -194,7 +194,7 @@ describe("Worktree setup and index inheritance (child-process integration)", () 
     expect(existsSync(join(s.wtDir, ".codegraph", "codegraph.db"))).toBe(false);
     expect(offerSetup.additionalContext).toContain("index_missing");
     expect(offerSetup.additionalContext).toContain(
-      "Tip: index the main project first, so future new worktrees start from a copy and do not need a full reindex.",
+      "Indexing from here builds the index in the main checkout too, so later worktrees start from it.",
     );
   });
 
@@ -206,7 +206,7 @@ describe("Worktree setup and index inheritance (child-process integration)", () 
     expect(existsSync(join(s.wtDir, ".mnemex"))).toBe(false);
   });
 
-  test("TEST-26 [new — baseline fails: worktree does not inherit mnemex setup and raises unconfigured]: REQ-1, REQ-5 engine-managed stand-in and real CATALOG mnemex copy no files, inherit setup, stay silent on offer-setup when main has index, and answer code_search", async () => {
+  test("TEST-26 REQ-1/2/3/5 D1: mnemex inherits settings without a copy and indexes the worktree on first search", async () => {
     const s = createScenario({ descriptorMode: "engine-managed" });
     configureMainLocal(s, "mnemex", "active");
     mkdirSync(join(s.mainDir, ".mnemex"), { recursive: true });
@@ -220,20 +220,20 @@ describe("Worktree setup and index inheritance (child-process integration)", () 
     const hit = await callMcpCodeSearch(s, "how does base symbol work");
     expect(hit.isError).toBe(false);
     expect(hit.text).toContain("src/base.ts");
+    expect(readFileSync(join(s.wtDir, ".mnemex", "index.db"), "utf8")).toBe(s.wtDir);
+    expect(readFileSync(join(s.mainDir, ".mnemex", "index.db"), "utf8")).toBe("MNEMEX_MAIN_INDEX");
 
-    // Variant where the engine-managed adapter cannot answer: its own index_missing note appears
     const sEmpty = createScenario({ descriptorMode: "untouched" });
     configureMainLocal(sEmpty, "mnemex", "active");
-    mkdirSync(join(sEmpty.mainDir, ".mnemex"), { recursive: true });
-    writeFileSync(join(sEmpty.mainDir, ".mnemex", "index.db"), "MNEMEX_MAIN_INDEX");
     sEmpty.env["FAKE_MNEMEX_EMPTY"] = "1";
 
     const emptyRun = runSessionStart(sEmpty);
     expect(emptyRun.worktreeStart.stdout).toBe("");
-    expect(existsSync(join(sEmpty.wtDir, ".mnemex"))).toBe(false);
+    expect(emptyRun.offerSetup.stdout).toBe("");
     const miss = await callMcpCodeSearch(sEmpty, "how does base symbol work");
     expect(miss.text).toContain("index_missing");
-  });
+    expect(existsSync(join(sEmpty.wtDir, ".mnemex"))).toBe(false);
+  }, 30_000);
 
   test("TEST-27 [new — baseline fails: truncated main db produces no probe message]: REQ-4, REQ-6 truncated/corrupt main db is not copied and emits probe message plus advice", () => {
     const s = createScenario();

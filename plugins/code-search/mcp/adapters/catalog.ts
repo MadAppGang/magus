@@ -47,6 +47,13 @@ export const PREREQUISITES: Readonly<Record<PackageManager, Prerequisite>> = {
  */
 export const PROJECT_DIR_PLACEHOLDER = "<path>";
 
+/**
+ * Stands for the target checkout inside a `rebuild` index descriptor's `build` argv: the
+ * checkout whose index is built, which in a linked worktree is the worktree, not the main
+ * checkout. `withProjectDir` replaces it as it replaces `PROJECT_DIR_PLACEHOLDER`.
+ */
+export const CHECKOUT_DIR_PLACEHOLDER = "<project>";
+
 export interface VersionProbe {
   argv: readonly string[];
   /** Applied to stdout. Group 1 is the version. */
@@ -128,8 +135,12 @@ const mnemex = {
     marker: ".mnemex/index.db",
     cost: "Embeds every file through a paid embedding API (a credential is required) and writes an index into .mnemex/ that grows with the codebase.",
   },
-  // The ticket's declaration, not a measurement: mnemex finds the main project's index
-  // itself, so a new worktree copies nothing and gets no setup question while main has one.
+  // Measured (mnemex v0.36.2, macOS arm64, scratch repositories): `mnemex index` appends
+  // `.mnemex/` to the checkout's .gitignore when the line is absent (a tracked change), and
+  // mnemex does not serve the main checkout's index to a linked worktree: its first query
+  // there indexes that worktree itself (19.8 s on a two-file repository, writing
+  // `<worktree>/.mnemex/index.db`). So the start hook places nothing in a worktree, `index`
+  // runs in the current checkout only, and a later worktree gets no setup question.
   index: { worktrees: "engine-managed", path: ".mnemex/index.db" },
   start: MNEMEX_START,
   settings: {
@@ -277,6 +288,9 @@ const codegraph = {
     marker: ".codegraph/codegraph.db",
     cost: "Parses the project locally into a SQLite database in .codegraph/; no network, no credential.",
   },
+  // Measured (codegraph 1.6.3, macOS arm64, scratch repository): `codegraph init -y` in a
+  // main checkout changes no tracked file; `git status --porcelain` shows only an untracked
+  // `.codegraph/`.
   index: {
     worktrees: "copy",
     path: CODEGRAPH_DB,
@@ -319,6 +333,9 @@ const codegraph = {
 } satisfies CatalogEntry;
 
 const GRAPHIFY_START = ["graphify-mcp", "graphify-out/graph.json"] as const;
+const GRAPHIFY_BUILD = ["graphify", "update", PROJECT_DIR_PLACEHOLDER, "--no-cluster"] as const;
+const GRAPHIFY_REBUILD = ["graphify", "update", CHECKOUT_DIR_PLACEHOLDER, "--no-cluster"] as const;
+const GRAPHIFY_GRAPH = "graphify-out/graph.json";
 
 const graphify = {
   packageManager: "uv",
@@ -334,10 +351,20 @@ const graphify = {
   versionProbe: { argv: ["graphify", "--version"], pattern: /^graphify (\d+\.\d+\.\d+)/mu },
   // `--no-cluster` keeps it deterministic and free: clustering names communities with an LLM.
   projectStep: {
-    argv: ["graphify", "update", PROJECT_DIR_PLACEHOLDER, "--no-cluster"],
-    marker: "graphify-out/graph.json",
+    argv: GRAPHIFY_BUILD,
+    marker: GRAPHIFY_GRAPH,
     cost: "Parses the project locally into graphify-out/graph.json; no network, no credential with --no-cluster.",
   },
+  // Measured (graphify 0.9.50, macOS arm64, scratch copies): it writes only under
+  // graphify-out/ (graph.json, manifest.json, cache/stat-index.json and .graphify_root, which
+  // holds the absolute project path) and records no commit and no dirty paths, so a copy could
+  // not be caught up or verified. `update` re-extracts everything (11.1 s unchanged vs 10.1 s
+  // first build, about 540 .ts files), so a new worktree builds its own instead, free and
+  // local. Measured (graphify 0.9.50, scratch repositories): `update` in a main checkout
+  // changes no tracked file (`git status --porcelain` shows only an untracked
+  // `graphify-out/`), and on a 4,828-file repository it took 119 s of CPU, past the start
+  // hook's 105 s budget, so the hook starts the build in the background.
+  index: { worktrees: "rebuild", path: GRAPHIFY_GRAPH, owned: ["graphify-out"], build: GRAPHIFY_REBUILD },
   start: GRAPHIFY_START,
   settings: {
     command: GRAPHIFY_START[0],
@@ -380,7 +407,7 @@ const DOUBLE_QUOTE_UNSAFE = /["$`\\!]/u;
 /**
  * An argv as ONE copy-pasteable command line, for display only.
  *
- * A plain word is printed bare; `PROJECT_DIR_PLACEHOLDER` is printed bare because the
+ * A plain word is printed bare; a directory placeholder is printed bare because the
  * reader substitutes it; anything else is double-quoted, which is how `"graphifyy[mcp]"`
  * survives zsh's glob expansion; and a word double quotes cannot hold safely is
  * single-quoted with the POSIX `'\''` escape.
@@ -390,15 +417,22 @@ export function shellQuote(argv: readonly string[]): string {
 }
 
 function quoteWord(word: string): string {
-  if (word === PROJECT_DIR_PLACEHOLDER) return word;
+  if (isDirPlaceholder(word)) return word;
   if (SAFE_WORD.test(word)) return word;
   if (!DOUBLE_QUOTE_UNSAFE.test(word)) return `"${word}"`;
   return `'${word.replaceAll("'", "'\\''")}'`;
 }
 
-/** The argv to actually run: every `PROJECT_DIR_PLACEHOLDER` replaced with `projectDir`. */
+function isDirPlaceholder(word: string): boolean {
+  return word === PROJECT_DIR_PLACEHOLDER || word === CHECKOUT_DIR_PLACEHOLDER;
+}
+
+/**
+ * The argv to actually run: every `PROJECT_DIR_PLACEHOLDER` and `CHECKOUT_DIR_PLACEHOLDER`
+ * replaced with `projectDir`, the checkout the command runs for.
+ */
 export function withProjectDir(argv: readonly string[], projectDir: string): string[] {
-  return argv.map((word) => (word === PROJECT_DIR_PLACEHOLDER ? projectDir : word));
+  return argv.map((word) => (isDirPlaceholder(word) ? projectDir : word));
 }
 
 /** The catalog entry for an id this build ships, or undefined. Never a near-match. */

@@ -40,6 +40,14 @@
  *              `.claude/settings.local.json`. Never the user file.
  *   `--layer` overrides both.
  *
+ * IN A LINKED WORKTREE (checkout.ts), by default the write reaches the MAIN checkout, so
+ * this worktree and every later one read it: with no `--layer`, a `project` default
+ * becomes `local` (`defaultLayer`), and a `local` write goes to the main checkout's
+ * untracked `settings.local.json`. `project` stays this worktree's committed file (it
+ * reaches later worktrees once the branch is merged); the main checkout's tracked files
+ * are never written. `--checkout worktree` restores the worktree-only behaviour. The A22
+ * check and the shadow check then read the five layers the worktree reads.
+ *
  * A MAGUS-PROFILED PROJECT (`.claude/profiles.json` exists): `.claude/settings.json` is
  * magus's generated output and profiles.json is the one source of truth, so a
  * project-layer write (configure or dismiss) goes ONLY into
@@ -63,9 +71,19 @@
 import { basename, dirname, join } from "node:path";
 
 import { catalogEntry } from "../../mcp/adapters/catalog";
-import { enabledLayers, layerPath, LAYER_NAMES, whichOnPath, type LayerName } from "../../mcp/setup/check";
+import {
+  defaultLayer,
+  enabledLayers,
+  layerPath,
+  LAYER_NAMES,
+  targetLayer,
+  whichOnPath,
+  type LayerName,
+  type WritePurpose,
+} from "../../mcp/setup/check";
 import { loadSettings, SETTINGS_KEY } from "../../mcp/core/settings";
 import { inheritedLayerPaths, resolveWorktree } from "../../mcp/core/worktree";
+import { atMainCheckout, type Checkout, type CheckoutChoice } from "./checkout";
 import type { SetupContext, SetupIo } from "./io";
 import {
   failed,
@@ -80,29 +98,37 @@ import {
 // Target file
 // ---------------------------------------------------------------------------
 
-export type WritePurpose = "configure" | "dismiss";
+export { defaultLayer, targetLayer, type WritePurpose };
 
-export function targetLayer(
-  purpose: WritePurpose,
-  flag: LayerName | undefined,
-  enabledIn: readonly LayerName[],
-): LayerName {
-  if (flag !== undefined) return flag;
-  if (purpose === "dismiss") return enabledIn.includes("project") ? "project" : "local";
-  for (const layer of ["local", "project", "user"] as const) {
-    if (enabledIn.includes(layer)) return layer;
-  }
-  return "local";
+export interface WriteTarget {
+  layer: LayerName;
+  path: string;
+  /** In a linked worktree: which checkout holds `path` (the user file counts as neither). */
+  checkout?: CheckoutChoice;
 }
 
+/**
+ * Where a write lands. Outside a linked worktree, and with `--checkout worktree`, exactly as
+ * before: `flag`, else `targetLayer`, in this project. In a linked worktree writing to the
+ * main checkout, the default layer comes from `defaultLayer` (project → local), and a
+ * `local` write goes to the MAIN checkout's `settings.local.json`; `project` stays this
+ * worktree's committed file and `user` the user file.
+ */
 export function targetFor(
   io: SetupIo,
   ctx: SetupContext,
   purpose: WritePurpose,
   flag: LayerName | undefined,
-): { layer: LayerName; path: string } {
-  const layer = targetLayer(purpose, flag, enabledLayers(io, ctx.home, ctx.projectDir));
-  return { layer, path: layerPath(layer, ctx.home, ctx.projectDir) };
+  checkout: Checkout = { linked: false },
+): WriteTarget {
+  const root = atMainCheckout(checkout);
+  const layer = flag ?? defaultLayer(purpose, enabledLayers(io, ctx.home, ctx.projectDir), root);
+  if (!checkout.linked) return { layer, path: layerPath(layer, ctx.home, ctx.projectDir) };
+  if (root && layer === "local") {
+    return { layer, path: layerPath("local", ctx.home, checkout.mainProjectDir), checkout: "main" };
+  }
+  const path = layerPath(layer, ctx.home, ctx.projectDir);
+  return layer === "user" ? { layer, path } : { layer, path, checkout: "worktree" };
 }
 
 // ---------------------------------------------------------------------------
@@ -110,7 +136,8 @@ export function targetFor(
 // ---------------------------------------------------------------------------
 
 /**
- * `settings_invalid` when any of the three layers exists and is not valid JSON, is not a
+ * `settings_invalid` when any of the layers this project reads (three, or five in a linked
+ * worktree) exists and is not valid JSON, is not a
  * JSON object, or carries a `code-search` value that is not an object. `configure` and
  * `dismiss` call this before anything else: with a layer unreadable
  * as settings, the CLI cannot know where the plugin is enabled or whether a write would
@@ -121,7 +148,12 @@ export function targetFor(
  * failure's `path` and remedy point at the first, in precedence order (user first).
  */
 export function invalidSettingsLayer(io: SetupIo, ctx: SetupContext, command: string, dryRun: boolean): Outcome | undefined {
-  const load = loadSettings({ home: ctx.home, projectDir: ctx.projectDir, readFileText: (path) => io.readText(path) });
+  // Five layers in a linked worktree: a write may target the main checkout's local file, and
+  // a malformed main-checkout file decides what this worktree reads as much as its own do.
+  const load = loadSettings(
+    { home: ctx.home, projectDir: ctx.projectDir, readFileText: (path) => io.readText(path) },
+    resolveWorktree(ctx.projectDir, io),
+  );
   const invalid = load.layers.filter((layer) => layer.status === "malformed" || layer.status === "wrong-shape");
   const first = invalid[0];
   if (first === undefined) return undefined;
@@ -407,6 +439,7 @@ export function findShadow(
   targetText: string,
   written: readonly WrittenKey[],
   dryRun = false,
+  checkout: Checkout = { linked: false },
 ): Failure | undefined {
   const wrote = dryRun ? "would be written" : "was written";
   const effect = dryRun ? "the write would have no effect" : "the write has no effect";
@@ -437,15 +470,31 @@ export function findShadow(
         path: targetPath,
       };
     }
-    if (where.layer === undefined) {
-      // A main-tree file this worktree inherits. The worktree's own local settings are the
-      // one layer that outranks it.
+    if (where.layer === "local" && atMainCheckout(checkout)) {
+      // The target is the main checkout's local file; only this worktree's own local file
+      // outranks it, typically left by a setup of this worktree alone. Reported, never edited.
       return {
         code: "layer_shadowed",
         message:
-          `${label} ${wrote} to ${targetPath}, but the main project's ${where.path} sets it to ` +
+          `${label} ${wrote} to ${targetPath}, but this worktree's ${where.path} sets it to ` +
+          `${JSON.stringify(effective)} and wins inside this worktree, so ${effect} here.`,
+        remedy:
+          `Remove the "${SETTINGS_KEY}" settings from ${where.path} (left by an earlier setup of this worktree alone), ` +
+          `or run the command again with --checkout worktree.`,
+        path: where.path,
+      };
+    }
+    if (where.layer === undefined) {
+      // A main-tree file this worktree inherits. Only a local layer outranks it: the main
+      // checkout's (which every worktree reads) or, with --checkout worktree, this worktree's.
+      return {
+        code: "layer_shadowed",
+        message:
+          `${label} ${wrote} to ${targetPath}, but the main checkout's ${where.path} sets it to ` +
           `${JSON.stringify(effective)} and this worktree inherits it above that file, so ${effect}.`,
-        remedy: `Run the command again with --layer local: this worktree's local project settings win over the main project's.`,
+        remedy: atMainCheckout(checkout)
+          ? `Run the command again with --layer local: the main checkout's local settings, which every worktree reads.`
+          : `Run the command again with --layer local: this worktree's local project settings win over the main checkout's.`,
         path: where.path,
       };
     }
@@ -482,13 +531,16 @@ export interface ConfigureOptions {
   layer?: LayerName;
   replace: boolean;
   dryRun: boolean;
+  /** Resolved once by the CLI; absent means not a linked worktree. */
+  checkout?: Checkout;
 }
 
 export async function configure(io: SetupIo, ctx: SetupContext, target: string, opts: ConfigureOptions): Promise<Outcome> {
   const command = `configure ${target}`;
   const invalid = invalidSettingsLayer(io, ctx, command, opts.dryRun);
   if (invalid !== undefined) return invalid;
-  const { layer, path: layerFile } = targetFor(io, ctx, "configure", opts.layer);
+  const checkout = opts.checkout ?? { linked: false };
+  const { layer, path: layerFile, checkout: landed } = targetFor(io, ctx, "configure", opts.layer, checkout);
   const profile = layer === "project" ? profileTarget(io, ctx, command, opts.dryRun) : undefined;
   if (profile !== undefined && "outcome" in profile) return profile.outcome;
   const path = profile?.path ?? layerFile;
@@ -547,8 +599,8 @@ export async function configure(io: SetupIo, ctx: SetupContext, target: string, 
   }
 
   return profile === undefined
-    ? applyAndCheck(io, ctx, command, path, layer, edit, written, opts.dryRun, actions)
-    : applyToProfile(io, ctx, command, profile, layer, edit, written, opts.dryRun, actions);
+    ? applyAndCheck(io, ctx, command, path, layer, edit, written, opts.dryRun, actions, checkout, landed)
+    : applyToProfile(io, ctx, command, profile, layer, edit, written, opts.dryRun, actions, checkout);
 }
 
 // ---------------------------------------------------------------------------
@@ -558,12 +610,15 @@ export async function configure(io: SetupIo, ctx: SetupContext, target: string, 
 export interface DismissOptions {
   layer?: "local" | "project";
   dryRun: boolean;
+  /** Resolved once by the CLI; absent means not a linked worktree. */
+  checkout?: Checkout;
 }
 
 export async function dismiss(io: SetupIo, ctx: SetupContext, opts: DismissOptions): Promise<Outcome> {
   const invalid = invalidSettingsLayer(io, ctx, "dismiss", opts.dryRun);
   if (invalid !== undefined) return invalid;
-  const { layer, path: layerFile } = targetFor(io, ctx, "dismiss", opts.layer);
+  const checkout = opts.checkout ?? { linked: false };
+  const { layer, path: layerFile, checkout: landed } = targetFor(io, ctx, "dismiss", opts.layer, checkout);
   const profile = layer === "project" ? profileTarget(io, ctx, "dismiss", opts.dryRun) : undefined;
   if (profile !== undefined && "outcome" in profile) return profile.outcome;
   const path = profile?.path ?? layerFile;
@@ -577,8 +632,8 @@ export async function dismiss(io: SetupIo, ctx: SetupContext, opts: DismissOptio
   const written: WrittenKey[] = [{ kind: "block", key: "setup", value: "dismissed" }];
   const actions = [`${path}: ${keyPrefix}.setup = "dismissed"`];
   return profile === undefined
-    ? applyAndCheck(io, ctx, "dismiss", path, layer, edit, written, opts.dryRun, actions)
-    : applyToProfile(io, ctx, "dismiss", profile, layer, edit, written, opts.dryRun, actions);
+    ? applyAndCheck(io, ctx, "dismiss", path, layer, edit, written, opts.dryRun, actions, checkout, landed)
+    : applyToProfile(io, ctx, "dismiss", profile, layer, edit, written, opts.dryRun, actions, checkout);
 }
 
 // ---------------------------------------------------------------------------
@@ -596,6 +651,9 @@ export function applyAndCheck(
   written: readonly WrittenKey[],
   dryRun: boolean,
   actions: string[],
+  checkout: Checkout = { linked: false },
+  /** Which checkout holds `path` (from `targetFor`); absent outside a linked worktree and for the user file. */
+  landed?: CheckoutChoice,
 ): Outcome {
   // Predict shadowing BEFORE writing. A shadowed write has no effect here, but on the user
   // layer it still changes every other project, so a write that would be shadowed is
@@ -604,27 +662,32 @@ export function applyAndCheck(
   const actionsBefore = actions.length;
   const preview = editSettingsFile(io, path, edit, true);
   if (!preview.ok) return failed(command, preview.failure);
-  const shadow = findShadow(io, ctx, path, preview.text, written, true);
+  const where = landed === undefined ? {} : { checkout: landed };
+  const shadow = findShadow(io, ctx, path, preview.text, written, true, checkout);
   if (shadow !== undefined) {
     if (!dryRun) shadow.message = `${shadow.message} Nothing was written.`;
     return failed(command, shadow, {
       ...(dryRun ? { dryRun: true } : {}),
       actions,
       restartRequired: false,
-      data: { path: preview.path, layer, changed: false },
+      data: { path: preview.path, layer, changed: false, ...where },
     });
   }
 
   actions.length = actionsBefore;
   const result = dryRun ? preview : editSettingsFile(io, path, edit, false);
   if (!result.ok) return failed(command, result.failure);
-  const data = { path: result.path, layer, changed: result.changed };
+  const data = { path: result.path, layer, changed: result.changed, ...where };
 
+  const which =
+    landed === "main"
+      ? "local settings of the main checkout; this worktree and every later one read them"
+      : `${layer} layer`;
   const summary = !result.changed
     ? `${command}: ${result.path} already says this; nothing written.`
     : dryRun
-      ? `${command}: would write ${result.path} (${layer} layer).`
-      : `${command}: wrote ${result.path} (${layer} layer).`;
+      ? `${command}: would write ${result.path} (${which}).`
+      : `${command}: wrote ${result.path} (${which}).`;
   return {
     command,
     ok: true,
@@ -634,6 +697,9 @@ export function applyAndCheck(
     actions: result.changed ? actions : [],
     restartRequired: !dryRun && result.changed,
     data,
+    ...(landed === "worktree" && layer === "project"
+      ? { details: ["Later worktrees see this once the branch is merged into the main checkout."] }
+      : {}),
   };
 }
 
@@ -811,6 +877,31 @@ async function applyToProfile(
   written: readonly WrittenKey[],
   dryRun: boolean,
   actions: string[],
+  checkout: Checkout = { linked: false },
+): Promise<Outcome> {
+  const outcome = await writeProfile(io, ctx, command, target, layer, edit, written, dryRun, actions, checkout);
+  if (!checkout.linked) return outcome;
+  // In a linked worktree the profile written is this worktree's: a tracked file of this
+  // branch, which reaches the main checkout and later worktrees only once merged.
+  const note = "Later worktrees see this once the branch is merged into the main checkout.";
+  return {
+    ...outcome,
+    data: { ...(outcome.data ?? {}), checkout: "worktree" },
+    ...(outcome.ok ? { details: [...(outcome.details ?? []), note] } : {}),
+  };
+}
+
+async function writeProfile(
+  io: SetupIo,
+  ctx: SetupContext,
+  command: string,
+  target: ProfileTarget,
+  layer: LayerName,
+  edit: SettingsEdit,
+  written: readonly WrittenKey[],
+  dryRun: boolean,
+  actions: string[],
+  checkout: Checkout,
 ): Promise<Outcome> {
   const settingsPath = layerPath("project", ctx.home, ctx.projectDir);
   const scoped = scopeToProfile(edit, target);
@@ -843,7 +934,7 @@ async function applyToProfile(
   const preview = editSettingsFile(io, target.path, scoped, true);
   if (!preview.ok) return failed(command, preview.failure);
   const block = profileBlock(preview.text, target.id);
-  const shadow = findShadow(io, ctx, settingsPath, predictedRender(io, settingsPath, block), written, true);
+  const shadow = findShadow(io, ctx, settingsPath, predictedRender(io, settingsPath, block), written, true, checkout);
   if (shadow !== undefined) {
     // The preflight may already have regenerated settings.json, so only profiles.json is
     // known untouched.

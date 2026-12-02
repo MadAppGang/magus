@@ -9,10 +9,16 @@
  * Any failure rolls back what the engine's index declaration owns in this worktree and
  * leaves today's setup question. Nothing is resumed and nothing is half-kept.
  *
- * SILENT unless it started from an index, or tried and failed with something to say. Silent in
- * the main tree, with no engine chosen, with setup dismissed, for an engine that keeps its
- * own index per worktree or has no copy recipe, when the main tree has no index, and inside a
- * claudish session (`CLAUDISH_PANE_CHILD=1`), which has no person to tell.
+ * For an engine whose index cannot be copied but builds locally (a `rebuild` descriptor), it
+ * starts a detached background build of this worktree's own index instead
+ * (`startBackgroundRebuild`), whether or not the main tree has one, and returns at once: a
+ * large repository's build takes longer than a session start may. Later starts report a
+ * build still running, or one that failed, with the command that builds it in the foreground.
+ *
+ * SILENT unless it started from an index, started or is still running a build, or tried and
+ * failed with something to say. Silent in the main tree, with no engine chosen, with setup dismissed, for an engine
+ * whose index the engine itself serves or that declares none, when the main tree has no index
+ * to copy, and inside a claudish session (`CLAUDISH_PANE_CHILD=1`), which has no person to tell.
  *
  * Output, when it speaks: `systemMessage` for the user; `hookSpecificOutput.additionalContext`
  * carries the setup advice, only after a failure that leaves the worktree without an index.
@@ -30,14 +36,13 @@ import type { Env } from "../mcp/core/index-descriptor";
 import type { InheritOutcome } from "../mcp/core/worktree";
 import type { evaluateSetup } from "../mcp/setup/check";
 import type { WorktreeIo } from "../mcp/worktree/ports";
+import type { BackgroundDeps } from "../mcp/worktree/rebuild";
 
 const HOOK_FILE = fileURLToPath(import.meta.url);
 /** This file lives in `<root>/hooks/`. */
 const PLUGIN_ROOT = resolve(dirname(HOOK_FILE), "..");
 /** Stdin is the SessionStart payload, which the host closes at once. Never wait past this. */
 const STDIN_WAIT_MS = 1_000;
-/** The use case's own deadline: inside the 120 s hooks.json timeout, with room to answer. */
-const BUDGET_MS = 105_000;
 /**
  * Past the budget, a stall ends in silence rather than a hook-timeout notice. A timer cannot
  * fire while the synchronous SQLite work (`VACUUM INTO`, `integrity_check`) holds the thread, so
@@ -54,6 +59,8 @@ export interface WorktreeStartInput {
   io: WorktreeIo;
   /** `evaluateSetup` from `mcp/setup/check.ts`: the fast path, never a spawn. */
   evaluate: typeof evaluateSetup;
+  /** How a background build is started and checked; the real process by default. */
+  background?: BackgroundDeps;
 }
 
 /**
@@ -67,14 +74,15 @@ export async function worktreeStart(input: WorktreeStartInput): Promise<string |
   // Row 0.
   if (env["CLAUDISH_PANE_CHILD"] === "1") return undefined;
 
-  const [worktree, settings, catalog, inherit, containment] = await Promise.all([
+  const [worktree, settings, catalog, inherit, rebuild, containment] = await Promise.all([
     import("../mcp/core/worktree"),
     import("../mcp/core/settings"),
     import("../mcp/adapters/catalog"),
     import("../mcp/worktree/inherit"),
+    import("../mcp/worktree/rebuild"),
     import("../mcp/worktree/containment"),
   ]);
-  const { whichOnPath } = await import("../mcp/setup/check");
+  const { whichOnPath, setupCliCommand } = await import("../mcp/setup/check");
 
   const declared = env["CLAUDE_PROJECT_DIR"];
   const projectDir =
@@ -100,16 +108,16 @@ export async function worktreeStart(input: WorktreeStartInput): Promise<string |
   const engineId = recovering ? prior.engine : currentEngine;
   if (engineId === undefined || engineId === false) return undefined;
   const descriptor = catalog.catalogEntry(engineId)?.index;
-  if (descriptor === undefined || descriptor.worktrees !== "copy") return undefined;
+  if (descriptor === undefined || descriptor.worktrees === "engine-managed") return undefined;
 
-  const updateCommand = descriptor.copy.update[0];
+  const command = worktree.worktreeIndexCommand(descriptor)?.[0];
   const verdict = worktree.eligibility({
     claudishChild: false,
     layout,
     engineId: currentEngine,
     setup: loaded.settings.setup ?? "active",
     descriptor,
-    commandOnPath: updateCommand !== undefined && whichOnPath(updateCommand, env["PATH"], io) !== undefined,
+    commandOnPath: command !== undefined && whichOnPath(command, env["PATH"], io) !== undefined,
     mainMarker: containment.containedKind(io, layout.mainRoot, rel(descriptor.path)),
     worktreeMarker: "missing",
     ownedTracked: false,
@@ -120,10 +128,34 @@ export async function worktreeStart(input: WorktreeStartInput): Promise<string |
   // an index) cleans up and says nothing; there is no start in progress to report.
   const speaks = verdict.ok && currentEngine === engineId;
 
-  const outcome = await inherit.inheritWorktreeIndex(
-    { layout, projectDir, home, env, engineId, descriptor, budgetMs: BUDGET_MS },
-    io,
-  );
+  // A rebuild: settle the record and start the background build; never wait for it. A dead
+  // `copying` record (a foreground build from the setup CLI that died) is recovered below.
+  if (descriptor.worktrees === "rebuild" && !recovering) {
+    if (!speaks) return undefined;
+    const started = await rebuild.startBackgroundRebuild(
+      { layout, projectDir, home, env, engineId, descriptor },
+      io,
+      input.background,
+    );
+    if (started.kind === "failed") process.stderr.write(`code-search worktree-start: no index: ${started.reason}\n`);
+    const remedy = setupCliCommand(pluginRoot, ["index", engineId, "--checkout", "worktree"]);
+    const message = rebuild.renderBackgroundStart(started, remedy);
+    if (message === undefined) return undefined;
+    return JSON.stringify({
+      systemMessage: message,
+      ...(started.kind === "failed"
+        ? { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: message } }
+        : {}),
+    });
+  }
+
+  // One budget for either use case; a rebuild recovers a dead foreground build, a copy starts
+  // from the main tree's index.
+  const run = { layout, projectDir, home, env, engineId, budgetMs: inherit.INHERIT_BUDGET_MS };
+  const outcome =
+    descriptor.worktrees === "rebuild"
+      ? await rebuild.rebuildWorktreeIndex({ ...run, descriptor }, io)
+      : await inherit.inheritWorktreeIndex({ ...run, descriptor }, io);
   const logLine = describeOutcome(outcome);
   if (logLine !== undefined) process.stderr.write(`${logLine}\n`);
   if (!speaks) return undefined;
@@ -173,6 +205,7 @@ export async function worktreeStart(input: WorktreeStartInput): Promise<string |
 function describeOutcome(outcome: InheritOutcome): string | undefined {
   if (outcome.kind === "blocked") return `code-search worktree-start: blocked at ${outcome.stage}: ${outcome.reason}`;
   if (outcome.kind === "skipped") return undefined;
+  if (outcome.kind === "built") return "code-search worktree-start: built this worktree's index";
   return `code-search worktree-start: inherited (${outcome.refresh}, ${String(outcome.changed ?? "unknown")} changed)`;
 }
 

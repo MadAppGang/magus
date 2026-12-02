@@ -44,14 +44,17 @@ export async function verify(io: SetupIo, ctx: SetupContext, flags: VerifyFlags)
   const command = "verify";
   const query = flags.query ?? DEFAULT_VERIFY_QUERY;
   const serverPath = join(ctx.pluginRoot, "mcp", "server.ts");
+  const layout = resolveWorktree(ctx.projectDir, io);
   const engine = loadSettings(
     {
       home: ctx.home,
       projectDir: ctx.projectDir,
       readFileText: (path) => io.readText(path),
     },
-    resolveWorktree(ctx.projectDir, io),
+    layout,
   ).settings.engine;
+  // The server reads the five layers and this worktree's index, so a pass here covers both.
+  const worktree = layout.kind === "linked" ? { worktree: { mainProjectDir: layout.mainProjectDir } } : {};
 
   const log: string[] = [];
   const client = io.connect(
@@ -103,7 +106,7 @@ export async function verify(io: SetupIo, ctx: SetupContext, flags: VerifyFlags)
       code: m[2],
       message: m[3],
     }));
-    const data = { query, tools, served: served?.[0] ?? null, notes, engine: engine ?? null };
+    const data = { query, tools, served: served?.[0] ?? null, notes, engine: engine ?? null, ...worktree };
 
     // A served answer is not a working one: the server can serve a call and say in the
     // same breath that the engine had nothing to answer from.

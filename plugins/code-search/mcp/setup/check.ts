@@ -46,15 +46,17 @@ import {
 import type { FileKind } from "../core/index-descriptor";
 import {
   indexQuestionOwner,
+  inheritedLayerNames,
   parseWorktreeState,
   resolveWorktree,
+  worktreeIndexCommand,
   worktreeStatePath,
   type WorktreeLayout,
 } from "../core/worktree";
 
-/** The sentence a linked worktree's index question gains when main has no index to copy. */
+/** The sentence a linked worktree's index question gains when the main checkout has no index. */
 export const INDEX_MAIN_FIRST_HINT =
-  "Tip: index the main project first, so future new worktrees start from a copy and do not need a full reindex.";
+  "Indexing from here builds the index in the main checkout too, so later worktrees start from it.";
 
 // ---------------------------------------------------------------------------
 // IO
@@ -148,6 +150,40 @@ export function layerPath(layer: LayerName, home: string, projectDir: string): s
   return path;
 }
 
+/** What a settings write is for; the two differ only in their default layer. */
+export type WritePurpose = "configure" | "dismiss";
+
+/**
+ * The layer a write goes to: `flag` when given; otherwise, for `configure`, the most
+ * specific layer where the plugin is enabled (local, then project, then user; none →
+ * local); for `dismiss`, `project` when the plugin is enabled there, else `local` (never
+ * the user file: a dismissal is about one project).
+ */
+export function targetLayer(
+  purpose: WritePurpose,
+  flag: LayerName | undefined,
+  enabledIn: readonly LayerName[],
+): LayerName {
+  if (flag !== undefined) return flag;
+  if (purpose === "dismiss") return enabledIn.includes("project") ? "project" : "local";
+  for (const layer of ["local", "project", "user"] as const) {
+    if (enabledIn.includes(layer)) return layer;
+  }
+  return "local";
+}
+
+/**
+ * The layer a write goes to when the caller names none, and the one `status` recommends.
+ * `targetLayer`, except that in a linked worktree writing to the main checkout a `project`
+ * default becomes `local`: the project layer there is this branch's committed file, which
+ * reaches later worktrees only once merged, while the main checkout's local settings reach
+ * every worktree at once.
+ */
+export function defaultLayer(purpose: WritePurpose, enabledIn: readonly LayerName[], linked: boolean): LayerName {
+  const layer = targetLayer(purpose, undefined, enabledIn);
+  return linked && layer === "project" ? "local" : layer;
+}
+
 // ---------------------------------------------------------------------------
 // Report
 // ---------------------------------------------------------------------------
@@ -177,10 +213,35 @@ export interface EngineReport {
   receiptPath?: string;
   /** Project-relative marker, when the engine has a project step. */
   indexMarker?: string;
+  /** This project's own marker is a regular file (in a linked worktree: this worktree's). */
   indexed?: boolean;
+  /**
+   * Linked worktree only, engines with a project step whose index is not engine-managed: the
+   * main checkout's marker is a regular file.
+   */
+  mainIndexed?: boolean;
+  /**
+   * Engines with a project step: nothing is left to index. Outside a linked worktree, and for
+   * an engine-managed index (the engine indexes each checkout itself), `indexed`. Otherwise in
+   * a linked worktree `indexed && mainIndexed` (this worktree has its index, and later
+   * worktrees can start from the main checkout's).
+   */
+  indexComplete?: boolean;
   /** Deep/updates only. */
   version?: string;
   latest?: string;
+}
+
+export interface WorktreeReport {
+  /** This project directory inside the main checkout. */
+  mainProjectDir: string;
+  /**
+   * The main checkout's own settings (user, main project, main local) set an engine (a name
+   * or `false`) or `setup: "dismissed"`, and give the same engine and setup preference this
+   * worktree reads, so later worktrees inherit this setup. false when the setup lives only
+   * in this worktree's files, and when nothing is set anywhere.
+   */
+  mainConfigured: boolean;
 }
 
 export interface SetupReport extends SetupState {
@@ -192,6 +253,10 @@ export interface SetupReport extends SetupState {
   setup?: SetupPreference;
   /** Settings layers where `enabledPlugins["code-search@<marketplace>"]` is true. */
   enabledIn: readonly LayerName[];
+  /** The layer a `configure` with no `--layer` writes, and the one setup recommends (`defaultLayer`). */
+  defaultLayer: LayerName;
+  /** Present only in a linked git worktree. */
+  worktree?: WorktreeReport;
   engineReport?: EngineReport;
   deep: boolean;
   /** Present exactly when the headline prompts. */
@@ -229,16 +294,32 @@ export function evaluateSetup(input: CheckInput, io: CheckIo): SetupReport {
   }
 
   const { engine, setup, engines } = load.settings;
+  const enabledIn = enabledLayers(io, home, projectDir);
+  // Three names however many rows: `loadSettings` pads a missing project dir to three rows.
+  const layerNames = projectDir === "" ? ["user", "project", "local"] : inheritedLayerNames(layout, true);
   const report: Omit<SetupReport, "headline" | "findings"> = {
     pluginRoot,
     projectDir,
     home,
-    layers: load.layers,
-    enabledIn: enabledLayers(io, home, projectDir),
+    layers: load.layers.map((layer, index) => ({ ...layer, name: layerNames[index] ?? "settings" })),
+    enabledIn,
+    defaultLayer: defaultLayer("configure", enabledIn, layout.kind === "linked"),
     deep: false,
   };
   if (engine !== undefined) report.engine = engine;
   if (setup !== undefined) report.setup = setup;
+  if (layout.kind === "linked") {
+    // What a later worktree would inherit: the main checkout's own three layers.
+    const main = loadSettings({ home, projectDir: layout.mainProjectDir, readFileText: (path) => io.readText(path) }).settings;
+    // Nothing set in the main checkout is not a configured main checkout, even when this
+    // worktree sets nothing either.
+    const mainDecided = main.engine !== undefined || main.setup === "dismissed";
+    report.worktree = {
+      mainProjectDir: layout.mainProjectDir,
+      mainConfigured:
+        mainDecided && main.engine === engine && (main.setup ?? "active") === (setup ?? "active"),
+    };
+  }
 
   // `none` is terminal: the user chose Grep, Glob and Read as they come.
   if (engine === undefined) {
@@ -389,6 +470,17 @@ function evaluateEngine(
       layout.kind === "linked"
         ? plainKind(io, layout.root, join(layout.relative, step.marker)) === "file"
         : io.kind(markerPath) !== "missing";
+    if (layout.kind === "linked" && entry.index?.worktrees === "engine-managed") {
+      // The engine indexes each checkout itself on its first search: the main checkout's index
+      // says nothing about this worktree, so it is not reported.
+      report.indexComplete = report.indexed;
+    } else if (layout.kind === "linked") {
+      report.mainIndexed = plainKind(io, layout.mainRoot, join(layout.relative, step.marker)) === "file";
+      // Any other kind needs an index here AND one in the main checkout for later worktrees.
+      report.indexComplete = report.indexed && report.mainIndexed;
+    } else {
+      report.indexComplete = report.indexed;
+    }
     if (!report.indexed) {
       const worktree = worktreeIndexFacts(entry, id, layout, setup, input, io);
       // The start hook (or the engine itself) owns the outcome: a question now would be
@@ -426,7 +518,9 @@ function worktreeIndexFacts(
   const descriptor = entry.index;
   const mainMarker: FileKind =
     descriptor === undefined ? "missing" : plainKind(io, layout.mainRoot, join(layout.relative, descriptor.path));
-  const updateCommand = descriptor?.worktrees === "copy" ? descriptor.copy.update[0] : undefined;
+  // The command the start hook would run here, whatever the descriptor kind: the same helper
+  // the hook uses, so a rebuild in progress is the hook's question, not this one's.
+  const command = worktreeIndexCommand(descriptor)?.[0];
   const state = parseWorktreeState(
     io.readText(worktreeStatePath(io.env, input.home, input.projectDir)),
     layout.incarnation,
@@ -437,12 +531,13 @@ function worktreeIndexFacts(
     engineId,
     setup: setup ?? "active",
     descriptor,
-    commandOnPath: updateCommand !== undefined && whichOnPath(updateCommand, io.env["PATH"], io) !== undefined,
+    commandOnPath: command !== undefined && whichOnPath(command, io.env["PATH"], io) !== undefined,
     mainMarker,
     worktreeMarker: descriptor === undefined ? "missing" : plainKind(io, layout.root, join(layout.relative, descriptor.path)),
     ownedTracked: false,
     state,
   });
+  // Only a copy starts from the main checkout's index, so only a copy is helped by the tip.
   return { owner, hint: descriptor?.worktrees === "copy" && mainMarker !== "file" };
 }
 
@@ -451,7 +546,7 @@ function worktreeIndexFacts(
  * path from the root to the entry must resolve to itself. The fast path's counterpart of
  * the start hook's `containedKind`, from the read-only `CheckIo` (which has no lstat).
  */
-function plainKind(io: CheckIo, root: string, rel: string): FileKind {
+export function plainKind(io: CheckIo, root: string, rel: string): FileKind {
   const realRoot = io.realpath(root);
   if (realRoot === undefined || isAbsolute(rel)) return "other";
   const segments = rel.split("/").filter((s) => s !== "" && s !== ".");

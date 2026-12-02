@@ -34,6 +34,7 @@ import { whichOnPath } from "../setup/check";
 import { changedFiles, uncommittedPaths } from "./changed-files";
 import { containedKind } from "./containment";
 import type { WorktreeIo } from "./ports";
+import { leaveCopying, recoverDeadRun, writeRecord, type RunRecord } from "./recover";
 import { copyIndex } from "./snapshot";
 import { ownedTrackedState, rollbackIndex } from "./state";
 
@@ -49,12 +50,22 @@ export interface InheritInput {
   engineId: string;
   descriptor: CopyDescriptor;
   budgetMs: number;
+  /**
+   * Treat a `failed` record as absent. The start hook never sets it (a failure is asked about
+   * once, by the evaluator); the setup CLI always does, because the user asked for this index now.
+   */
+  retryFailed?: boolean;
   /** The descriptor of the engine a dead run recorded, when it is not `engineId`. Defaults to the catalog's. */
   descriptorOf?: (engineId: string) => IndexDescriptor | undefined;
 }
 
-/** A lock older than this belongs to a dead run (above the hook's 120 s timeout). */
-const LOCK_STALE_MS = 150_000;
+/** The start hook's own deadline: inside its 120 s hooks.json timeout, with room to answer. The setup CLI's copy uses it too. */
+export const INHERIT_BUDGET_MS = 105_000;
+/**
+ * A lock older than this belongs to a dead run (above the hook's 120 s timeout). `rebuild.ts`
+ * takes the same lock with the same bound.
+ */
+export const LOCK_STALE_MS = 150_000;
 /** Cap on the engine's own refresh of main; the catch-up gets whatever remains. */
 const REFRESH_CAP_MS = 60_000;
 const VCS_TIMEOUT_MS = 15_000;
@@ -131,6 +142,7 @@ export async function inheritWorktreeIndex(input: InheritInput, io: WorktreeIo):
   const statePath = worktreeStatePath(input.env, input.home, projectDir);
   const lockPath = worktreeLockPath(input.env, input.home, layout.mainRoot);
   const rel = (p: string): string => (layout.relative === "" ? p : join(layout.relative, p));
+  const run: RunRecord = { io, statePath, incarnation: layout.incarnation };
 
   // ---- the lock ---------------------------------------------------------------------
   const wait = remaining();
@@ -152,29 +164,9 @@ export async function inheritWorktreeIndex(input: InheritInput, io: WorktreeIo):
     await lock.release().catch(() => undefined);
   }
 
-  /** Writes the state record for `engine` (this run's by default); false when it could not be written. */
-  async function record(
-    s: Omit<WorktreeState, "engine" | "incarnation" | "updatedAt">,
-    engine: string = input.engineId,
-  ): Promise<boolean> {
-    try {
-      await io.writeText(statePath, JSON.stringify({ engine, incarnation: layout.incarnation, updatedAt: io.now(), ...s }));
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * The ONE way out of `copying` once the files are rolled back: a durable `failed` record, or
-   * failing that no record at all (a `copying` left behind would make the next start delete
-   * whatever index the user builds meanwhile, and the facade hold the index back). True only
-   * when the state read back is no longer `copying`.
-   */
-  async function leaveCopying(stage: BlockStage, reason: string, engine: string = input.engineId): Promise<boolean> {
-    if (await record({ phase: "failed", stage, reason }, engine)) return true;
-    await io.removeTree(statePath);
-    return parseWorktreeState(io.readText(statePath), layout.incarnation)?.phase !== "copying";
+  /** Writes this run's state record; false when it could not be written. */
+  function record(s: Omit<WorktreeState, "engine" | "incarnation" | "updatedAt">): Promise<boolean> {
+    return writeRecord(run, input.engineId, s);
   }
 
   // ---- everything below runs holding the lock ----------------------------------------
@@ -185,7 +177,7 @@ export async function inheritWorktreeIndex(input: InheritInput, io: WorktreeIo):
     // Judged FIRST: cleaning up a dead run needs none of rows 4-5 (main may have lost its index,
     // the engine may have left PATH or changed since), and skipping it would leave the facade
     // holding the index back for good.
-    if (recorded?.phase === "copying") return recoverDeadRun(recorded);
+    if (recorded?.phase === "copying") return recoverDead(recorded);
 
     const containedAll = (root: string, paths: readonly string[]) =>
       paths.map((p) => containedKind(io, root, rel(p)));
@@ -203,7 +195,9 @@ export async function inheritWorktreeIndex(input: InheritInput, io: WorktreeIo):
     // all: a new attempt, decided from the marker, not from the leftovers of our own earlier run
     // (an ignore file the user committed under `owned` is not a reason to refuse).
     const restarting = recorded?.phase === "complete" && worktreeMarker === "missing";
-    const state = restarting ? undefined : recorded;
+    // A caller that asked for a retry: an earlier `failed` attempt is not a reason to skip.
+    const retrying = recorded?.phase === "failed" && input.retryFailed === true;
+    const state = restarting || retrying ? undefined : recorded;
 
     const verdict = eligibility({
       claudishChild: input.env["CLAUDISH_PANE_CHILD"] === "1",
@@ -253,7 +247,7 @@ export async function inheritWorktreeIndex(input: InheritInput, io: WorktreeIo):
       }));
       if (!rolled.ok) return { kind: "blocked", stage, reason, advice: false };
       // Advice only once the state is out of `copying` for good (a `failed` record, or none).
-      return { kind: "blocked", stage, reason, advice: await leaveCopying(stage, reason) };
+      return { kind: "blocked", stage, reason, advice: await leaveCopying(run, input.engineId, stage, reason) };
     };
 
     try {
@@ -352,31 +346,11 @@ export async function inheritWorktreeIndex(input: InheritInput, io: WorktreeIo):
     }
   }
 
-  /** Row 6: roll the dead run back with the RECORDED engine's descriptor. */
-  async function recoverDeadRun(state: WorktreeState): Promise<InheritOutcome> {
+  /** Row 6: roll the dead run back with the RECORDED engine's descriptor (a copy's or a rebuild's). */
+  function recoverDead(state: WorktreeState): Promise<InheritOutcome> {
     const recorded =
       state.engine === input.engineId ? descriptor : (input.descriptorOf ?? defaultDescriptorOf)(state.engine);
-    const stuck: InheritOutcome = {
-      kind: "blocked",
-      stage: "state",
-      reason: "a previous start did not finish and its files could not be removed",
-      advice: false,
-    };
-    if (recorded === undefined || recorded.worktrees !== "copy") return stuck;
-
-    const kinds = [recorded.path, ...recorded.owned].map((p) => containedKind(io, layout.root, layout.relative === "" ? p : join(layout.relative, p)));
-    if (kinds.includes("other")) return stuck;
-    // `rollbackIndex` runs `ownedTracked` over THIS (the recorded engine's) `owned` first.
-    const rolled = await rollbackIndex(io, { projectDir, owned: recorded.owned, marker: recorded.path }).catch(() => ({
-      ok: false,
-    }));
-    if (!rolled.ok) return stuck;
-
-    const reason = "a previous start did not finish";
-    // Advice only once the record is out of `copying` (written `failed`, or removed); otherwise
-    // the gate keeps holding and the next start recovers again.
-    const left = await leaveCopying("state", reason, state.engine);
-    return { kind: "blocked", stage: "state", reason, advice: left };
+    return recoverDeadRun(run, { layout, projectDir, state, descriptor: recorded });
   }
 
   async function verify(delta: Awaited<ReturnType<typeof changedFiles>>): Promise<string | undefined> {

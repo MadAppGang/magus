@@ -240,7 +240,7 @@ describe("Worktree safety, locks, containment, and crash recovery (child-process
     expect(mainSymRun.worktreeStart.stdout).toBe("");
     expect(existsSync(join(sMainSym.wtDir, ".codegraph", "codegraph.db"))).toBe(false);
     expect(mainSymRun.offerSetup.additionalContext).toContain(
-      "Tip: index the main project first, so future new worktrees start from a copy and do not need a full reindex.",
+      "Indexing from here builds the index in the main checkout too, so later worktrees start from it.",
     );
   });
 

@@ -2,6 +2,11 @@
  * index-descriptor.ts — what an engine declares about its on-disk index so a new git
  * worktree can start from a copy of the main tree's index.
  *
+ * Three kinds: `copy` (the start hook copies the main tree's index and catches it up),
+ * `rebuild` (the start hook builds the worktree's own index, in the background) and
+ * `engine-managed` (the engine indexes each checkout itself on its first search; the start
+ * hook places nothing in a worktree).
+ *
  * Types only. Engine knowledge (which files, which SQL) lives in `adapters/catalog.ts`
  * and fills these in; nothing generic names an engine.
  */
@@ -51,6 +56,20 @@ export interface CopyRecipe {
 
 export type IndexDescriptor =
   | { worktrees: "engine-managed"; path: string } // path = projectStep.marker
+  | {
+      /**
+       * The index cannot be copied (it records no commit to catch up from), but builds
+       * locally and free: each new worktree's own is built in the background from its start,
+       * with no question.
+       */
+      worktrees: "rebuild";
+      /** = projectStep.marker */
+      path: string;
+      /** The rollback ALLOWLIST, as for `copy`: rollback deletes these and nothing else. */
+      owned: readonly string[];
+      /** The build's argv; may hold `CHECKOUT_DIR_PLACEHOLDER` (`<project>`), replaced with the target checkout before it runs. cwd = that checkout. */
+      build: readonly string[];
+    }
   | {
       worktrees: "copy";
       path: string;

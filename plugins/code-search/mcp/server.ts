@@ -588,10 +588,10 @@ export function createServer(env: NodeJS.ProcessEnv, write: (line: string) => vo
   }
 
   /**
-   * The facade gate. Only in a linked worktree, for an engine whose index is copied (not
-   * engine-managed, not absent):
-   *   - "preparing": the start hook's record says `copying` (the index is half-copied or not
-   *     yet caught up), or
+   * The facade gate. Only in a linked worktree, for an engine whose index is copied or built
+   * per worktree (not engine-managed, not absent):
+   *   - "preparing": the start hook's record says `copying` (the index is half-copied, not
+   *     yet caught up, or still being built) or `building` (a background build is running), or
    *   - "unsafe": the index path is a symlink, escapes the worktree or is a directory (anything
    *     but a regular file), whatever the record says; the engine must never open it (it could be main's).
    * Both come from `indexReady`, the single readiness test.
@@ -602,7 +602,7 @@ export function createServer(env: NodeJS.ProcessEnv, write: (line: string) => vo
     if (engineId === undefined) return undefined;
     try {
       const descriptor = catalogEntry(engineId)?.index;
-      if (descriptor?.worktrees !== "copy") return undefined;
+      if (descriptor?.worktrees !== "copy" && descriptor?.worktrees !== "rebuild") return undefined;
       const projectDir = projectDirOf(env);
       const checkIo = makeNodeCheckIo(env);
       const layout = layoutOf(projectDir, checkIo);
@@ -616,9 +616,9 @@ export function createServer(env: NodeJS.ProcessEnv, write: (line: string) => vo
         layout.root,
         layout.relative === "" ? descriptor.path : join(layout.relative, descriptor.path),
       );
-      // The ONE readiness test (`indexReady`): a regular marker file and a record that is not `copying`.
+      // The ONE readiness test (`indexReady`): a regular marker file and a record that is not `copying` or `building`.
       if (indexReady(marker, state)) return undefined;
-      if (state?.phase === "copying") return "preparing";
+      if (state?.phase === "copying" || state?.phase === "building") return "preparing";
       // A missing marker is today's `index_missing` path; a link, an escape or a directory at the
       // marker is never opened.
       return marker === "missing" ? undefined : "unsafe";

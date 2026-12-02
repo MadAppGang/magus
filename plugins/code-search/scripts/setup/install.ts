@@ -22,16 +22,21 @@ import {
   withProjectDir,
   type CatalogEntry,
   type PackageManager,
+  type ProjectStep,
 } from "../../mcp/adapters/catalog";
+import { rootBuildLockPath, type InheritOutcome, type SkipReason } from "../../mcp/core/worktree";
 import {
   extrasRecorded,
   parseVersionLine,
+  plainKind,
   setupCliCommand,
   whichOnPath,
   type RunResult,
 } from "../../mcp/setup/check";
+import { INHERIT_BUDGET_MS } from "../../mcp/worktree/inherit";
+import { atMainCheckout, type Checkout } from "./checkout";
 import type { SetupContext, SetupIo } from "./io";
-import { failed, processFailure, processSucceeded, type Outcome } from "./report";
+import { failed, processFailure, processSucceeded, type Failure, type Outcome } from "./report";
 
 /**
  * Deadline for an install, upgrade or index run. Under the ten minutes the guided skill
@@ -44,6 +49,11 @@ const VERSION_TIMEOUT_MS = 15_000;
 
 export interface RunFlags {
   dryRun: boolean;
+}
+
+export interface IndexFlags extends RunFlags {
+  /** Resolved once by the CLI; absent means not a linked worktree. */
+  checkout?: Checkout;
 }
 
 // ---------------------------------------------------------------------------
@@ -236,7 +246,7 @@ export async function upgradeEngine(io: SetupIo, ctx: SetupContext, id: string, 
 // index
 // ---------------------------------------------------------------------------
 
-export async function indexEngine(io: SetupIo, ctx: SetupContext, id: string, flags: RunFlags): Promise<Outcome> {
+export async function indexEngine(io: SetupIo, ctx: SetupContext, id: string, flags: IndexFlags): Promise<Outcome> {
   const command = `index ${id}`;
   const entry = mustEntry(id);
   const step = entry.projectStep;
@@ -251,10 +261,19 @@ export async function indexEngine(io: SetupIo, ctx: SetupContext, id: string, fl
     };
   }
 
-  const argv = withProjectDir([...step.argv, ...(step.unattended ?? [])], ctx.projectDir);
+  const checkout = flags.checkout ?? { linked: false };
+  // A `rebuild` descriptor, in a linked worktree building there only: the start hook's build,
+  // run now in the foreground and recorded like the hook's, so it replaces a failed build's
+  // record or a dead background build's.
+  const worktreeBuild =
+    checkout.linked && !atMainCheckout(checkout) && entry.index?.worktrees === "rebuild" ? entry.index : undefined;
+  const argv =
+    worktreeBuild !== undefined
+      ? withProjectDir(worktreeBuild.build, ctx.projectDir)
+      : withProjectDir([...step.argv, ...(step.unattended ?? [])], ctx.projectDir);
   const planned = shellQuote(argv);
   const marker = join(ctx.projectDir, step.marker);
-  const gitignore = `${step.marker.split("/")[0] ?? step.marker}/`;
+  const gitignore = gitignoreEntry(entry, step.marker);
 
   const binary = argv[0];
   if (binary === undefined || whichOnPath(binary, io.env["PATH"], io) === undefined) {
@@ -265,6 +284,19 @@ export async function indexEngine(io: SetupIo, ctx: SetupContext, id: string, fl
     });
   }
 
+  // An engine that indexes each checkout itself on its first search (engine-managed) is
+  // indexed in this worktree only, whichever checkout the flag names: an index in the main
+  // checkout would not serve this worktree, and the engine edits the checkout it runs in.
+  const engineManaged = checkout.linked && entry.index?.worktrees === "engine-managed";
+  if (atMainCheckout(checkout) && !engineManaged) {
+    return indexAtMainCheckout(io, ctx, id, entry, step, checkout, flags.dryRun);
+  }
+  // In a linked worktree with --checkout worktree, or an engine-managed index: today's build,
+  // in this worktree only.
+  const where = checkout.linked
+    ? { checkout: checkout.checkout, ...(engineManaged ? { worktreeIndex: "engine" } : {}) }
+    : {};
+
   if (flags.dryRun) {
     return {
       command,
@@ -274,7 +306,57 @@ export async function indexEngine(io: SetupIo, ctx: SetupContext, id: string, fl
       dryRun: true,
       actions: [`cd ${shellQuote([ctx.projectDir])} && ${planned}`],
       details: [`Cost: ${step.cost}`],
-      data: { marker, gitignore, cost: step.cost },
+      data: { ...where, marker, ...gitignoreField(gitignore), cost: step.cost },
+    };
+  }
+
+  if (worktreeBuild !== undefined && checkout.linked) {
+    const outcome = await io
+      .rebuildIndex({
+        layout: checkout.layout,
+        projectDir: ctx.projectDir,
+        home: ctx.home,
+        env: io.env,
+        engineId: id,
+        descriptor: worktreeBuild,
+        budgetMs: LONG_RUN_TIMEOUT_MS,
+        retryFailed: true,
+      })
+      .catch((error: unknown): InheritOutcome => ({ kind: "blocked", stage: "state", reason: messageOf(error), advice: true }));
+    const succeeded = outcome.kind === "built" || (outcome.kind === "skipped" && io.kind(marker) === "file");
+    if (!succeeded) {
+      const markerMissing = outcome.kind === "blocked" && outcome.markerMissing === true;
+      const reason = outcome.kind === "blocked" ? `${outcome.stage}: ${outcome.reason}` : outcome.kind === "skipped" ? outcome.reason : outcome.kind;
+      return failed(
+        command,
+        markerMissing
+          ? {
+              code: "index_marker_missing",
+              message: `${planned} exited 0 in this worktree (${ctx.projectDir}), but ${step.marker} was not created; nothing was left half-built here.`,
+              remedy: `Run it yourself in this worktree and read its output: ${planned}`,
+              path: marker,
+            }
+          : {
+              code: "index_failed",
+              message: `Building this worktree's ${id} index did not finish (${reason}); nothing was left half-built here.`,
+              remedy: `Run it yourself in this worktree to see the whole output: ${planned}`,
+            },
+        { actions: [planned], data: { ...where } },
+      );
+    }
+    return {
+      command,
+      ok: true,
+      exitCode: 0,
+      summary:
+        outcome.kind === "built"
+          ? `Indexed this worktree with ${id}: ${step.marker} exists.`
+          : `This worktree already has its ${id} index: ${step.marker} exists.`,
+      actions: outcome.kind === "built" ? [planned] : [],
+      data: { ...where, marker, ...gitignoreField(gitignore) },
+      ...(gitignore === undefined
+        ? {}
+        : { details: [`Consider adding ${gitignore} to .gitignore: it is generated and machine-specific.`] }),
     };
   }
 
@@ -309,11 +391,335 @@ export async function indexEngine(io: SetupIo, ctx: SetupContext, id: string, fl
     command,
     ok: true,
     exitCode: 0,
-    summary: `Indexed this project with ${id}: ${step.marker} exists.`,
+    summary: engineManaged
+      ? `Indexed this worktree with ${id}; ${id} indexes each later worktree itself on its first search.`
+      : `Indexed this project with ${id}: ${step.marker} exists.`,
     actions: [planned],
-    data: { marker, gitignore },
-    details: [`Consider adding ${gitignore} to .gitignore: it is generated and machine-specific.`],
+    data: { ...where, marker, ...gitignoreField(gitignore) },
+    ...(gitignore === undefined
+      ? {}
+      : { details: [`Consider adding ${gitignore} to .gitignore: it is generated and machine-specific.`] }),
   };
+}
+
+// ---------------------------------------------------------------------------
+// index, from a linked worktree: the main checkout first, then this worktree
+// ---------------------------------------------------------------------------
+
+/**
+ * The stale bound of the root-build lock: above `LONG_RUN_TIMEOUT_MS`, so a live builder is
+ * never reclaimed.
+ */
+const ROOT_BUILD_LOCK_STALE_MS = 600_000;
+
+type WorktreeIndex = "copy" | "build" | "own";
+
+/**
+ * `index` in a linked worktree, writing to the main checkout (the default):
+ *
+ *   1. the main checkout's index, built there when it has none, whatever this worktree has
+ *      (under the root-build lock, re-checked under it and after a failed build);
+ *   2. this worktree's: a copy of the main checkout's (`copy` descriptors), or its own
+ *      build (`rebuild`, or no descriptor). An engine-managed index never comes here: it is
+ *      built in this worktree only (see `indexEngine`).
+ *
+ * ONE deadline for the whole run, `LONG_RUN_TIMEOUT_MS` from its start: the lock wait, the
+ * root build, the copy and the worktree build each get what remains, and the root step
+ * leaves `INHERIT_BUDGET_MS` for the worktree step whenever there is one.
+ */
+async function indexAtMainCheckout(
+  io: SetupIo,
+  ctx: SetupContext,
+  id: string,
+  entry: CatalogEntry,
+  step: ProjectStep,
+  checkout: Extract<Checkout, { linked: true }>,
+  dryRun: boolean,
+): Promise<Outcome> {
+  const command = `index ${id}`;
+  const deadline = io.now() + LONG_RUN_TIMEOUT_MS;
+  const remaining = (): number => deadline - io.now();
+  const { layout, mainProjectDir } = checkout;
+  const rel = join(layout.relative, step.marker);
+  const descriptor = entry.index;
+  const cli = (args: readonly string[]): string => setupCliCommand(ctx.pluginRoot, args);
+  const worktreeOnly = cli(["index", id, "--checkout", "worktree"]);
+
+  const rootArgv = withProjectDir([...step.argv, ...(step.unattended ?? [])], mainProjectDir);
+  const rootPlanned = shellQuote(rootArgv);
+  const rootMarker = join(mainProjectDir, step.marker);
+  const rootPresent = (): boolean => plainKind(io, layout.mainRoot, rel) === "file";
+  const ownPresent = (): boolean => plainKind(io, layout.root, rel) === "file";
+  // A `rebuild` descriptor's build is what the start hook runs in a worktree; run and show the same.
+  const wtArgv =
+    descriptor?.worktrees === "rebuild"
+      ? withProjectDir(descriptor.build, ctx.projectDir)
+      : withProjectDir([...step.argv, ...(step.unattended ?? [])], ctx.projectDir);
+  const gitignore = gitignoreEntry(entry, step.marker);
+  const marker = join(ctx.projectDir, step.marker);
+  const cd = (dir: string, cmd: string): string => `cd ${shellQuote([dir])} && ${cmd}`;
+
+  const present = rootPresent();
+  const planned: WorktreeIndex = ownPresent() ? "own" : descriptor?.worktrees === "copy" ? "copy" : "build";
+  const worktreeCommand =
+    planned === "copy" && descriptor?.worktrees === "copy"
+      ? shellQuote(descriptor.copy.update)
+      : planned === "build"
+        ? shellQuote(wtArgv)
+        : undefined;
+  const base = {
+    checkout: "main",
+    marker,
+    cost: step.cost,
+    ...gitignoreField(gitignore),
+  };
+
+  if (dryRun) {
+    const actions = [
+      ...(present ? [] : [cd(mainProjectDir, rootPlanned)]),
+      ...(worktreeCommand === undefined ? [] : [cd(ctx.projectDir, worktreeCommand)]),
+    ];
+    const details = [`Cost: ${step.cost}`];
+    if (planned === "copy") details.push("copies the main checkout's index into this worktree first");
+    return {
+      command,
+      ok: true,
+      exitCode: 0,
+      summary: `${command}: ${present ? "the main checkout is already indexed" : `would index the main checkout (${mainProjectDir})`}, then ${describeWorktreeStep(planned)}.`,
+      dryRun: true,
+      actions,
+      details,
+      data: { ...base, root: { projectDir: mainProjectDir, marker: rootMarker, present }, worktreeIndex: planned },
+    };
+  }
+
+  // ---- 1. the main checkout ------------------------------------------------------------
+  const actions: string[] = [];
+  const reserve = planned === "copy" || planned === "build" ? INHERIT_BUDGET_MS : 0;
+  const rootLeft = (): number => remaining() - reserve;
+  const root = { projectDir: mainProjectDir, marker: rootMarker, present, built: false };
+  const rootFailed = (failure: Failure): Outcome =>
+    failed(command, failure, { actions, data: { ...base, root, worktreeIndex: "none" } });
+
+  if (!present) {
+    const lockPath = rootBuildLockPath(io.env, ctx.home, layout.mainRoot);
+    const wait = rootLeft();
+    let lock: Awaited<ReturnType<SetupIo["acquireLock"]>> = { ok: false };
+    if (wait > 0) lock = await io.acquireLock(lockPath, { staleMs: ROOT_BUILD_LOCK_STALE_MS, waitMs: wait });
+    if (!lock.ok) {
+      return rootFailed({
+        code: "index_failed",
+        message: `Another setup is building the main checkout's index (${mainProjectDir}), and it did not finish in time; nothing was built here.`,
+        remedy: `Run it again: ${cli(["index", id])}`,
+      });
+    }
+    try {
+      // Another run may have built it while this one waited.
+      if (!rootPresent()) {
+        const timeoutMs = rootLeft();
+        if (timeoutMs <= 0) {
+          return rootFailed({
+            code: "index_failed",
+            message: `No time was left to index the main checkout (${mainProjectDir}) after waiting for another setup; nothing was built.`,
+            remedy: `Run it again: ${cli(["index", id])}`,
+          });
+        }
+        actions.push(cd(mainProjectDir, rootPlanned));
+        const result = await io.run(rootArgv, { cwd: mainProjectDir, timeoutMs });
+        // A session in the main checkout may have built it meanwhile (its own engine lock then
+        // fails this run): a complete index there is success.
+        const builtElsewhere = async (): Promise<boolean> =>
+          rootPresent() &&
+          (descriptor?.worktrees !== "copy" || (await io.inspectIndex(mainProjectDir, descriptor)).complete);
+        if (!processSucceeded(result) && !(await builtElsewhere())) {
+          return rootFailed({
+            code: "index_failed",
+            message: `${rootPlanned} did not succeed in the main checkout (${mainProjectDir}); nothing was copied into this worktree.`,
+            remedy: `Run it yourself in ${mainProjectDir} to see the whole output: ${rootPlanned}, or index only this worktree: ${worktreeOnly}`,
+            process: processFailure(rootArgv, result),
+          });
+        }
+        if (!rootPresent()) {
+          return rootFailed({
+            code: "index_marker_missing",
+            message: `${rootPlanned} exited 0 in the main checkout (${mainProjectDir}), but ${step.marker} was not created there.`,
+            remedy: `Run it yourself in ${mainProjectDir} and read its output: ${rootPlanned}, or index only this worktree: ${worktreeOnly}`,
+            path: rootMarker,
+            process: processFailure(rootArgv, result),
+          });
+        }
+        root.built = processSucceeded(result);
+      }
+    } finally {
+      await lock.release().catch(() => undefined);
+    }
+  }
+
+  // ---- 2. this worktree ----------------------------------------------------------------
+  const done = (worktreeIndex: string, summary: string, extra: Record<string, unknown> = {}): Outcome => ({
+    command,
+    ok: true,
+    exitCode: 0,
+    summary,
+    actions,
+    data: { ...base, root, worktreeIndex, ...extra },
+    ...(gitignore === undefined
+      ? {}
+      : { details: [`Consider adding ${gitignore} to this worktree's .gitignore: it is generated and machine-specific.`] }),
+  });
+  const rootLine = root.built
+    ? `Indexed the main checkout (${mainProjectDir}) with ${id}`
+    : `The main checkout (${mainProjectDir}) already has a ${id} index`;
+  const own = (): Outcome => done("own", `${rootLine}; this worktree already has its own index, kept.`);
+  const copyFailed = (message: string, remedy: string, path?: string): Outcome =>
+    failed(
+      command,
+      { code: "index_copy_failed", message, remedy, ...(path === undefined ? {} : { path }) },
+      { actions, data: { ...base, root, worktreeIndex: "none" } },
+    );
+
+  if (planned === "own" || ownPresent()) return own();
+
+  const budgetMs = Math.min(INHERIT_BUDGET_MS, remaining());
+  if (budgetMs <= 0) {
+    return copyFailed(
+      `The main checkout has its ${id} index, but no time was left to give this worktree its own.`,
+      `Run it again: ${cli(["index", id])}`,
+    );
+  }
+  const run = { layout, projectDir: ctx.projectDir, home: ctx.home, env: io.env, engineId: id, budgetMs, retryFailed: true };
+
+  if (descriptor?.worktrees === "copy") {
+    if (worktreeCommand !== undefined) actions.push(cd(ctx.projectDir, worktreeCommand));
+    const outcome = await io.inheritIndex({ ...run, descriptor }).catch(
+      (error: unknown): InheritOutcome => ({ kind: "blocked", stage: "state", reason: messageOf(error), advice: true }),
+    );
+    switch (outcome.kind) {
+      case "inherited":
+        return done(
+          "copied",
+          `${rootLine}; copied it into this worktree and brought it up to date with this branch.`,
+          { refresh: outcome.refresh, ...(outcome.changed === undefined ? {} : { changed: outcome.changed }) },
+        );
+      case "built":
+        return done("built", `${rootLine}; built this worktree's own.`);
+      case "blocked":
+        return copyFailed(
+          `The main checkout has its ${id} index, but copying it into this worktree stopped at ${outcome.stage}: ${outcome.reason}. Nothing was left half-copied here.`,
+          `Run it again (${cli(["index", id])}), or index only this worktree: ${worktreeOnly}`,
+        );
+      case "skipped":
+        return copySkipped(outcome.reason);
+    }
+  }
+
+  // A `rebuild` descriptor: the start hook's build, run now. No descriptor: today's build.
+  if (descriptor?.worktrees === "rebuild") {
+    if (worktreeCommand !== undefined) actions.push(cd(ctx.projectDir, worktreeCommand));
+    const outcome = await io.rebuildIndex({ ...run, descriptor }).catch(
+      (error: unknown): InheritOutcome => ({ kind: "blocked", stage: "state", reason: messageOf(error), advice: true }),
+    );
+    if (outcome.kind === "built" || outcome.kind === "inherited") return done("built", `${rootLine}; built this worktree's own.`);
+    if (outcome.kind === "skipped" && (outcome.reason === "worktree_has_index" || ownPresent())) return own();
+    const reason = outcome.kind === "blocked" ? `${outcome.stage}: ${outcome.reason}` : outcome.reason;
+    if (outcome.kind === "blocked" && outcome.markerMissing === true) {
+      return failed(
+        command,
+        {
+          code: "index_marker_missing",
+          message: `The main checkout has its ${id} index, but ${shellQuote(wtArgv)} exited 0 in this worktree (${ctx.projectDir}) and did not create ${step.marker} there; nothing was left half-built here.`,
+          remedy: `Run it yourself in this worktree and read its output: ${shellQuote(wtArgv)}`,
+          path: marker,
+        },
+        { actions, data: { ...base, root, worktreeIndex: "none" } },
+      );
+    }
+    return failed(
+      command,
+      {
+        code: "index_failed",
+        message: `The main checkout has its ${id} index, but building this worktree's own did not finish (${reason}); nothing was left half-built here.`,
+        remedy: `Run it again (${cli(["index", id])}), or run it yourself in this worktree: ${shellQuote(wtArgv)}`,
+      },
+      { actions, data: { ...base, root, worktreeIndex: "none" } },
+    );
+  }
+
+  if (worktreeCommand !== undefined) actions.push(cd(ctx.projectDir, worktreeCommand));
+  const result = await io.run(wtArgv, { cwd: ctx.projectDir, timeoutMs: budgetMs });
+  if (!processSucceeded(result) || !ownPresent()) {
+    return failed(
+      command,
+      {
+        code: processSucceeded(result) ? "index_marker_missing" : "index_failed",
+        message: `The main checkout has its ${id} index, but ${shellQuote(wtArgv)} did not leave ${step.marker} in this worktree (${ctx.projectDir}).`,
+        remedy: `Run it yourself in this worktree to see the whole output: ${shellQuote(wtArgv)}`,
+        path: marker,
+        process: processFailure(wtArgv, result),
+      },
+      { actions, data: { ...base, root, worktreeIndex: "none" } },
+    );
+  }
+  return done("built", `${rootLine}; built this worktree's own.`);
+
+  /** Every skip the copy can return for the CLI's inputs (`setup: "active"`, `retryFailed`, a linked layout). */
+  function copySkipped(reason: SkipReason): Outcome {
+    switch (reason) {
+      case "worktree_has_index":
+        return own();
+      case "path_unsafe":
+        if (ownPresent()) return own();
+        return copyFailed(
+          `This worktree's index path (${marker}) is a link or a directory, or a file the VCS tracks sits under it; nothing was copied or deleted.`,
+          `Move ${marker} (or what is under its directory) out of the way, then run it again: ${cli(["index", id])}`,
+          marker,
+        );
+      case "command_missing":
+        return copyFailed(
+          `The main checkout has its ${id} index, but ${id}'s update command is not on PATH, so this worktree cannot catch a copy up.`,
+          cli(["install", id]),
+        );
+      case "main_has_no_index":
+        return copyFailed(
+          `The main checkout's ${id} index disappeared after it was built, so nothing was copied into this worktree.`,
+          `Run it again: ${cli(["index", id])}`,
+        );
+      default:
+        // claudish_child, not_linked_worktree, main_tree_unknown, no_engine, setup_dismissed,
+        // no_copy_descriptor, previous_attempt_failed: the CLI's inputs rule these out.
+        throw new TypeError(`index: the copy skipped for a reason its inputs rule out: ${reason}`);
+    }
+  }
+}
+
+function describeWorktreeStep(planned: WorktreeIndex): string {
+  switch (planned) {
+    case "copy":
+      return "copy it into this worktree and bring it up to date with this branch";
+    case "build":
+      return "build this worktree's own";
+    case "own":
+      return "keep this worktree's own index";
+  }
+}
+
+/**
+ * The directory to suggest for `.gitignore`, or undefined when the engine's index directory
+ * carries its own ignore file (a copy recipe that includes `<dir>/.gitignore`).
+ */
+function gitignoreEntry(entry: CatalogEntry, marker: string): string | undefined {
+  const top = marker.split("/")[0] ?? marker;
+  const index = entry.index;
+  if (index?.worktrees === "copy" && index.copy.include.includes(`${top}/.gitignore`)) return undefined;
+  return `${top}/`;
+}
+
+function gitignoreField(gitignore: string | undefined): { gitignore?: string } {
+  return gitignore === undefined ? {} : { gitignore };
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 // ---------------------------------------------------------------------------

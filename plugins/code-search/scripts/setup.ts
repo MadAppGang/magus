@@ -7,9 +7,9 @@
  *     status    [--deep] [--check-updates]
  *     install   <engine> [--dry-run]
  *     upgrade   <engine> [--dry-run]
- *     configure <engine|none> [--layer local|project|user] [--replace] [--dry-run]
- *     index     <engine> [--dry-run]
- *     dismiss   [--layer local|project] [--dry-run]
+ *     configure <engine|none> [--layer local|project|user] [--checkout main|worktree] [--replace] [--dry-run]
+ *     index     <engine> [--checkout main|worktree] [--dry-run]
+ *     dismiss   [--layer local|project] [--checkout main|worktree] [--dry-run]
  *     verify    [--query <text>]
  *     remove-rg-shim [--dry-run]
  *
@@ -26,6 +26,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import { SHIPPED_ENGINE_IDS, type LayerName } from "../mcp/setup/check";
+import { CHECKOUT_CHOICES, resolveCheckout, type Checkout, type CheckoutChoice } from "./setup/checkout";
 import { installEngine, indexEngine, upgradeEngine } from "./setup/install";
 import { makeNodeSetupIo, type SetupContext, type SetupIo } from "./setup/io";
 import { renderJson, renderText, usageError, type Outcome } from "./setup/report";
@@ -39,9 +40,9 @@ export const USAGE = `Usage: setup.ts <subcommand> [args] [--json] [--project <d
   status    [--deep] [--check-updates]
   install   <engine> [--dry-run]
   upgrade   <engine> [--dry-run]
-  configure <engine|none> [--layer local|project|user] [--replace] [--dry-run]
-  index     <engine> [--dry-run]
-  dismiss   [--layer local|project] [--dry-run]
+  configure <engine|none> [--layer local|project|user] [--checkout main|worktree] [--replace] [--dry-run]
+  index     <engine> [--checkout main|worktree] [--dry-run]
+  dismiss   [--layer local|project] [--checkout main|worktree] [--dry-run]
   verify    [--query <text>]
   remove-rg-shim [--dry-run]    (machine-wide: deletes the code-search 8.1 ~/.local/bin/rg)
 
@@ -57,13 +58,13 @@ const ALLOWED: Readonly<Record<Subcommand, readonly string[]>> = {
   status: ["--deep", "--check-updates"],
   install: ["--dry-run"],
   upgrade: ["--dry-run"],
-  configure: ["--layer", "--replace", "--dry-run"],
-  index: ["--dry-run"],
-  dismiss: ["--layer", "--dry-run"],
+  configure: ["--layer", "--checkout", "--replace", "--dry-run"],
+  index: ["--checkout", "--dry-run"],
+  dismiss: ["--layer", "--checkout", "--dry-run"],
   verify: ["--query"],
   "remove-rg-shim": ["--dry-run"],
 };
-const TAKES_VALUE = new Set(["--project", "--layer", "--query"]);
+const TAKES_VALUE = new Set(["--project", "--layer", "--checkout", "--query"]);
 const BOOLEAN = new Set(["--json", "--deep", "--check-updates", "--dry-run", "--replace"]);
 
 export interface Parsed {
@@ -123,6 +124,37 @@ function layerFlag(parsed: Parsed, allowed: readonly LayerName[]): LayerName | u
   return { error: `--layer must be one of ${allowed.join(", ")} for ${parsed.subcommand}, not "${value}"` };
 }
 
+function checkoutFlag(parsed: Parsed): CheckoutChoice | undefined | { error: string } {
+  const value = stringFlag(parsed, "--checkout");
+  if (value === undefined) return undefined;
+  if ((CHECKOUT_CHOICES as readonly string[]).includes(value)) return value as CheckoutChoice;
+  return { error: `--checkout must be one of ${CHECKOUT_CHOICES.join(", ")}, not "${value}"` };
+}
+
+/**
+ * `--checkout` resolved against this project. An explicit `--checkout main` with
+ * `--layer project` in a linked worktree is a usage error: the main checkout's project
+ * settings are a tracked file, which setup never changes.
+ */
+function resolveCheckoutFor(
+  parsed: Parsed,
+  io: SetupIo,
+  ctx: SetupContext,
+  layer: LayerName | undefined,
+): Checkout | { error: string } {
+  const flag = checkoutFlag(parsed);
+  if (typeof flag === "object") return flag;
+  const checkout = resolveCheckout(io, ctx, flag);
+  if (checkout.linked && checkout.explicit && checkout.checkout === "main" && layer === "project") {
+    return {
+      error:
+        "the main checkout's project settings are a tracked file; setup never changes tracked files there. " +
+        "Use --layer local, or --layer project without --checkout.",
+    };
+  }
+  return checkout;
+}
+
 /** Exactly one positional, from `choices`. Never near-matched. */
 function onePositional(parsed: Parsed, what: string, choices: readonly string[]): string | { error: string } {
   if (parsed.positional.length === 0) return { error: `${parsed.subcommand} needs ${what}: one of ${choices.join(", ")}` };
@@ -177,16 +209,21 @@ async function route(parsed: Parsed, io: SetupIo, ctx: SetupContext): Promise<Ou
       if (typeof target !== "string") return usage(target.error);
       const layer = layerFlag(parsed, ["local", "project", "user"]);
       if (typeof layer === "object") return usage(layer.error);
+      const checkout = resolveCheckoutFor(parsed, io, ctx, layer);
+      if ("error" in checkout) return usage(checkout.error);
       return configure(io, ctx, target, {
         dryRun,
         replace: parsed.flags.get("--replace") === true,
+        checkout,
         ...(layer === undefined ? {} : { layer }),
       });
     }
     case "index": {
       const target = onePositional(parsed, "engine", SHIPPED_ENGINE_IDS);
       if (typeof target !== "string") return usage(target.error);
-      return indexEngine(io, ctx, target, { dryRun });
+      const checkout = resolveCheckoutFor(parsed, io, ctx, undefined);
+      if ("error" in checkout) return usage(checkout.error);
+      return indexEngine(io, ctx, target, { dryRun, checkout });
     }
     case "dismiss": {
       const extra = noPositional();
@@ -194,7 +231,13 @@ async function route(parsed: Parsed, io: SetupIo, ctx: SetupContext): Promise<Ou
       // Never the user file: a dismissal is about THIS project.
       const layer = layerFlag(parsed, ["local", "project"]);
       if (typeof layer === "object") return usage(layer.error);
-      return dismiss(io, ctx, { dryRun, ...(layer === undefined ? {} : { layer: layer as "local" | "project" }) });
+      const checkout = resolveCheckoutFor(parsed, io, ctx, layer);
+      if ("error" in checkout) return usage(checkout.error);
+      return dismiss(io, ctx, {
+        dryRun,
+        checkout,
+        ...(layer === undefined ? {} : { layer: layer as "local" | "project" }),
+      });
     }
     case "verify": {
       const extra = noPositional();

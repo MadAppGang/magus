@@ -24,8 +24,13 @@ import {
   writeSync,
 } from "node:fs";
 
+import type { IndexDescriptor, IndexSource, IndexState } from "../../mcp/core/index-descriptor";
+import type { InheritOutcome } from "../../mcp/core/worktree";
 import type { CheckIo, RunOptions, RunResult } from "../../mcp/setup/check";
 import { makeNodeCheckIo } from "../../mcp/setup/node-io";
+import type { InheritInput } from "../../mcp/worktree/inherit";
+import { acquireLockFile } from "../../mcp/worktree/lock";
+import type { RebuildInput } from "../../mcp/worktree/rebuild";
 import {
   makeMcpClient,
   type McpClient,
@@ -86,7 +91,22 @@ export interface SetupIo extends CheckIo {
    *  The settings writer and `remove-rg-shim` compare `id`s to tell whether a name still
    *  points at the object they read. */
   lstatInfo(path: string): EntryInfo | undefined;
+  /** ms; `index` measures its one deadline with it. */
+  now(): number;
+  /** An exclusive lock file (`mcp/worktree/lock.ts`): polls until `waitMs`, reclaims one older than `staleMs`. */
+  acquireLock(
+    path: string,
+    o: { staleMs: number; waitMs: number },
+  ): Promise<{ ok: true; release(): Promise<void> } | { ok: false }>;
+  /** Copy the main checkout's index into this worktree: the start hook's use case. Never rejects. */
+  inheritIndex(input: InheritInput): Promise<InheritOutcome>;
+  /** Build this worktree's own index: the start hook's use case for a `rebuild` descriptor. Never rejects. */
+  rebuildIndex(input: RebuildInput): Promise<InheritOutcome>;
+  /** What a copyable index at `projectDir` records (read-only); `complete: false` on any doubt. */
+  inspectIndex(projectDir: string, descriptor: CopyDescriptor): Promise<IndexState>;
 }
+
+export type CopyDescriptor = Extract<IndexDescriptor, { worktrees: "copy" }>;
 
 export function makeNodeSetupIo(env: Readonly<Record<string, string | undefined>> = process.env): SetupIo {
   const read = makeNodeCheckIo(env);
@@ -181,6 +201,42 @@ export function makeNodeSetupIo(env: Readonly<Record<string, string | undefined>
         return { type, uid: Number(stats.uid), mode: Number(stats.mode & 0o7777n), id: `${stats.dev}:${stats.ino}` };
       } catch {
         return undefined;
+      }
+    },
+    now: () => Date.now(),
+    acquireLock(path: string, o: { staleMs: number; waitMs: number }) {
+      return acquireLockFile(path, o);
+    },
+    // The worktree modules load SQLite; imported here, on use, so `status` and `configure`
+    // never load them.
+    async inheritIndex(input: InheritInput): Promise<InheritOutcome> {
+      const [{ inheritWorktreeIndex }, { makeNodeWorktreeIo }] = await Promise.all([
+        import("../../mcp/worktree/inherit"),
+        import("../../mcp/worktree/node-io"),
+      ]);
+      return inheritWorktreeIndex(input, makeNodeWorktreeIo(env));
+    },
+    async rebuildIndex(input: RebuildInput): Promise<InheritOutcome> {
+      const [{ rebuildWorktreeIndex }, { makeNodeWorktreeIo }] = await Promise.all([
+        import("../../mcp/worktree/rebuild"),
+        import("../../mcp/worktree/node-io"),
+      ]);
+      return rebuildWorktreeIndex(input, makeNodeWorktreeIo(env));
+    },
+    async inspectIndex(projectDir: string, descriptor: CopyDescriptor): Promise<IndexState> {
+      let source: IndexSource | undefined;
+      try {
+        const { makeNodeWorktreeIo } = await import("../../mcp/worktree/node-io");
+        source = makeNodeWorktreeIo(env).openIndexSource(projectDir);
+        return descriptor.copy.inspect(source);
+      } catch {
+        return { complete: false };
+      } finally {
+        try {
+          source?.close();
+        } catch {
+          // Already closed.
+        }
       }
     },
   };

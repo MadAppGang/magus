@@ -582,7 +582,7 @@ describe("TEST-7: indexQuestionOwner (REQ-2, REQ-5)", () => {
     state: undefined,
   };
 
-  test("REQ-5: returns 'engine' for linked engine-managed with active engine and mainMarker === 'file'", () => {
+  test("REQ-5: returns 'engine' for active mnemex in a linked worktree with or without a main index", () => {
     expect(
       indexQuestionOwner({
         ...BASE,
@@ -600,7 +600,7 @@ describe("TEST-7: indexQuestionOwner (REQ-2, REQ-5)", () => {
         descriptor: ENGINE_MANAGED_DESCRIPTOR,
         mainMarker: "missing",
       }),
-    ).toBe("evaluator");
+    ).toBe("engine");
   });
 
   test("REQ-2: returns 'hook' when linked copy engine is eligible or copying/complete, and 'evaluator' when failed or unsafe", () => {

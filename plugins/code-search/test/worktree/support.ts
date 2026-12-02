@@ -290,9 +290,28 @@ if (argv[0] === "serve") {
         });
       } else if (msg.method === "tools/call") {
         const toolName = msg.params?.name ?? "";
+        const dbPath = join(cwd, ".codegraph", "codegraph.db");
+        if (toolName === "codegraph" + "_" + "status") {
+          let indexedFiles = 0;
+          if (existsSync(dbPath)) {
+            const db = new Database(dbPath, { readonly: true });
+            try {
+              const row = db.query("SELECT COUNT(*) AS count FROM indexed_files").get() as { count: number };
+              indexedFiles = row.count;
+            } finally {
+              db.close();
+            }
+          }
+          const text = \`**Files indexed:** \${indexedFiles}\\n**Total nodes:** 0\\n**Total edges:** 0\`;
+          send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { content: [{ type: "text", text }], isError: false },
+          });
+          continue;
+        }
         const args = msg.params?.arguments ?? {};
         const query = String(args.query ?? args.symbol ?? args.name ?? "");
-        const dbPath = join(cwd, ".codegraph", "codegraph.db");
         if (!existsSync(dbPath)) {
           send({
             jsonrpc: "2.0",
@@ -329,8 +348,27 @@ if (argv[0] === "serve") {
 `;
 
 const FAKE_MNEMEX_SCRIPT = `#!/usr/bin/env bun
-import { existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
+const cwd = process.cwd();
+const marker = join(cwd, ".mnemex", "index.db");
+const cannotAnswer = process.env.FAKE_MNEMEX_EMPTY === "1";
+function indexCheckout() {
+  const gitignore = join(cwd, ".gitignore");
+  const before = existsSync(gitignore) ? readFileSync(gitignore, "utf8") : "";
+  if (!before.split("\\n").includes(".mnemex/")) {
+    appendFileSync(gitignore, (before && !before.endsWith("\\n") ? "\\n" : "") + ".mnemex/\\n");
+  }
+  mkdirSync(join(cwd, ".mnemex"), { recursive: true });
+  writeFileSync(marker, cwd);
+  const log = process.env.FAKE_ENGINE_LOG;
+  if (log) appendFileSync(log, JSON.stringify({ cwd, argv: process.argv.slice(2), action: "mnemex-index", files: [] }) + "\\n");
+}
+if (process.argv[2] === "index") {
+  indexCheckout();
+  process.exit(0);
+}
 
 const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + "\\n");
 let buf = "";
@@ -364,10 +402,10 @@ process.stdin.on("data", (chunk: string) => {
         },
       });
     } else if (msg.method === "tools/call") {
-      const cannotAnswer = process.env["FAKE_MNEMEX_EMPTY"] === "1";
-      const mainDir = process.env["FAKE_MAIN_DIR"] ?? process.cwd();
-      const mainMarker = join(mainDir, ".mnemex", "index.db");
-      const hasMainIndex = !cannotAnswer && existsSync(mainMarker);
+      if (msg.params?.name !== "index_status" && !cannotAnswer && !existsSync(marker)) {
+        indexCheckout();
+      }
+      const hasCheckoutIndex = !cannotAnswer && existsSync(marker);
       if (msg.params?.name === "index_status") {
         send({
           jsonrpc: "2.0",
@@ -377,7 +415,7 @@ process.stdin.on("data", (chunk: string) => {
               {
                 type: "text",
                 text: JSON.stringify(
-                  hasMainIndex
+                  hasCheckoutIndex
                     ? {
                         initialized: true,
                         indexedFileCount: 5,
@@ -407,7 +445,7 @@ process.stdin.on("data", (chunk: string) => {
         const args = msg.params?.arguments ?? {};
         const q = String(args.query ?? args.name ?? args.symbol ?? "");
         if (toolName === "symbol") {
-          const definitions = hasMainIndex
+          const definitions = hasCheckoutIndex
             ? [{ file: "src/base.ts", line: 1, startLine: 1, endLine: 3, name: q, kind: "function", signature: \`export function \${q}(): string\` }]
             : [];
           send({
@@ -418,7 +456,7 @@ process.stdin.on("data", (chunk: string) => {
                 {
                   type: "text",
                   text: JSON.stringify(
-                    hasMainIndex
+                    hasCheckoutIndex
                       ? {
                           found: true,
                           symbol: { file: "src/base.ts", line: 1, startLine: 1, endLine: 3, name: q, kind: "function", signature: \`export function \${q}(): string\` },
@@ -439,7 +477,7 @@ process.stdin.on("data", (chunk: string) => {
             },
           });
         } else {
-          const results = hasMainIndex
+          const results = hasCheckoutIndex
             ? [{ file: "src/base.ts", line: 1, score: 0.95, snippet: \`export function \${q}() {}\`, symbol: q }]
             : [];
           send({
@@ -452,8 +490,8 @@ process.stdin.on("data", (chunk: string) => {
                   text: JSON.stringify({
                     results,
                     totalMatches: results.length,
-                    freshness: hasMainIndex ? "fresh" : "stale",
-                    lastIndexed: hasMainIndex ? "2026-08-26T02:59:43.233Z" : null,
+                    freshness: hasCheckoutIndex ? "fresh" : "stale",
+                    lastIndexed: hasCheckoutIndex ? "2026-08-26T02:59:43.233Z" : null,
                     filesChanged: [],
                     reindexingInProgress: false,
                   }),
@@ -469,6 +507,35 @@ process.stdin.on("data", (chunk: string) => {
     }
   }
 });
+`;
+
+const FAKE_GRAPHIFY_SCRIPT = `#!/usr/bin/env bun
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const cwd = process.cwd();
+const argv = process.argv.slice(2);
+if (argv[0] !== "update") {
+  console.error("fake graphify: expected update");
+  process.exit(2);
+}
+const log = process.env.FAKE_ENGINE_LOG;
+if (log) appendFileSync(log, JSON.stringify({ cwd, argv, action: "graphify-update", files: [] }) + "\\n");
+const gate = process.env.FAKE_GRAPHIFY_RELEASE_FILE;
+const deadline = performance.now() + 8_000;
+while (gate && !existsSync(gate)) {
+  if (performance.now() >= deadline) process.exit(78);
+  await Bun.sleep(20);
+}
+const output = join(cwd, "graphify-out");
+mkdirSync(output, { recursive: true });
+if (process.env.FAKE_GRAPHIFY_SKIP_MARKER === "1") {
+  writeFileSync(join(output, "partial.txt"), "left behind by a marker-less build");
+} else {
+  writeFileSync(join(output, "graph.json"), JSON.stringify({ nodes: [], links: [], builtIn: cwd }));
+}
+console.log("fake graphify stdout");
+console.error("fake graphify stderr");
 `;
 
 function catalogPatchStatement(mode: DescriptorMode): string {
@@ -578,6 +645,7 @@ export function createScenario(opts?: {
   writeFileSync(mnBin, FAKE_MNEMEX_SCRIPT, { mode: 0o755 });
   chmodSync(mnBin, 0o755);
 
+  writeFileSync(join(binDir, "graphify"), FAKE_GRAPHIFY_SCRIPT, { mode: 0o755 });
   const grBin = join(binDir, "graphify-mcp");
   writeFileSync(grBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   chmodSync(grBin, 0o755);

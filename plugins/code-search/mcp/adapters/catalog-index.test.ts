@@ -7,6 +7,7 @@
  * - For every catalog entry declaring index:
  *   - index.path === projectStep.marker
  *   - worktrees === "engine-managed" has no copy key
+ *   - worktrees === "rebuild" has an owned marker and a build template, not a copy recipe
  *   - worktrees === "copy" has:
  *     - paths === "relative" and incremental === true
  *     - owned contains index.path
@@ -51,6 +52,14 @@ describe("TEST-16: catalog index descriptor invariants (REQ-5)", () => {
     expect(serena.index).toBeUndefined();
   });
 
+  test("TEST-13 REQ-8/11: graphify declares rebuild while codegraph keeps copy", () => {
+    const graphify: { index?: IndexDescriptor } = CATALOG["graphify"];
+    const codegraph: { index?: IndexDescriptor } = CATALOG["codegraph"];
+    expect(graphify.index?.worktrees).toBe("rebuild");
+    expect(graphify.index?.path).toBe("graphify-out/graph.json");
+    expect(codegraph.index?.worktrees).toBe("copy");
+  });
+
   test("REQ-5: every declared index descriptor satisfies marker, owned, include, and binaries invariants", () => {
     let seenIndexCount = 0;
     for (const [id, rawEntry] of Object.entries(CATALOG)) {
@@ -68,6 +77,15 @@ describe("TEST-16: catalog index descriptor invariants (REQ-5)", () => {
 
       if (entry.index.worktrees === "engine-managed") {
         expect("copy" in entry.index, `${id}: engine-managed must have no copy`).toBe(false);
+        continue;
+      }
+
+      if (entry.index.worktrees === "rebuild") {
+        expect("copy" in entry.index, `${id}: rebuild must have no copy`).toBe(false);
+        expect(isUnderOwned(entry.index.path, entry.index.owned)).toBe(true);
+        const binary = entry.index.build[0];
+        expect(typeof binary).toBe("string");
+        expect(entry.index.build).toContain("<project>");
         continue;
       }
 

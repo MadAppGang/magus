@@ -4,6 +4,27 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [code-search 8.10.0] - 2026-12-02
+
+### Changed
+
+- **Setup in a worktree configures the main checkout, so later worktrees do not ask again.**
+  Run in a linked worktree, `configure` and `dismiss` now write the main checkout's local
+  settings by default (`--checkout main`), and every worktree reads them. The project's tracked
+  settings file is never written in the main checkout; `--checkout worktree` keeps the old,
+  worktree-only behaviour. `status` reports the default layer and whether the main checkout
+  is configured, and names all five settings layers a worktree reads.
+- **`index` in a worktree indexes where later worktrees can use it.** codegraph builds the main
+  checkout's index, then copies it into this worktree and brings it up to date with the branch;
+  later worktrees start from that copy. graphify builds the main checkout's index and this
+  worktree's own. mnemex indexes this worktree only: it indexes each checkout itself on its
+  first search, so the main checkout is left untouched.
+- **A new worktree builds its graphify index in the background.** The session-start hook starts
+  the build and returns at once; search uses the index when it is done, and a later start says
+  whether the build is still running or why it failed, with the command that retries it.
+
+---
+
 ## [terminal 5.8.0] - 2026-12-02
 
 ### Added

@@ -203,6 +203,11 @@ export type LayerStatus =
   | "wrong-shape";
 
 export interface LayerReport {
+  /**
+   * `user`, `project`, `local`; in a linked worktree also `main project` and `main local`
+   * (`inheritedLayerNames`). Set by the setup evaluator's report; `loadSettings` leaves it out.
+   */
+  name?: string;
   path: string;
   status: LayerStatus;
 }

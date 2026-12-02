@@ -139,8 +139,18 @@ function describe(report: SetupReport): string[] {
     if (finding.remedy !== undefined) lines.push(`      remedy: ${finding.remedy}`);
   }
 
+  if (report.worktree !== undefined) {
+    const main = report.engineReport?.mainIndexed;
+    // No `mainIndexed` (no index, or one the engine builds in each checkout itself): the main
+    // checkout's index says nothing about this worktree.
+    const index =
+      main === undefined ? "" : ` and starts from its index (main index: ${main ? "present" : "absent"})`;
+    lines.push(`This is a worktree of ${report.worktree.mainProjectDir}. It reads the main checkout's settings${index}.`);
+  }
   lines.push("Settings layers (later wins):");
-  for (const layer of report.layers) lines.push(`  ${layer.status.padEnd(11)} ${layer.path}`);
+  for (const layer of report.layers) {
+    lines.push(`  ${layer.status.padEnd(11)} ${(layer.name ?? "").padEnd(12)} ${layer.path}`);
+  }
   lines.push(
     `  engine: ${report.engine === undefined ? "(unset)" : JSON.stringify(report.engine)}; setup: ${report.setup ?? "(unset)"}; ` +
       `plugin enabled in: ${report.enabledIn.length === 0 ? "(no layer)" : report.enabledIn.join(", ")}`,

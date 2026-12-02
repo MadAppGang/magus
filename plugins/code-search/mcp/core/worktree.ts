@@ -176,11 +176,16 @@ export function staleness(
   return "fresh";
 }
 
-export type BlockStage = "probe" | "copy" | "catchup" | "verify" | "state" | "timeout" | "path";
+export type BlockStage = "probe" | "copy" | "catchup" | "verify" | "state" | "timeout" | "path" | "build";
 
 /** The record of one run, one JSON object in the user cache. */
 export interface WorktreeState {
-  phase: "copying" | "complete" | "failed";
+  /**
+   * `copying`: a run holding the main tree's lock is placing the index (a dead one is recovered
+   * under that lock). `building`: a detached background process (`pid`) is building this
+   * worktree's own index; whether it still runs is a question for its pid, not the lock.
+   */
+  phase: "copying" | "building" | "complete" | "failed";
   /** Engine id of the run; rollback uses THIS engine's descriptor. */
   engine: string;
   /** From the layout; another incarnation's state is absent. */
@@ -190,6 +195,10 @@ export interface WorktreeState {
   /** phase "failed" only */
   stage?: BlockStage;
   reason?: string;
+  /** phase "building" only: the background build's process id. */
+  pid?: number;
+  /** phase "building" only: ms when the background build was started. */
+  startedAt?: number;
 }
 
 const FNV64_OFFSET = 0xcbf29ce484222325n;
@@ -218,13 +227,52 @@ export function worktreeStatePath(env: Env, home: string, projectDir: string): s
   return `${cacheRoot(env, home)}/worktrees/${fnv1a64(trimSlash(projectDir))}.json`;
 }
 
-/** The one lock of a main tree: every worktree of it queues behind the same file. */
+/**
+ * The one lock of a main tree: every worktree of it queues behind the same file, whether it
+ * copies its index or builds its own, so no run ever recovers a record another run is still
+ * writing.
+ */
 export function worktreeLockPath(env: Env, home: string, mainRoot: string): string {
   return `${cacheRoot(env, home)}/locks/${fnv1a64(trimSlash(mainRoot))}.lock`;
 }
 
-const PHASES: ReadonlySet<string> = new Set(["copying", "complete", "failed"]);
-const STAGES: ReadonlySet<string> = new Set(["probe", "copy", "catchup", "verify", "state", "timeout", "path"]);
+/**
+ * The lock the setup CLI holds while it builds a main tree's index from one of its
+ * worktrees: two worktrees never build the main tree at once. Separate from
+ * `worktreeLockPath`, whose staleness bound is sized for a copy, not a full build.
+ */
+export function rootBuildLockPath(env: Env, home: string, mainRoot: string): string {
+  return `${cacheRoot(env, home)}/locks/${fnv1a64(trimSlash(mainRoot))}.build.lock`;
+}
+
+/**
+ * The lock a background build holds for its whole run, keyed by the PROJECT dir like the
+ * state record: two background builds of one worktree never run at once, and a long build
+ * never holds up the starts of the main tree's other worktrees.
+ */
+export function worktreeBuildLockPath(env: Env, home: string, projectDir: string): string {
+  return `${cacheRoot(env, home)}/locks/${fnv1a64(trimSlash(projectDir))}.worktree-build.lock`;
+}
+
+/** The background build's log, beside the state record: the engine's stdout and stderr. */
+export function worktreeBuildLogPath(env: Env, home: string, projectDir: string): string {
+  return `${cacheRoot(env, home)}/worktrees/${fnv1a64(trimSlash(projectDir))}.log`;
+}
+
+/**
+ * The command the start hook runs in a worktree for this descriptor: the copy's
+ * incremental update, or the rebuild's build. Its argv[0] is what must be on PATH.
+ * undefined for an engine-managed descriptor or none. The hook and the evaluator both use
+ * it, so they agree on who owns the question.
+ */
+export function worktreeIndexCommand(descriptor: IndexDescriptor | undefined): readonly string[] | undefined {
+  if (descriptor?.worktrees === "copy") return descriptor.copy.update;
+  if (descriptor?.worktrees === "rebuild") return descriptor.build;
+  return undefined;
+}
+
+const PHASES: ReadonlySet<string> = new Set(["copying", "building", "complete", "failed"]);
+const STAGES: ReadonlySet<string> = new Set(["probe", "copy", "catchup", "verify", "state", "timeout", "path", "build"]);
 
 /** Never throws. Unparseable, malformed or another incarnation's record is absent. */
 export function parseWorktreeState(text: string | undefined, incarnation: string): WorktreeState | undefined {
@@ -244,6 +292,10 @@ export function parseWorktreeState(text: string | undefined, incarnation: string
     const stage = o["stage"];
     if (typeof stage === "string" && STAGES.has(stage)) state.stage = stage as BlockStage;
     if (typeof o["reason"] === "string") state.reason = o["reason"];
+    const pid = o["pid"];
+    if (typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0) state.pid = pid;
+    const startedAt = o["startedAt"];
+    if (typeof startedAt === "number" && Number.isFinite(startedAt)) state.startedAt = startedAt;
     return state;
   } catch {
     return undefined;
@@ -272,15 +324,18 @@ export interface EligibilityInput {
   engineId: string | false | undefined;
   setup: "dismissed" | "active" | undefined;
   descriptor: IndexDescriptor | undefined;
-  /** copy.update[0] */
+  /** argv[0] of `worktreeIndexCommand(descriptor)` */
   commandOnPath: boolean;
-  /** containedKind(mainRoot, mainProjectDir/path): "file" only for a regular file whose every ancestor is a real directory inside mainRoot. */
+  /** containedKind(mainRoot, mainProjectDir/path): "file" only for a regular file whose every ancestor is a real directory inside mainRoot. Unused for `rebuild`. */
   mainMarker: FileKind;
   /** containedKind(worktree root, projectDir/path) */
   worktreeMarker: FileKind;
   /** true = the VCS tracks a file under an `owned` path (or could not answer): path_unsafe. */
   ownedTracked: boolean;
-  /** Already incarnation-filtered. */
+  /**
+   * Already incarnation-filtered. A `building` record is the caller's to settle first (its pid
+   * alive: a build is running; dead: a failed build); passed through, it counts as no record.
+   */
   state: WorktreeState | undefined;
 }
 
@@ -292,9 +347,10 @@ export function eligibility(i: EligibilityInput): { ok: true } | { ok: false; re
   if (i.layout.kind !== "linked") return skip("not_linked_worktree");
   if (i.engineId === undefined || i.engineId === false) return skip("no_engine");
   if (i.setup === "dismissed") return skip("setup_dismissed");
-  if (i.descriptor === undefined || i.descriptor.worktrees !== "copy") return skip("no_copy_descriptor");
+  if (i.descriptor === undefined || i.descriptor.worktrees === "engine-managed") return skip("no_copy_descriptor");
   if (!i.commandOnPath) return skip("command_missing");
-  if (i.mainMarker !== "file") return skip("main_has_no_index");
+  // A rebuild builds from the worktree's own files: the main tree's index is not needed.
+  if (i.descriptor.worktrees === "copy" && i.mainMarker !== "file") return skip("main_has_no_index");
   // Row 6: a `copying` record is the use case's to recover, not a reason to skip.
   if (i.state?.phase === "copying") return { ok: true };
   if (i.state?.phase === "failed") return skip("previous_attempt_failed");
@@ -309,16 +365,28 @@ export function eligibility(i: EligibilityInput): { ok: true } | { ok: false; re
 }
 
 /**
- * Who raises `index_missing`. "engine": an engine-managed descriptor in a linked worktree whose
- * main marker is a file (the engine serves the worktree; the evaluator stays silent). "hook":
- * the start hook will copy, or has not failed yet. "evaluator": everything else, today's flow.
+ * Who raises `index_missing`. "engine": an engine-managed descriptor in a linked worktree (the
+ * engine indexes the worktree itself on its first search; the evaluator stays silent). "hook":
+ * the start hook will copy and has not failed yet, or builds (and reports) the worktree's own.
+ * "evaluator": everything else, today's flow.
  * Static facts plus the state record, so offer-setup and the hook cannot both ask.
  */
 export function indexQuestionOwner(i: EligibilityInput): "hook" | "engine" | "evaluator" {
   if (i.layout.kind !== "linked") return "evaluator";
   if (i.engineId === undefined || i.engineId === false || i.setup === "dismissed") return "evaluator";
-  if (i.mainMarker !== "file") return "evaluator";
+  // A rebuild does not depend on the main tree: decided before the main marker is looked at.
+  // The hook owns a building, failed or complete build alike: it reports each at start.
+  if (
+    i.descriptor?.worktrees === "rebuild" &&
+    !i.claudishChild &&
+    i.commandOnPath &&
+    (i.worktreeMarker === "missing" || i.worktreeMarker === "file")
+  ) {
+    return "hook";
+  }
+  // The engine indexes each checkout itself on its first search, main tree index or not.
   if (i.descriptor?.worktrees === "engine-managed") return "engine";
+  if (i.mainMarker !== "file") return "evaluator";
   // A worktree marker that is a link, escapes the worktree or is a directory is never copied over
   // (the hook records `failed` and asks once it has looked, as `path_unsafe`); with no record yet
   // the hook has not looked, and the evaluator is the one that asks.
@@ -334,9 +402,12 @@ export function indexQuestionOwner(i: EligibilityInput): "hook" | "engine" | "ev
   return "evaluator";
 }
 
-/** The facade gate: false only when the state says `copying` or the marker is not a regular file. */
+/**
+ * The facade gate: false only when the state says `copying` or `building` (the index is not
+ * finished) or the marker is not a regular file.
+ */
 export function indexReady(marker: FileKind, state: WorktreeState | undefined): boolean {
-  return state?.phase !== "copying" && marker === "file";
+  return state?.phase !== "copying" && state?.phase !== "building" && marker === "file";
 }
 
 /**
@@ -360,12 +431,23 @@ export function mergeChanged(
 export type InheritOutcome =
   | { kind: "skipped"; reason: SkipReason }
   | { kind: "inherited"; refresh: "fresh" | "refreshed" | "not_refreshed"; changed: number | undefined }
-  | { kind: "blocked"; stage: BlockStage; reason: string; advice: boolean };
+  /** A `rebuild` descriptor: this worktree's own index was built. */
+  | { kind: "built" }
+  | {
+      kind: "blocked";
+      stage: BlockStage;
+      reason: string;
+      advice: boolean;
+      /** A `rebuild` build exited 0 but left no index at the descriptor's path. */
+      markerMissing?: true;
+    };
 
 const PROBE_MESSAGE = "The main project's search index could not be used, so this worktree has no index yet.";
 const FAILED_MESSAGE = "Could not start from the main project's index, so this worktree has no index yet.";
 const TIMEOUT_MESSAGE =
   "Another start is still preparing the search index for this project, so this worktree has no index yet.";
+const BUILD_FAILED_MESSAGE = "Could not build this worktree's search index, so this worktree has no index yet.";
+const BUILT_MESSAGE = "Built this worktree's search index; nothing to set up.";
 
 /**
  * The user-facing text of an outcome. `skipped` has none. `adviceNeeded` is true only for a
@@ -373,9 +455,17 @@ const TIMEOUT_MESSAGE =
  */
 export function renderOutcome(o: InheritOutcome): { systemMessage?: string; adviceNeeded: boolean } {
   if (o.kind === "skipped") return { adviceNeeded: false };
+  if (o.kind === "built") return { systemMessage: BUILT_MESSAGE, adviceNeeded: false };
   if (o.kind === "blocked") {
     // `copy`, `catchup`, `verify`, `state` and `path` share one message.
-    const systemMessage = o.stage === "probe" ? PROBE_MESSAGE : o.stage === "timeout" ? TIMEOUT_MESSAGE : FAILED_MESSAGE;
+    const systemMessage =
+      o.stage === "probe"
+        ? PROBE_MESSAGE
+        : o.stage === "timeout"
+          ? TIMEOUT_MESSAGE
+          : o.stage === "build"
+            ? BUILD_FAILED_MESSAGE
+            : FAILED_MESSAGE;
     return { systemMessage, adviceNeeded: o.advice };
   }
   const tail =
