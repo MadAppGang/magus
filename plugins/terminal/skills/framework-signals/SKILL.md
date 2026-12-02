@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Framework Signal Reference
 
-Copy-paste-ready signal strings for `start-and-watch` and `watch-pane` pattern parameters. Consult this table whenever you need to know what text to look for — whether detecting completion, failure, or that a watcher is still initializing. For the state machine that drives the TDD loop, see `terminal:tdd-workflow`. For watcher setup, see `terminal:terminal-interaction`.
+Copy-paste-ready signal strings for `start-and-watch` and `watch-pane` pattern parameters. Consult this table whenever you need to know what text to look for — whether detecting completion, failure, or that a watcher is still initializing. For the state machine that drives the TDD loop, see `terminal:tdd-workflow`. For watcher setup, see `terminal:terminal-interaction`. For a job that ends by itself (a CI run, a deploy waiter, a test suite, a build), read pass or fail from the exit status instead of from these strings: the recipe table is §9b of `${CLAUDE_PLUGIN_ROOT}/skills/terminal-interaction/SKILL.md`.
 
 > **Note on Vitest version sensitivity**: The `press a to rerun` idle signal applies to Vitest < 2.0. Vitest >= 2.0 may use different watch mode output — verify against the running version if results seem off.
 

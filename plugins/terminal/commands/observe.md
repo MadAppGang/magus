@@ -20,7 +20,7 @@ Read-only observation of the slots this session holds. Lists what is open, captu
 
 - **No arguments**: `mcp__plugin_terminal_mux__list-slots` shows every slot, then `capture-pane` reads slot 1.
 - **With a slot number**: captures that slot's last 50 lines.
-- **With `--watch`**: blocks in `watch-pane` until the process exits, prints an error, or goes idle for 30 seconds.
+- **With `--watch`**: blocks in `watch-pane` until the process exits, prints an error, or goes idle for 30 seconds. When a command started by `/terminal:watch` ended, report `exitStatus` and `exitCode`; `"unknown"` is never a success.
 
 This command never sends keystrokes or closes a slot. It can only read slots this session opened; a slot that was never opened is an error, not a new pane.
 
@@ -29,8 +29,10 @@ This command never sends keystrokes or closes a slot. It can only read slots thi
 **See what is running**:
 ```
 /terminal:observe
-→ [{ "slot": 1, "isolated": false, "origin": "created", "foregroundCmd": "node", "isAlive": true }]
+→ [{ "slot": 1, "isolated": false, "window": false, "origin": "created", "foregroundCmd": "node", "isAlive": true }]
 ```
+
+Each row's kind: `window: true` is a window slot, `isolated: true` an isolated one, both false a pane beside you. Only this session's slots are listed.
 
 **Check on a dev server started with `/terminal:watch`**:
 ```
@@ -64,3 +66,5 @@ Lost the slot number to context compaction? `/terminal:observe` with no argument
 - `lines: 200` reads further back into scrollback.
 - `pane-state` says whether a process is blocked, waiting for input, or dead without reading the screen.
 - A pane the user is working in is not a slot and cannot be read. Run the process in a slot, or read its log file.
+- Every kind of slot reads the same way: beside, window or isolated.
+- `watch-pane` waits at most 1500 seconds per call; on `timeout`, watch again.

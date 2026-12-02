@@ -505,14 +505,18 @@ function tmuxIO(tmux: TmuxRunner, sessionsDir: string, ps: () => string | null, 
   };
 
   const family = (main: string): Family => {
-    const listed = tmux(["list-panes", "-t", main, "-F", "#{pane_id}\t#{pane_index}\t#{pane_active}\t#{@mcp_pane}\t#{@mcp_owner}\t#{@mcp_slot}"]);
+    const listed = tmux(["list-panes", "-t", main, "-F", "#{pane_id}\t#{pane_index}\t#{pane_active}\t#{@mcp_pane}\t#{@mcp_owner}\t#{@mcp_slot}\t#{@mcp_agent}"]);
     if (!listed.ok) return { ok: false, error: `tmux list-panes: ${listed.out || "failed"}` };
     const rows = listed.out
       .split("\n")
       .filter((line) => line !== "")
       .map((line) => {
-        const [id = "", index = "", active = "", mcpPane = "", owner = "", slot = ""] = line.split("\t");
-        return { id, index: Number(index), active: active === "1", slot: mcpPane === id && owner === "agent" && slot !== "" };
+        const [id = "", index = "", active = "", mcpPane = "", owner = "", slot = "", agent = ""] = line.split("\t");
+        // A slot joins the manager's layout only when tmux-mcp stamped it with the manager's
+        // own pane. Another agent's slot, a window slot moved into this window (window slots
+        // carry no stamp) and an unstamped slot from an older tmux-mcp are all foreign.
+        const member = mcpPane === id && owner === "agent" && slot !== "" && agent === main;
+        return { id, index: Number(index), active: active === "1", slot: member };
       })
       .sort((a, b) => a.index - b.index);
     const size = display(main, ["#{window_width}", "#{window_height}"]);

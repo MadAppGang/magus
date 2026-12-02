@@ -281,13 +281,16 @@ name. `other-agent`: tell the user; it is never closed.
 the worktree, branch and last commit for the final report. Menu text not as expected:
 `--key escape`, keep the worktree, report.
 
-**8. Terminal slots.** A visible terminal slot you open sits in your window or tab and joins
-the layout: run `child-pane layout` after opening one. It is laid out with the children and
-never typed into or closed by `child-pane`. Under herdr, a slot opened by another agent, or
-by a tmux-mcp too old to record its owner, counts as foreign. Under tmux, tmux-mcp records no
-opener, so a slot another agent opened in this window counts as yours for placement; a pane
-the user opened counts as foreign. `layout` exit 15 means the layout was refused for panes
-the orchestrator did not open: tell the user the stderr sentence once per session.
+**8. Terminal slots.** Only a beside slot you open sits in your window or tab and joins the
+layout: run `child-pane layout` after opening one. It is laid out with the children and never
+typed into or closed by `child-pane`. A window slot (`window: true`) opens in a window or tab
+of its own, joins no layout, and needs no `child-pane layout`; an isolated slot is never on
+screen. On both tmux and herdr, a slot is counted by the pane that opened it: another
+agent's slot, a window slot the user moved into your window, a slot from a tmux-mcp too old
+to record its opener, and a pane the user opened all count as foreign. A beside slot an
+earlier session left in this same pane still counts as yours. `layout` exit 15 means the
+layout was refused for panes the orchestrator did not open: tell the user the stderr sentence
+once per session.
 
 ## Every child
 

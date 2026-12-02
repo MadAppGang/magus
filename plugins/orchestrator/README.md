@@ -212,11 +212,13 @@ The manager keeps at least 30 % of the width:
 A re-layout gives the focus back to the pane that held it only while you are looking at
 that tab, and it never brings the tab or its workspace to the front. A re-layout turns zoom off.
 
-**Terminal slots.** A visible slot the manager opened in its window or tab joins the layout
+**Terminal slots.** A beside slot the manager opened in its window or tab joins the layout
 and counts toward the columns, not toward the limit of 10, and it is never typed into or
-closed. Under herdr, a slot opened by another agent, or by a tmux-mcp too old to record its
-owner, counts as foreign. Under tmux, tmux-mcp records no opener, so a slot another agent
-opened in the same window joins the layout too; a pane you opened counts as foreign.
+closed. A window slot opens in a window or tab of its own, joins no layout, and needs no
+`child-pane layout`. On both tmux and herdr a slot counts by the pane that opened it: a slot
+opened by another agent, a window slot moved into the window, a slot from a tmux-mcp too old
+to record its opener, and a pane you opened all count as foreign. A beside slot an earlier
+session of the same manager pane left behind still joins the layout.
 
 **Foreign panes.** A pane in the window or tab that the orchestrator did not open makes the
 layout refuse, and it moves nothing: the orchestrator never touches a pane of yours. The child
@@ -229,8 +231,8 @@ A child closes only after it has reported and its work is proven merged (the PR 
 proven merged keeps its worktree; the manager's final report names it with its branch and
 last commit.
 
-A child's own terminal slots are isolated, so they never split panes inside its manager's
-window or tab.
+A child's own terminal slots are isolated: a beside or window slot it opened would land in
+its manager's window or session, so it never opens one.
 
 ## The launcher
 

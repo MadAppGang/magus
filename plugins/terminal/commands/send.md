@@ -33,8 +33,10 @@ mcp__plugin_terminal_mux__send-keys({ slot: 1, keys: "...", literal: true, enter
 
 ```
 mcp__plugin_terminal_mux__send-keys({ slot: 1, keys: "bun test --watch", enter: true })
-→ { "slot": 1, "created": true }
+→ { "slot": 1, "created": true, "submit": "confirmed" }
 ```
+
+`submit` reports the Enter: `none` (`enter` was false; nothing was submitted), `sent` (the keys went to something other than the shell at its prompt, such as a REPL, a TUI, ssh or a busy shell, or they were key names with `literal: false`), `confirmed` (the shell showed it took the line; evidence, not proof, and never a sign the command succeeded) or `unconfirmed`. On `unconfirmed`, read the slot with `/terminal:snapshot` before sending anything else; sending the line again may run it twice.
 
 ## How to Use
 
@@ -68,7 +70,7 @@ Or one call: `mcp__plugin_terminal_mux__send-keys({ slot: 1, keys: "bun test --w
 
 ## Named Key Vocabulary
 
-These are the names the contract guarantees with `literal: false`. Anything else passes through to the tmux backend unmapped and is not portable.
+These are the names the contract guarantees with `literal: false`. Anything else passes through to the backend unmapped and is not portable.
 
 | Key | Name |
 |-----|------|

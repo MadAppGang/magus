@@ -584,6 +584,7 @@ function blockMessage(target: string, fg: string): string {
     ...explanation(fg),
     ``,
     `Do this instead:`,
+    `  - For an orchestrator child, use child-pane.ts (send, prompt, close); it checks the pane first.`,
     `  - Use the MCP tools, which address panes by slot and never expose an id:`,
     `    mcp__plugin_terminal_mux__open-pane opens (or reuses) a helper slot the server`,
     `    owns, mcp__plugin_terminal_mux__send-keys types into it, and`,

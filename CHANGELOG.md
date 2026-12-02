@@ -4,6 +4,80 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [terminal 5.8.0] - 2026-12-02
+
+### Added
+
+- **Window slots: a third kind of slot, for long jobs the user wants to look at.**
+  `window: true` on a creating tool opens the slot in a window of its own, a new tmux
+  window in the user's session or a new herdr tab in the agent's workspace, its title
+  starting `agent:N` (the command it runs is added on a best-effort basis). The user's
+  focus does not move.
+  `/terminal:watch --window` and `/terminal:tui --window` use it, and `terminal-interaction`
+  says when to choose beside, window or isolated.
+- **Pass or fail from the exit code.** `terminal-interaction` §9b is a recipe table for long
+  visible jobs (a GitHub Actions run, an ECS deploy waiter, test suites, builds, dev
+  servers, log tails, terraform, kubectl, meroku, agent CLIs and bench runs): the command,
+  the watch arguments, and how pass or fail is read from `exitStatus` and `exitCode`. An
+  `unknown` status is never a pass. Rows not yet checked against a real run are marked
+  unverified.
+- send-keys reports `submit` (`none`, `sent`, `confirmed`, `unconfirmed`); the skill says
+  to read the slot before resending an unconfirmed line, never to send it again blind.
+
+### Changed
+
+- **Slots belong to the agent session that opened them.** A Claude Code started inside a
+  helper pane, or a new session in the same pane, no longer sees, reuses, lists or closes
+  the parent's slots. Panes left on screen by an ended session or by tmux-mcp 2.2.0 or
+  older belong to nobody: close them by hand. After upgrading, the first call may open a
+  new slot 1 beside an old pane titled `agent`.
+- A command run by start-and-watch runs in a subshell, so `cd` and `export` in it no longer
+  change the slot's shell; the skill says to type such lines with send-keys. Every wait is
+  capped at 1500 seconds and says when it was clamped.
+- The safety hook's tmux block message names `child-pane.ts` for orchestrator children, as
+  the herdr message already did.
+- `/terminal:watch` and the tui-navigator branch on `exitStatus` before reading a code: a
+  command that exited is read through its recipe (terraform's 2 means changes, a failed
+  `gh run watch` is checked with `gh run view`), an unknown status or a dead pane process
+  is reported unconfirmed, never running, and a timed-out finite job is watched again on
+  its `exit` trigger. A beside request picks a slot that is beside or empty, since a call
+  with no kind reuses the slot's kind. Every meroku write in the recipe table, `generate`
+  included, waits for the user's agreement.
+- "Ready" and "running" are reported only while `exitStatus` is `running`: a server that
+  printed its ready line and then exited is reported stopped. `/terminal:tui` picks one
+  slot number and uses it for every step, going on only when the launch result shows the
+  app open there. The beside recipes in the skills and the tui-navigator check
+  `list-slots` before reusing a number, or say they are fresh-session examples. A
+  notification follows the watch result instead of preceding it, and a re-watch keeps the
+  recipe's own triggers, `user_input` included.
+- `/terminal:watch` picks a free slot from `list-slots` and reuses a held one only when it
+  holds an idle shell, so a second watch no longer types into a running server; it closes
+  a slot on failure only when it opened that slot. A command that writes (a deploy,
+  `terraform apply`, `kubectl apply`, a migration) is proposed and approved before it
+  launches; a waiter that only observes starts at once. The approval loop launches the
+  approved command once and observes it with `watch-pane` or `capture-pane`, never a
+  second `start-and-watch`. `/terminal:run` streams in a free isolated slot, reads the
+  outcome from `exitStatus` and `exitCode` instead of the watch event, and closes only
+  the slot it opened.
+- README and DEPENDENCIES describe the three kinds, cover
+  `$HERDR_PANE_ID` in troubleshooting, say why tmux stays required under herdr, and list
+  the plugin's hooks instead of claiming it has no code.
+
+---
+
+## [orchestrator 0.8.2] - 2026-12-02
+
+### Changed
+
+- **Under tmux, the child layout counts a terminal slot only when tmux-mcp stamped it with
+  the manager's own pane**, as herdr already did. Another agent's slot, a window slot moved
+  into the manager's window, and an unstamped slot from an older tmux-mcp count as foreign,
+  so the layout refuses instead of moving them. The manager and child skills, the README and
+  the three-levels reference say a window slot joins no layout and needs no
+  `child-pane layout`. Requires terminal 5.8.0.
+
+---
+
 ## [orchestrator 0.8.1] - 2026-12-02
 
 ### Fixed

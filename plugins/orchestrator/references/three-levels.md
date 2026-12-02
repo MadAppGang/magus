@@ -392,7 +392,7 @@ commit lands, so running managers also get it by message and pass it to their ch
 | `child-pane.ts prompt` exits 1 | An error that says `nothing was typed` left the pane untouched: fix what it names and send again. Any other may follow a typed prompt: read the pane first, never resend blind |
 | `child-pane.ts` exits 14 | The layout left a pane outside the herdr tab. `layout.error` names the command that puts it back, and the user runs it |
 | `child-pane.ts` exits 15, or `layout.status` is `refused` | The window or tab holds panes the orchestrator did not open, and nothing was moved. Tell the user once. Never move or close those panes |
-| A terminal slot in a manager's window or tab | A slot this manager opened joins the layout. Under herdr another agent's slot counts as foreign and the layout refuses; under tmux, which records no opener, it joins the layout and is never typed into |
+| A terminal slot in a manager's window or tab | A beside slot this manager opened joins the layout. A window slot opens in a window or tab of its own, joins no layout and needs no `child-pane layout`. On both tmux and herdr, another agent's slot, or a window slot moved into the window, counts as foreign and the layout refuses |
 | `child-pane.ts wait --until done` exits 1 under tmux | `done` is herdr's state; under tmux wait with `--until idle` |
 | Text sent into a running child | It can reach that child's `!` shell mode, which the guard does not see. Send only what the task needs |
 | A child's prompt outcome | The band shows no `SENT` line. Read `ticket-window.log` in the state directory |

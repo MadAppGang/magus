@@ -14,16 +14,24 @@ Key sequences and navigation patterns for common TUI applications. Use with
 Every tool addresses a pane by **slot**, an integer 1–64. The same number returns the same
 pane on every call; a slot is never the agent's own pane.
 
-- **Slot 1** is the visible helper pane beside the user. Use it when the user asked to see
-  the app, or when the app needs a fixed screen size (isolated panes have no window and no
-  fixed size — a layout-sensitive TUI belongs on slot 1).
-- **Slot 2 or higher with `isolated: true`** runs the app where nobody can see it. That is
-  the default for every example below: a REPL or editor the user did not ask to watch
-  should not appear beside them.
-- `isolated: true` needs an explicit slot on every tool. Omitting it produces:
-  `isolated needs a slot number, because a pane you cannot see must be addressable later`.
-- A slot's kind is fixed at creation. Reusing slot 2 without `isolated` after it was opened
-  isolated errors with `slot 2 is an isolated pane; close it or use another slot`.
+A slot is one of three kinds, fixed when it is created:
+
+- **Beside** — slot 1 by default, the visible helper pane beside the user. Use it when the
+  user asked to see the app next to their work, or when the app needs a fixed screen size
+  (isolated panes have no window and no fixed size — a layout-sensitive TUI belongs in a
+  visible slot).
+- **Window** — `window: true` on slot 2 or higher: the app opens in a window of its own (a
+  new tmux window, or a herdr tab), titled with the slot, and the user's focus does not
+  move. Use it when the user wants to look at the app but not in the window they type in.
+- **Isolated** — `isolated: true` on slot 2 or higher runs the app where nobody can see it.
+  That is the default for every example below: a REPL or editor the user did not ask to
+  watch should not appear beside them.
+- `isolated: true` and `window: true` need an explicit slot. Omitting it produces:
+  `isolated needs a slot number, because a pane you cannot see must be addressable later`
+  (or `window needs a slot number, so the window can be addressed later`).
+- Only `true` states a kind; a call with neither flag uses whatever the slot holds. Stating
+  another kind for a live slot errors, for example `slot 2 is an isolated pane; close it or
+  use another slot`.
 - Finish with `mcp__plugin_terminal_mux__close-pane({ slot: 2 })` →
   `[{"slot":2,"action":"killed"}]`. Call `mcp__plugin_terminal_mux__list-slots` first when
   you may already hold slots (after compaction); it returns a bare array, `[]` when empty.
@@ -88,7 +96,7 @@ mcp__plugin_terminal_mux__send-keys({ slot: 2, keys: "ls -la", enter: true })
 | Alt+x (any letter) | `"M-x"` | `false` |
 | Type plain text | `"my text here"` | `true` (default) |
 
-Any other name passes through to tmux unmapped and is not portable.
+Any other name passes through to the backend unmapped and is not portable.
 
 ---
 

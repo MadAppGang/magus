@@ -227,3 +227,57 @@ for (const [foreground, available] of [["zsh", true], ["-zsh", true], ["", true]
     expect(evaluate("herdr pane send-text w9:p8R x", absent, unavailable, () => foreground, () => available)).toBeNull();
   });
 }
+
+describe("orchestrator child advice for blocked raw input", () => {
+  function expectChildAdvice(message: string | null, allowSharedPrefix = false): void {
+    expect(message).toMatch(/^BLOCKED:/);
+    expect(message).toContain("child-pane.ts");
+    expect(message).toContain("mcp__plugin_terminal_mux__open-pane");
+    for (const tool of ["send-keys", "close-pane"]) {
+      if (allowSharedPrefix) {
+        expect(message).toMatch(new RegExp(`(?<![\\w-])(?:mcp__plugin_terminal_mux__)?${tool}(?![\\w-])`));
+      } else {
+        expect(message).toContain(`mcp__plugin_terminal_mux__${tool}`);
+      }
+    }
+  }
+
+  for (const foreground of ["claude", "2.1.327"]) {
+    test(`[REQ-16] names child-pane.ts when tmux send-keys targets ${foreground}`, () => {
+      const message = evaluate("tmux send-keys -t %34 'hello' Enter",
+        (t) => t.target === "%34" ? foreground : "", installed);
+
+      expectChildAdvice(message);
+    });
+  }
+
+  test("[REQ-16] names child-pane.ts when herdr pane send-text targets Claude", () => {
+    const message = evaluate("herdr pane send-text w9:p8R hello", absent, unavailable,
+      (t) => t.kind === "pane" && t.target === "w9:p8R" ? "claude" : "", installed, env);
+
+    expectChildAdvice(message, true);
+  });
+
+  test("[REQ-16] names child-pane.ts when herdr agent prompt targets a resolved agent", () => {
+    const message = evaluate("herdr agent prompt reviewer hello", absent, unavailable,
+      (t) => t.kind === "agent" && t.target === "reviewer" ? "claude" : "", installed, env);
+
+    expectChildAdvice(message, true);
+  });
+
+  const foregrounds: Record<string, string> = { "%91": "claude", "%92": "zsh" };
+  const foregroundOf = (t: TmuxTarget) => foregrounds[t.target] ?? "";
+
+  test("[REQ-26] still blocks raw tmux send-keys into an unrelated Claude pane", () => {
+    const message = evaluate("tmux send-keys -t %91 'hello' Enter", foregroundOf, installed);
+
+    expect(message).toMatch(/^BLOCKED:/);
+    expect(message).toContain("foreground process is 'claude'");
+  });
+
+  test("[REQ-26] allows raw tmux send-keys into a bare shell pane", () => {
+    const message = evaluate("tmux send-keys -t %92 'hello' Enter", foregroundOf, installed);
+
+    expect(message).toBeNull();
+  });
+});

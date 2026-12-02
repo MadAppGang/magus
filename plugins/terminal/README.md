@@ -1,10 +1,18 @@
 # Terminal Plugin
 
-Claude gets eyes and hands in the terminal. Screen reading, keystroke injection, TUI navigation, and tmux workspace orchestration — via `tmux-mcp`.
+Claude gets eyes and hands in the terminal. Screen reading, keystroke injection, TUI navigation, and workspace orchestration under tmux or herdr — via `tmux-mcp`.
 
 Think of it this way: `chrome-devtools-mcp` gives Claude eyes and hands in the browser. This plugin gives Claude the same in the terminal.
 
-Every terminal operation is addressed by a **slot** — a small integer naming a helper pane the server places and owns. Slot 1 is the pane beside you; `isolated: true` opens a slot nobody can see. Claude never holds a pane id and never targets your own pane.
+Every terminal operation is addressed by a **slot** — a small integer naming a helper pane the server places and owns. A slot is one of three kinds:
+
+| Kind | Where it opens | For |
+|---|---|---|
+| **Beside** (slot 1 by default) | a pane next to Claude, in the window you are looking at | things you use while Claude works: a dev server, a watcher |
+| **Window** (`window: true`) | a tmux window or herdr tab of its own, titled `agent:N`; your focus does not move | a long job you want to look at, not in the window you type in: a CI run, a deploy, a bench run |
+| **Isolated** (`isolated: true`) | a private tmux server nobody sees | builds, tests, REPLs Claude only reads |
+
+Claude never holds a pane id, never targets your own pane, and only ever sees the slots its own session opened.
 
 ---
 
@@ -43,6 +51,7 @@ Add to `.claude/settings.json`:
 
 - **Run commands with a real TTY** — tests, builds, docker-compose, anything that needs interactive output
 - **Start dev servers and poll for readiness** — launch `bun run dev`, wait for "listening on port", report the URL
+- **Watch long jobs in a window of their own** — a GitHub Actions run, an ECS deploy waiter, a bench run — and report pass or fail from the command's exit code
 - **Navigate full-screen TUI apps** — vim, nano, lazygit, htop, btop, k9s, tig, less
 - **Query database shells** — psql, mongosh, redis-cli, turso with proper prompt detection and LIMIT safety
 - **List and read your own slots** — see what is running in each helper pane and capture its output
@@ -59,10 +68,10 @@ Add to `.claude/settings.json`:
 | Command | When to use | Where it runs |
 |---------|-------------|---------------|
 | `/terminal:run {cmd}` | One-shot commands that need TTY, interactive prompts, or rendered output | Ephemeral isolated pane; nothing to close |
-| `/terminal:watch {cmd} [--isolated]` | Long-running processes — dev servers, test watchers, log tailing | Slot 1 beside you; `--isolated` → slot 2+ out of view |
+| `/terminal:watch {cmd} [--window \| --isolated]` | Long-running processes — dev servers, test watchers, log tailing, CI and deploy waiters | Slot 1 beside you; `--window` → slot 2+ in a window of its own; `--isolated` → slot 2+ out of view |
 | `/terminal:observe [slot] [--watch]` | Check on a slot without touching it — read-only, no keystrokes, no closing | Lists your slots, then reads slot 1 or the one named |
 | `/terminal:repl {app} [query]` | Interactive database shells and language REPLs, with prompt detection and `LIMIT` safety | Isolated slot, closed when done |
-| `/terminal:tui {app} [--beside]` | Full-screen TUI applications (vim, lazygit, htop, k9s, tig, less) | Isolated slot; `--beside` → slot 1 |
+| `/terminal:tui {app} [--beside \| --window]` | Full-screen TUI applications (vim, lazygit, htop, k9s, tig, less) | Isolated slot; `--beside` → slot 1; `--window` → slot 2+ in a window of its own |
 
 ### Advanced commands (manual control)
 
@@ -78,6 +87,7 @@ Add to `.claude/settings.json`:
 ```
 "Run my tests"                  → /terminal:run npm test
 "Start the dev server"          → /terminal:watch "bun run dev"
+"Watch CI, I want to see it"    → /terminal:watch "gh run watch <id> --exit-status" --window
 "Check on the server"           → /terminal:observe
 "Query the database"            → /terminal:repl psql $DATABASE_URL
 "Open lazygit to commit"        → /terminal:tui lazygit
@@ -97,23 +107,30 @@ All terminal operations run through `tmux-mcp` v2 (a Go binary from [github.com/
 
 | Kind | Tools | Behaviour |
 |------|-------|-----------|
-| Creating | `send-keys`, `run-in-repl`, `execute-command`, `start-and-watch`, `write-to-display`, `open-pane` | Open the slot on first use, reuse it after; always answer `created: true/false`; accept `isolated` |
+| Creating | `send-keys`, `run-in-repl`, `execute-command`, `start-and-watch`, `write-to-display`, `open-pane` | Open the slot on first use, reuse it after; always answer `created: true/false`; accept `isolated` and `window` |
 | Reading | `capture-pane`, `screenshot-pane`, `pane-state`, `watch-pane` | Read a slot that exists; error on one that was never opened |
-| Registry | `list-slots`, `close-pane` | What Claude holds; close one slot or `"all"` |
+| Registry | `list-slots`, `close-pane` | What this Claude session holds, with each slot's kind; close one slot or `"all"` |
 | Notification | `notify` | One-way message to you |
 
 | Scenario | How tmux-mcp handles it |
 |----------|-------------------------|
 | Work beside you | Slot 1 is opened beside the agent in your current tmux or herdr window; a pane you opened is never taken |
+| A long job you want to see | `window: true` on slot 2+ opens a new tmux window in your session, or a new herdr tab in your workspace, titled `agent:N` and renamed after the command it runs; your focus stays where it is |
 | Running under herdr | Detected at startup; the agent sees the same tools as under tmux |
-| A brand-new pane | Nothing is typed until its shell is ready, and the call fails if the shell did not take the input |
+| A brand-new pane | Nothing is typed until its shell is ready. A line sent with Enter reports whether the shell was seen to accept it (`submit`), never a false "not run" |
 | Work out of view | `isolated: true` on slot 2+ opens a pane on a private tmux server with no window |
 | One-shot command | `execute-command` with `isolated: true` and no slot is ephemeral — no slot to close |
-| Not inside tmux or herdr | Only isolated slots are available; a visible call is an error that says so |
+| Did a watched command pass? | `start-and-watch` reports `exitStatus` and the command's own `exitCode`; `unknown` when it cannot know, never a guessed 0 |
+| A wait longer than the client allows | Every wait is capped at 1500 seconds and says when it was clamped; watch the slot again to keep waiting |
+| Not inside tmux or herdr | Only isolated slots are available; a beside or window call is an error that says so |
 | Read scrollback history | `capture-pane` with a `lines` count |
-| Multi-pane dashboard layouts | Slots 1, 2, 3 … placed by the server; layout commands via Bash |
+| Multi-pane dashboard layouts | Beside slots 1, 2, 3 … placed by the server; layout commands via Bash |
 
-A slot's kind is fixed until it is closed, so an isolated slot stays isolated and a visible one stays visible.
+A slot's kind is fixed until it is closed, even if you move its pane: an isolated slot stays isolated, a window slot stays a window slot.
+
+**Slots belong to the Claude Code session that opened them.** A Claude Code started inside one of its panes, or a new session started in the same pane, sees none of them. A `/mcp` reconnect keeps the beside and window slots. Panes left on screen by a session that has ended, or by tmux-mcp 2.2.0 or older, belong to nobody: no session lists, reuses or closes them, so close them yourself. After upgrading, the first call may open a new slot 1 beside an old pane titled `agent`; close the old one.
+
+**A command run by `start-and-watch` runs in a subshell**, so a `cd` or `export` in it does not change the slot's shell; Claude types such lines with `send-keys` instead.
 
 **Snapshot rule**: Pane snapshots show what a human sees on screen. For longer output, Claude uses `| tail -N`, `LIMIT` in SQL, tee-to-file, or `capture-pane` with a `lines` count.
 
@@ -123,11 +140,11 @@ A slot's kind is fixed until it is closed, so an isolated slot stays isolated an
 
 Five skills teach Claude the full terminal interaction protocol.
 
-- **`terminal:terminal-interaction`** — the core reference: the 13-tool API, the slot convention, isolated slots, the tee-to-file pattern for long output, notifications for long builds, approval gates for destructive commands, and parallel multi-slot patterns.
+- **`terminal:terminal-interaction`** — the core reference: the 13-tool API, the three slot kinds and when to choose each, exit status, a recipe table for long visible jobs (GitHub Actions, ECS waiters, tests, builds, dev servers, log tails, terraform, kubectl, meroku, agent CLIs and bench runs), the tee-to-file pattern for long output, and approval gates for destructive commands.
 - **`terminal:tui-navigation-patterns`** — key sequences for 15+ TUI applications (vim, nano, htop/btop, less/man, psql, mongosh, redis-cli, turso, lazygit, tig, k9s, Docker logs, Node/Bun/Python/Ruby REPLs) with prompt detection patterns.
 - **`terminal:framework-signals`** — pass/fail/running/idle output markers for 15+ frameworks (Jest, Vitest, Cargo, pytest, Go test, Bun test, RSpec, Gradle, Webpack, Vite, Make, Fly.io, Vercel, Railway, act, docker-compose).
 - **`terminal:tdd-workflow`** — red-green-refactor state machine for TDD with a running test watcher: the 5-state loop, timing rules, failure extraction regexes, and watcher lifecycle.
-- **`terminal:workspace-setup`** — tmux workspace orchestration: four dashboard archetypes (Web Dev Cockpit, Data Pipeline Monitor, DevOps Pod Dashboard, TDD Red-Green Loop), ambient monitoring with `watch` and `entr`, startup scripts, and multi-host synchronize-panes.
+- **`terminal:workspace-setup`** — workspace orchestration under tmux or herdr: four dashboard archetypes (Web Dev Cockpit, Data Pipeline Monitor, DevOps Pod Dashboard, TDD Red-Green Loop), ambient monitoring with `watch` and `entr`, startup scripts, and multi-host synchronize-panes.
 
 ---
 
@@ -149,7 +166,9 @@ Five skills teach Claude the full terminal interaction protocol.
 
 | Requirement | Install |
 |-------------|---------|
-| tmux, zsh, tmux-mcp (the release `requires` pins); herdr 0.9.1 or later only if you work in herdr | declared in `.claude-plugin/plugin.json` `requires`; `magus doctor --fix` installs them — see [DEPENDENCIES.md](./DEPENDENCIES.md) |
+| tmux, zsh, tmux-mcp (the release `requires` pins); herdr 0.9.1 or later only if you work in herdr (window slots were tested on 0.9.5) | declared in `.claude-plugin/plugin.json` `requires`; `magus doctor --fix` installs them — see [DEPENDENCIES.md](./DEPENDENCIES.md) |
+
+tmux stays required even if you work only in herdr: isolated slots always run on a private tmux server.
 
 ---
 
@@ -161,9 +180,13 @@ The MCP server may not have started. Check `which tmux-mcp` and `claude mcp list
 
 ### Nothing appears beside me
 
-Slot 1 is opened in the tmux window tmux-mcp was launched in, which it reads at startup. If nothing appeared, the shell running Claude Code is probably not inside tmux. Verify with `echo $TMUX_PANE` — if it is empty, you are not in a tmux pane, and only isolated panes are available: Claude runs the work out of view and reports the output.
+Slot 1 is opened in the tmux window or herdr tab tmux-mcp was launched in, which it reads at startup. If nothing appeared, the shell running Claude Code is probably in neither. Verify with `echo $TMUX_PANE` under tmux, or `echo $HERDR_PANE_ID` under herdr — if the one for your multiplexer is empty, you are not in one of its panes, and only isolated panes are available: Claude runs the work out of view and reports the output.
 
-A helper pane may be one you left open and idle rather than a fresh split. Claude will not kill such a pane when it finishes — `close-pane` interrupts the command and releases the pane where it found it.
+A window slot opens a new tmux window or herdr tab without switching to it. Look for a window or tab named `agent:N`.
+
+### An old pane titled `agent` stays open
+
+It was left by a Claude Code session that has ended, or by tmux-mcp 2.2.0 or older. Slots belong to the session that opened them, so no later session lists, reuses or closes it. Close it yourself.
 
 ### Claude cannot see a pane I am using
 

@@ -3,11 +3,11 @@
 
 # terminal
 
-Slot-addressed terminal control over tmux or herdr. Runs interactive commands, dev servers, test watchers, REPLs and TUI apps in numbered helper panes — beside the user or isolated from view — that the server places and owns, so an agent never holds a pane id or targets the user's own session.
+Slot-addressed terminal control over tmux or herdr. Runs interactive commands, dev servers, test watchers, CI waiters, REPLs and TUI apps in numbered helper slots — beside the user, in a window of their own, or isolated from view — that the server places and owns, so an agent never holds a pane id.
 
 | | |
 |---|---|
-| Version | `5.7.0` |
+| Version | `5.8.0` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 9 |
 | Subagents | 1 |
@@ -34,9 +34,9 @@ Prefer to do it by hand? [Installing Magus](../../guides/install.md) has the man
 
 - Use for psql, mongosh, redis-cli, python3, node, and other interactive shells — `repl`
 - Use for raw keystrokes when /terminal:run, /terminal:repl, or /terminal:tui do not fit — `send`
-- Use for dev servers, test watchers, log tailing, and builds — `watch`
+- Use for dev servers, test watchers, log tailing, builds, and CI or deploy waiters — `watch`
 - Use when monitoring terminal output for jest, vitest, pytest, go test, cargo, webpack, vite, or vercel — `framework-signals`
-- Use when running interactive commands, starting dev servers, watching tests, querying databases, or working beside the user — `terminal-interaction`
+- Use when running interactive commands, starting dev servers, watching tests or CI runs, querying databases, or working beside users — `terminal-interaction`
 - Use when navigating vim, nano, htop, less, psql, lazygit, k9s, tig, btop, or sending keystrokes to a database shell — `tui-navigation-patterns`
 
 ## Commands
@@ -51,7 +51,7 @@ Prefer to do it by hand? [Installing Magus](../../guides/install.md) has the man
 | `/terminal:slots` | Lists the slots this session holds and closes one or all of them. Use to find a slot number after compaction, or to clean up panes left open by /terminal:watch, /terminal:repl, or /terminal:… |
 | `/terminal:snapshot` | Captures the current screen of a slot as text, with optional scrollback, or renders it as an image. Use to read raw pane content from a slot this session opened. |
 | `/terminal:tui` | Launches a TUI application such as vim, lazygit, htop, k9s, or tig in a slot and navigates it with keystrokes and screen reads. Delegates multi-step interaction to the tui-navigator agent. |
-| `/terminal:watch` | Starts a long-running process in a numbered slot, waits for readiness or failure, and reports the slot to check on later. Use for dev servers, test watchers, log tailing, and builds. |
+| `/terminal:watch` | Starts a long-running process in a numbered slot, waits for readiness or its end, and reports the slot. Use for dev servers, test watchers, log tailing, builds, and CI or deploy waiters. |
 
 ## Subagents
 
@@ -74,10 +74,10 @@ Dispatched with the Agent tool, each in its own context window.
 | | Skill | What it covers |
 |---|---|---|
 | ● | `terminal:tdd-workflow` | Drives a Red-Green-Refactor state machine for TDD with terminal test watchers. Use when running TDD in watch mode or iterating on failing tests with jest, vitest, cargo watch, or pytest-watc… |
-| ● | `terminal:terminal-interaction` | Slot-addressed tool patterns for interactive terminal access. Use when running interactive commands, starting dev servers, watching tests, querying databases, or working beside the user. |
+| ● | `terminal:terminal-interaction` | Slot-addressed patterns for interactive terminal access. Use when running interactive commands, starting dev servers, watching tests or CI runs, querying databases, or working beside users. |
 | ● | `terminal:tui-navigation-patterns` | Provides key sequences and navigation patterns for common TUI apps. Use when navigating vim, nano, htop, less, psql, lazygit, k9s, tig, btop, or sending keystrokes to a database shell. |
 | ○ | `terminal:framework-signals` | Provides pass/fail/running/idle output markers for 15+ test, build, and deploy tools. Use when monitoring terminal output for jest, vitest, pytest, go test, cargo, webpack, vite, or vercel. |
-| ▸ | `terminal:workspace-setup` | Orchestrates tmux workspaces — dashboards, watch/entr monitors, one command on many hosts — on numbered helper slots. |
+| ▸ | `terminal:workspace-setup` | Orchestrates tmux or herdr workspaces — dashboards, watch/entr monitors, one command on many hosts — on numbered helper slots. |
 
 ## MCP server
 

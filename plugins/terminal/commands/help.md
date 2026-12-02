@@ -11,16 +11,21 @@ description: Shows every terminal plugin command organized by use case, with gui
 Terminal Plugin Commands
 ========================
 
-Every command works in numbered slots the server places and owns. Slot 1 is
-the visible helper beside you; higher slots may be isolated. Never your own pane.
+Every command works in numbered slots the server places and owns, this
+session's only. A slot is one of three kinds:
+  beside    slot 1 by default, the visible helper next to you
+  window    window: true, slot 2+, a window or tab of its own; focus stays put
+  isolated  isolated: true, slot 2+, out of view
+Never your own pane.
 
 INTENT COMMANDS (use these for most tasks):
 
   /terminal:run {cmd}            Run a command in an ephemeral isolated pane, return output
                                   Examples: run npm test, run go build ./...
 
-  /terminal:watch {cmd}          Start a long-running process, report "running in slot N"
-                                  Examples: watch "bun run dev", watch "npm test --watch" --isolated
+  /terminal:watch {cmd}          Start a long-running process; "running in slot N" only while exitStatus is "running"
+                                  Examples: watch "bun run dev", watch "npm test --watch" --isolated,
+                                  watch "gh run watch 4242 --exit-status" --window
 
   /terminal:observe [slot]       Read a slot without touching it (default: list, then slot 1)
                                   Examples: observe, observe 1, observe 2 --watch
@@ -28,7 +33,7 @@ INTENT COMMANDS (use these for most tasks):
   /terminal:repl {app}           Open a REPL or database shell in an isolated slot
                                   Examples: repl psql $DATABASE_URL, repl python3
 
-  /terminal:tui {app}            Navigate a TUI app (isolated by default, --beside for slot 1)
+  /terminal:tui {app}            Navigate a TUI app (isolated by default, --beside to show it)
                                   Examples: tui lazygit, tui vim src/index.ts --beside
 
 ADVANCED COMMANDS (manual control):
@@ -41,6 +46,7 @@ QUICK GUIDE — Which command should I use?
 
   "Run my tests"                    → /terminal:run npm test
   "Start the dev server"            → /terminal:watch "bun run dev"
+  "Watch CI, let me look at it"     → /terminal:watch "gh run watch <id> --exit-status" --window
   "Check on the server"             → /terminal:observe 1
   "Query the database"              → /terminal:repl psql $DATABASE_URL
   "Open lazygit to commit"          → /terminal:tui lazygit --beside
@@ -51,7 +57,7 @@ WHEN TO USE /terminal:run vs Bash:
 
   Bash tool       → Simple non-interactive commands (most things)
   /terminal:run   → Commands needing a TTY, interactive prompts, or TUI output
-  /terminal:watch → Long-running processes (servers, watchers, log tailing)
+  /terminal:watch → Long-running processes (servers, watchers, log tailing, CI and deploy waiters)
 ```
 
 ## Notes

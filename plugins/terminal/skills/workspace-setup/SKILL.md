@@ -1,19 +1,19 @@
 ---
 name: workspace-setup
-description: Orchestrates tmux workspaces — dashboards, watch/entr monitors, one command on many hosts — on numbered helper slots. Use for a multi-pane dashboard, an ambient monitor, a command across hosts, or a startup script for the user.
+description: Orchestrates tmux or herdr workspaces — dashboards, watch/entr monitors, one command on many hosts — on numbered helper slots. Use for a multi-pane dashboard, an ambient monitor, a command across hosts, or a startup script for the user.
 user-invocable: false
 disable-model-invocation: true
 ---
 
 # Workspace Setup
 
-Tmux workspace orchestration: startup scripts, dashboard archetypes, ambient monitoring, and one command across many hosts. Every tmux-mcp call addresses a **numbered helper slot** — a pane beside you in the user's window; the same number returns the same pane every time, and slot 1 is never your own pane. Windows and whole tmux sessions are not in this contract; where they are needed the step is marked `[Bash]`.
+Workspace orchestration under tmux or herdr: startup scripts, dashboard archetypes, ambient monitoring, and one command across many hosts. Every tmux-mcp call addresses a **numbered helper slot**: a pane beside you in the user's window, a window slot (`window: true`) in a window of its own, or an isolated pane nobody sees. The same number returns the same pane every time, and no slot is ever your own pane. **A window slot is the one window this contract opens; you never name a window or session.** A whole tmux session is not in this contract; where one is needed the step is marked `[Bash]`.
 
 ---
 
 ## 1. Project Startup Script
 
-One tmux session per project, named windows per concern. Windows and sessions are not in this contract, so the deliverable is a **startup script** the user runs and re-runs themselves — not a sequence of tool calls.
+One tmux session per project, named windows per concern. A named session is not in this contract, so the deliverable is a **startup script** the user runs and re-runs themselves — not a sequence of tool calls.
 
 ```
 1. [Bash] tmux has-session -t myproject 2>/dev/null     → exit 0 means it already exists
@@ -27,10 +27,12 @@ One tmux session per project, named windows per concern. Windows and sessions ar
 
 | Pattern | When to use | How |
 |---------|-------------|-----|
-| A: Leave detached | Long background job | `[Bash] tmux new-session -d -s "<name>" "<cmd>"`, give the attach command |
+| A: Its own window | Long job the user wants to look at, not in the window they type in | `start-and-watch({ slot: 2, window: true, command: "<cmd>", triggers: "exit" })`; tell them the window is titled `agent:2` |
 | B: Non-destructive inspect | User already in a workspace | `capture-pane` on a helper slot you opened; never their pane |
-| C: Background build | User wants to keep working | `[Bash] tmux new-session -d -s "build-job" "make all"` |
-| D: Extra pane here | User wants to stay where they are | A numbered slot — §2 |
+| C: Background build | User wants to keep working and only needs the result | `start-and-watch({ slot: 3, isolated: true, command: "make all", triggers: "exit" })`, then report `exitStatus` and `exitCode` |
+| D: Extra pane here | User wants to stay where they are | A beside slot — §2 |
+
+Recipes for long jobs (CI runs, deploy waiters, test suites, bench runs), with how pass or fail is read from the exit status, are in §9b of `${CLAUDE_PLUGIN_ROOT}/skills/terminal-interaction/SKILL.md`.
 
 ### Startup Script Artifact
 
@@ -59,9 +61,17 @@ Four archetypes derived from real developer sessions. Users can ask for one by n
 **Build dashboards with numbered slots.** Each slot is a distinct pane, created on first use
 and returned unchanged after that. You do not split, pass a direction, or order the calls
 defensively — slot 2 is never slot 1, by construction. Panes are titled `agent`, `agent:2` …
-automatically. Placement: 1 is beside you, 2 stacks under 1, 3 goes under you, 4 and up
-split the largest helper the server owns along its longer side. For a specific arrangement beyond that, apply a
+automatically. Placement of beside slots: 1 is beside you, 2 stacks under 1, 3 goes under you,
+4 and up split the largest beside helper along its longer side. A window slot is never placed:
+it opens in a window of its own and is no part of this layout. For a specific arrangement beyond that, apply a
 tmux layout preset afterwards (below) — the one part of this the MCP surface does not cover.
+
+**The slot numbers in the recipes below are for a fresh session.** A call with no kind flag
+takes whatever kind its slot already holds, so in a session that may already hold slots, call
+`list-slots` first. Give each beside pane of the recipe a slot `list-slots` reports with
+`window: false` and `isolated: false`, or a number it does not list, and keep that mapping for
+every later read and close. A slot held as a window or an isolated pane is not beside: never put
+a dashboard pane there, and never close it to make room without asking.
 
 For the TDD archetype's full state machine, see `terminal:tdd-workflow`.
 
@@ -185,10 +195,12 @@ Kills the panes the server created. A pane the user opened is never killed: it i
 Two sub-patterns: `watch` for polling status monitors, `entr` for file-change-triggered reruns.
 
 ```
-SETUP:    mcp__plugin_terminal_mux__send-keys({ slot: 2, keys: "watch -n2 kubectl get pods", enter: true })
+SETUP:    mcp__plugin_terminal_mux__send-keys({ slot: 2, window: true, keys: "watch -n2 kubectl get pods", enter: true })
 READ:     mcp__plugin_terminal_mux__capture-pane({ slot: 2 })   (non-disruptive — watch keeps running)
-TEARDOWN: mcp__plugin_terminal_mux__close-pane({ slot: 2 })     (interrupts, then releases or kills)
+TEARDOWN: mcp__plugin_terminal_mux__close-pane({ slot: 2 })     (kills the pane; its window goes too, unless a pane the user opened shares it)
 ```
+
+A monitor the user wants to glance at gets a window slot, as above, so it takes no space in the window they type in. One beside them is slot 1 with no flag; one only you read takes `isolated: true`.
 
 ### Common watch Patterns
 
@@ -247,8 +259,6 @@ The first pane is opened with `send-keys` on a fresh shell (a session created wi
 
 ## Notes
 
-<!-- doc-refs: off -->
-- **CI/Deploy monitoring** (Fly.io, Vercel, Railway rollback protocol) is planned for a future `terminal:ci-deploy` skill. Deferred pending live verification of platform output strings.
-<!-- doc-refs: on -->
+- **CI and deploy monitoring** is the recipe table in §9b of `${CLAUDE_PLUGIN_ROOT}/skills/terminal-interaction/SKILL.md`: a waiter in a window slot, read by its exit status.
 
 - **pane-border-status** uses 1 line per pane and may conflict with Catppuccin or other tmux themes. Check `tmux show-options -g pane-border-status` before enabling; ask the user if they have a custom theme.

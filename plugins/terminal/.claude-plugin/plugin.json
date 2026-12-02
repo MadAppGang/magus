@@ -1,7 +1,7 @@
 {
   "name": "terminal",
-  "version": "5.7.0",
-  "description": "Slot-addressed terminal control over tmux or herdr. Runs interactive commands, dev servers, test watchers, REPLs and TUI apps in numbered helper panes — beside the user or isolated from view — that the server places and owns, so an agent never holds a pane id or targets the user's own session.",
+  "version": "5.8.0",
+  "description": "Slot-addressed terminal control over tmux or herdr. Runs interactive commands, dev servers, test watchers, CI waiters, REPLs and TUI apps in numbered helper slots — beside the user, in a window of their own, or isolated from view — that the server places and owns, so an agent never holds a pane id.",
   "author": {
     "name": "Jack Rudenko",
     "email": "i@madappgang.com",
@@ -20,7 +20,8 @@
     "dev-server",
     "test-watcher",
     "slots",
-    "isolated"
+    "isolated",
+    "window"
   ],
   "category": "development",
   "skills": [
@@ -107,14 +108,14 @@
           {
             "via": "release",
             "repo": "MadAppGang/tmux-mcp",
-            "tag": "v2.2.0",
+            "tag": "v2.3.0",
             "asset": "tmux-mcp_{os}_{arch}.tar.gz",
             "binary": "tmux-mcp",
             "sha256": {
-              "darwin_amd64": "c4738d01339c05f6663b6df70140b0ebd5508a0fa672bea559113f8ae485aca7",
-              "darwin_arm64": "9461c0afb09a77f773162b33b316f95372e5b1692bbc7fa741e22d81d12da8fb",
-              "linux_amd64": "bf1fdd12c969b47ee94357b00cb80a7a7e3564698f4d4c58fb85aea954c5cb3f",
-              "linux_arm64": "92c56c076bd7f32d9ea963b3d3122e435efa772cbed043c68ee933fe79ec1c71"
+              "darwin_amd64": "63599f5ea847c06176ea13fe53418e2adf06fe6ca03cdae1abd313767e480f5a",
+              "darwin_arm64": "2a3550632526b9dff6d540625f7b6885523d0390b976479f8f2c94515ef6e521",
+              "linux_amd64": "6fe9134a554c8d0e500a4bba1854c55ce8707617fb0abfdc9e881a564cced4c9",
+              "linux_arm64": "bbdfffed8d82c903aadc23460b5971ad3efbf63c3289fdf60ad9de60c78593f3"
             }
           }
         ]

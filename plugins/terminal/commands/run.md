@@ -1,7 +1,7 @@
 ---
 name: run
 description: Runs a command in an isolated terminal pane, returns its output and exit code, and closes the pane. Use instead of Bash when the command needs a TTY, answers interactive prompts, or renders screen output.
-allowed-tools: mcp__plugin_terminal_mux__execute-command, mcp__plugin_terminal_mux__start-and-watch, mcp__plugin_terminal_mux__capture-pane, mcp__plugin_terminal_mux__pane-state, mcp__plugin_terminal_mux__close-pane, mcp__plugin_terminal_mux__send-keys
+allowed-tools: mcp__plugin_terminal_mux__execute-command, mcp__plugin_terminal_mux__start-and-watch, mcp__plugin_terminal_mux__capture-pane, mcp__plugin_terminal_mux__pane-state, mcp__plugin_terminal_mux__close-pane, mcp__plugin_terminal_mux__send-keys, mcp__plugin_terminal_mux__list-slots
 ---
 
 # /terminal:run
@@ -46,27 +46,39 @@ With `isolated: true` and no `slot`, the pane is ephemeral: it opens, runs the c
 
 ### Commands that need streaming status
 
-When the output should be watched as it arrives (a build with progress stages, a script that may hang), open an isolated slot and close it afterwards:
+When the output should be watched as it arrives (a build with progress stages, a script that may hang), open a new isolated slot and close it afterwards.
 
-```
-mcp__plugin_terminal_mux__start-and-watch({
-  slot: 2, isolated: true,
-  command: "<user_command>",
-  pattern: "\\$ $",
-  triggers: "exit,error",
-  timeout: 120
-}) → { slot: 2, created: true, event, detail, elapsed, output, paneState }
+1. **Pick a free slot, `N`.** Call `mcp__plugin_terminal_mux__list-slots` and take the lowest number from 2 that the array does not list; with no slots held, that is 2. Never use a slot that is already held: the command would be typed into whatever it is running.
+2. **Run and wait for the end:**
 
-mcp__plugin_terminal_mux__close-pane({ slot: 2 }) → [{ "slot": 2, "action": "killed" }]
-```
+   ```
+   mcp__plugin_terminal_mux__start-and-watch({
+     slot: N, isolated: true,
+     command: "<user_command>",
+     triggers: "exit",
+     timeout: 120
+   }) → { slot: N, created: true, event, detail, elapsed, output, exitStatus, exitCode, paneState }
+   ```
 
-`event` distinguishes success (`pattern:…`, `exit`) from `error` and `timeout`; `output` holds the transcript. Always close the slot, on every outcome.
+   Go on only when the result answers `slot: N` and `created: true`. A refusal or `created: false` means this call did not get a new slot: report it, and close nothing.
+3. **Read the outcome from `exitStatus` and `exitCode`, never from `event`.** An `exit` event only says the watch ended; a failing build ends the same way.
+   - `exitStatus: "exited"`, `exitCode: 0`: the command succeeded.
+   - `exitStatus: "exited"`, any other code: the command failed with that code; report it with the last lines of `output`.
+   - `exitStatus: "running"` (a `timeout` event): it has not finished; report the partial output and that it is still running, then stop it (Error Handling) before closing.
+   - `exitStatus: "unknown"`: the result is unconfirmed; read the slot with `capture-pane` and show its last lines. Never report it as a success.
+4. **Close the slot this call opened**, on every outcome, and no other:
+
+   ```
+   mcp__plugin_terminal_mux__close-pane({ slot: N }) → [{ "slot": N, "action": "killed" }]
+   ```
 
 ## Error Handling
 
-- Command appears hung: `mcp__plugin_terminal_mux__pane-state({ slot: 2 })` reports `waitingForInput`. If it is waiting on a password prompt, stop and tell the user.
-- `event == "timeout"`: report the partial output, then `close-pane({ slot: 2 })`.
-- Stuck process: `mcp__plugin_terminal_mux__send-keys({ slot: 2, keys: "C-c", literal: false })`, then close the slot.
+- Command appears hung: `mcp__plugin_terminal_mux__pane-state({ slot: N })` reports `waitingForInput`. If it is waiting on a password prompt, stop and tell the user.
+- `event == "timeout"`: report the partial output, then `close-pane({ slot: N })`.
+- Stuck process: `mcp__plugin_terminal_mux__send-keys({ slot: N, keys: "C-c", literal: false })`, then close the slot.
+
+`N` is always the slot this call opened in step 1.
 
 ## Notes
 

@@ -13,10 +13,14 @@ Launches a full-screen terminal application and drives it interactively: send ke
 ```
 /terminal:tui {application} [arguments]
 /terminal:tui {application} [arguments] --beside
+/terminal:tui {application} [arguments] --window
 ```
 
 - **Default**: an isolated slot (2 or higher) the user does not see.
-- **`--beside`**: slot 1, the visible helper pane beside the user, so they can watch.
+- **`--beside`**: a visible pane beside the user, so they can watch: slot 1 when it is empty or already beside.
+- **`--window`**: slot 2 or higher with `window: true`, a window of its own (a tmux window or herdr tab) the user can switch to; their focus does not move.
+
+`--beside` and `--window` are refused together; ask which one the user meant.
 
 ## Examples
 
@@ -30,15 +34,21 @@ Launches a full-screen terminal application and drives it interactively: send ke
 
 ## What It Does
 
-1. **Picks a slot**: `mcp__plugin_terminal_mux__list-slots` when slots may already be held, then the first free number from 2 (or slot 1 with `--beside`).
-2. **Launches** the app and blocks until it has drawn:
+1. **Picks one slot number, `N`, and its kind flag**, then uses that same `N` in every later step. Call `mcp__plugin_terminal_mux__list-slots` first whenever slots may already be held.
+   - **Default (isolated)**: `N` is the lowest number from 2 that `list-slots` does not list; the flag is `isolated: true`.
+   - **`--window`**: `N` is the lowest free number from 2; the flag is `window: true`.
+   - **`--beside`**: `N` is a slot `list-slots` reports with `window: false` and `isolated: false`, or the lowest free number from 1; no flag. A call with no kind reuses whatever kind the slot holds, so a slot already held as a window or isolated pane is not beside.
+
+   Never close an occupied slot to make room without asking.
+2. **Launches** the app in slot `N` with the step 1 flag, and blocks until it has drawn. For the default, with `N` = 3 because `list-slots` showed slot 2 held:
    ```
-   mcp__plugin_terminal_mux__start-and-watch({ slot: 2, isolated: true, command: "vim src/index.ts", pattern: "~" })
+   mcp__plugin_terminal_mux__start-and-watch({ slot: 3, isolated: true, command: "vim src/index.ts", pattern: "~" })
    ```
-3. **Navigates** with `mcp__plugin_terminal_mux__send-keys({ slot: 2, keys: "…", literal: false })` for named keys, `literal: true` for typed text.
-4. **Reads** after each action: `capture-pane({ slot: 2 })` for a quick read, `screenshot-pane({ slot: 2 })` when layout matters, or `watch-pane({ slot: 2, triggers: "user_input,idle:2", timeout: 5 })` to wait for the app to settle.
+   With `--window` the flag is `window: true`; with `--beside` there is none. Go on only when the result answers `slot: N`, `created: true`, and a pattern event with `exitStatus: "running"`. A refusal, an `exit` event or `exitStatus: "exited"` means the app did not open there: report it and stop, sending no keys.
+3. **Navigates** slot `N` with `mcp__plugin_terminal_mux__send-keys({ slot: N, keys: "…", literal: false })` for named keys, `literal: true` for typed text.
+4. **Reads** slot `N` after each action: `capture-pane({ slot: N })` for a quick read, `screenshot-pane({ slot: N })` when layout matters, or `watch-pane({ slot: N, triggers: "user_input,idle:2", timeout: 5 })` to wait for the app to settle.
 5. **Reports** findings.
-6. **Quits** with the app's own quit sequence, then `mcp__plugin_terminal_mux__close-pane({ slot: 2 })`.
+6. **Quits** with the app's own quit sequence, then `mcp__plugin_terminal_mux__close-pane({ slot: N })`, the slot this command opened and no other.
 
 ## Supported Applications
 
@@ -72,7 +82,7 @@ Launches a full-screen terminal application and drives it interactively: send ke
 
 ## Notes
 
-- Isolated panes have no fixed terminal size. An app that needs a specific width or height belongs in the visible pane: use `--beside` (slot 1).
-- A slot's kind is fixed when opened; `slot 2 is an isolated pane; close it or use another slot` means close it or pick a different number.
+- Isolated panes have no fixed terminal size. An app that needs a specific width or height belongs in a visible slot: `--beside` or `--window`.
+- A slot's kind is fixed when opened; `slot 2 is an isolated pane; close it or use another slot` (or `a window slot`, `a pane beside the agent`) means close it or pick a different number.
 - For multi-step tasks, delegate to the `terminal:tui-navigator` agent, which preloads the navigation patterns.
 - For simple commands, `/terminal:run`; for database REPLs, `/terminal:repl`; for long-running processes, `/terminal:watch`.

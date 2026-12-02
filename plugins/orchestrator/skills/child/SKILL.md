@@ -78,7 +78,8 @@ prompt. If the prompt names none, ask the manager once.
   | You start or stop using a shared environment (a test server, a staging database) | `hold "<environment>: <what>"`, `release` with the same text. One live session holds a name (the text before the colon) at a time. Exit 5 names the holder: `dep add session:<holder>`, tell your manager once, and go on; or `hold ... --wait`. A gone session's hold does not block |
 
 - **You run in a pane of your manager's tmux window or herdr tab.** Every terminal slot you
-  open takes `isolated: true`, on slot 2 or higher: test suites, builds, servers, REPLs.
+  open takes `isolated: true`, on slot 2 or higher: test suites, builds, servers, REPLs. A
+  beside or window slot would open in your manager's window or session, never yours.
   Background Bash is fine too. Close your own slots with `close-pane` before you report.
   Never split, move or close panes there. `child-pane.ts` is your manager's.
 - **A command that seems not to have run** may only be late. Check before resending, or it
