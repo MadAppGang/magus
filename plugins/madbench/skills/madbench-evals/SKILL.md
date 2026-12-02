@@ -331,7 +331,10 @@ madbench my-models.experiment.yaml  # Experiment: one run of the bench per varia
 ```
 
 **Preflight is automatic** — every run preflights first and refuses to start if anything
-blocks. **Never use `list` as your gate**: it gives a confident exit 0 on a bench that cannot
+blocks. A run's preflight also creates the folder of each `--report-json`, `--report-junit`
+and `--report-dir` path, and refuses (exit 3, before the first trial) when it cannot write
+there, or when a `--report-json`/`--report-junit` path is a folder or an existing file it
+cannot write; this holds under `--skip-preflight` too, and the refusal's footer offers no bypass. **Never use `list` as your gate**: it gives a confident exit 0 on a bench that cannot
 start. The full `list` vs `preflight` vs run table is in `harness-and-sandbox.md` §9.
 
 **The two controls.** Preflight asks *can this run*; the controls ask *does this bench measure

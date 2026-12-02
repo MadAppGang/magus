@@ -33,6 +33,9 @@ the madbench repository.
 | Environment | What the agent was given, not what it did: Expected (what madbench staged) and Reported (what the tool said it loaded), captured on the Session; `harness.probe` controls the capture. Graded by the `environment:*` Checks. |
 | Result | What a Check returned: `Pass`, `Score`, `Reason`, `Evidence`. |
 | Guard | What an Experiment's variants may differ by: `guard_changes:` with its list under `allow:`. Every declared variant is diffed against the baseline, the first declared variant, whichever variants `--variant` selects to run. An undeclared difference stops the Experiment before any spend as `FORBIDDEN CHANGES`. |
+| Pairwise comparison | An Experiment step (`pairwise:`) that runs after every trial finishes, between Results and Reports: a Judge reads the baseline's and a challenger's final message for the same Scenario and trial, blinded and in both orders, and chooses one. A step, never a stage, and not the noise-floor pairwise delta of `docs/metrics.md`. |
+| challenger | A variant other than the baseline, in a Pairwise comparison: each challenger is paired with the baseline, never with another challenger. |
+| contrast | One challenger against the baseline in a Pairwise comparison, summed over its pairs: one report block, one row per Judge plus `pooled`. |
 | Driver | Who answers the agent's questions mid-run (`driver:`), and with `steer: true` decides what to say next. It speaks inside a Session; a Judge grades one from outside. |
 | Judge | The model behind an AI Check (`judges:`). It reads a finished Session and never touches it. |
 | Preflight | The pre-run checklist of binaries, keys, runtimes and daemons (`madbench preflight`, exit 3 = blocked). Every run preflights first. |

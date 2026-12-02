@@ -67,7 +67,8 @@ key that declares derived metrics.
 
 And one key that loads and should not be written here: **`guard_changes:` belongs to the Experiment
 file** (§9). A bench file that writes it still loads — nothing refuses it — but one run has
-nothing to be compared against.
+nothing to be compared against. **`pairwise:` is Experiment-only too**, and stricter: in a
+bench file it fails as an unknown key.
 
 ### 1a. `harness:` — the Harness block
 
@@ -267,7 +268,7 @@ scenarios:
 | `description` | string | |
 | `name` | string | stable id; without it the id is `description`. An id containing `/`, or `.`/`..`, is a **load error** (`docs/glossary.md`, Scenario) |
 | `prompt` | string, or a list of parts | **required** — typed into an interactive session as keystrokes, never a paste. As a list, `- type:` · `- paste:` · `- image:` (+ `clipboard: true`) are delivered in order, interactive only (`docs/harness.md`, "A turn written as parts"). Written here, inherited from `defaultScenario:`, or read from a case directory's `input.md`. An explicit `prompt: ""` is a choice and is kept; never writing one is a **load error**, because an empty prompt otherwise reaches the agent and spends a real run on nothing |
-| `follow_ups` | []string or lists of parts | each entry takes either shape `prompt:` does. One send, one turn, one `Session.Turns` entry. **Rejected at load with `interactive: false`** |
+| `follow_ups` | []string or lists of parts | each entry takes either shape `prompt:` does. One send, one turn, one `Session.Turns` entry. A Scenario that writes none gets the whole `defaultScenario:` list; a Scenario that writes its own gets only its own. **Rejected at load with `interactive: false`** |
 | `testdata` | string | directory copied fresh into the sandbox per scenario |
 | `repo` | {url, ref, path} | see §4 |
 | `setup` | string | staging program that keeps no expectation — §5 |
@@ -617,7 +618,7 @@ variants:
 ```
 
 Known keys are exactly `description`, `bench`, `models`, `metrics`, `guard_changes`,
-`variants`. **Anything else is an unknown-field error** — `matrix:` and `variations:` are not
+`pairwise`, `variants`. **Anything else is an unknown-field error** — `matrix:` and `variations:` are not
 part of the format. Every variant has a `name:`; a run is named by its variant.
 
 | Error | Cause |
@@ -648,12 +649,14 @@ values including nested slices/maps; every Scenario and `defaults:` key (`prompt
 `follow_ups`, `timeout`, `testdata`, all three of `repo:`, `generate`, `setup`, `cwd`,
 `staging_timeout`, `idle_wait`, `transform`, `options.transform`, `image`, `capture`, `bun`,
 `python`, `providers`, `vars` and `metadata` values); every `sandbox:` value; the `driver:`
-block including `max_blocked_wait` and `answers:`; and every check key (`type:`, `metric:`,
-`value:`, `inline:`, `transform:`, own keys, `config:`) recursively including nested children.
-Left as written: the bench's `description:`, a Scenario's `name:`/`description:` (identities),
-`params:` and `models:` (declarations), `unproven:`, and the keys of a long-form model block
-under `driver.model:` or `judges.providers:` (decoded as the file is read — name a `models:`
-entry instead). An undeclared placeholder is a load error wherever it appears.
+block including `max_blocked_wait` and `answers:`; every key of a long-form model block under
+`driver.model:` or `judges.providers:` (decoded once substituted, so the provider's row, number
+types and the effort check apply as when written in place); and every check
+key (`type:`, `metric:`, `value:`, `inline:`, `transform:`, own keys, `config:`) recursively
+including nested children. Left as written: the bench's `description:`, a Scenario's
+`name:`/`description:` (identities), `params:` and `models:` (declarations; a `models:` entry
+that holds a placeholder is a load error), and `unproven:`.
+An undeclared placeholder is a load error wherever it appears.
 
 - A value that is **exactly** one placeholder keeps the param's **native type**
   (`temp: "{{temp}}"` → the float `0.0`).
@@ -696,6 +699,63 @@ and is diffed against it, and a confound in a variant that is not selected stops
 Several Experiments in one invocation are audited one by one, each against its own first
 variant. The diff is reported with or without the block; only the guard is opt-in. Variants
 that stage the same root are not audited.
+
+### `pairwise:` — which variant answered better
+
+A **Pairwise comparison** is an Experiment step that runs after every trial finishes: a judge
+reads the baseline's and a **challenger**'s final message for the same Scenario and trial,
+blinded, in both orders, and must choose one and give a reason. The exact rules (every
+refusal text, the blinding steps and their limits, the not-comparable reasons) live in
+`docs/experiment-file.md` § Pairwise comparison; reading the result and exporting it,
+`docs/comparing-runs.md` §4. This is the summary.
+
+```yaml
+pairwise:
+  judges: [sonnet, gpt]   # ids from the bench's judges: block; omitted → see the reference
+  rubric: |               # optional; else "Which response better accomplishes the task?"
+    Prefer copy that is clear, short, and tells the user what to do next.
+  votes: 1                # optional; positive odd, per order (null → 1) — the AI Check's parser and rule
+```
+
+A bare `pairwise:` declares every default and runs.
+
+- **Only the final message (`Session.FinalOutput`) is compared; workspace files are not.** A
+  bench that has the agent write copy to files must tell it to end with the final copy in its
+  last message.
+- **Outcomes per pair and judge:** `challenger_win` / `baseline_win` (the same variant's
+  response chosen in both orders), `tie_position` (the choice followed the position), `error`, `not_judged`
+  (cancelled). A pair is **not comparable** (counted, never judged, never exported) when a
+  side has no row (or none with an origin recorded in this invocation), errored, has no Session, has a blank answer, or was driven (the default
+  Driver answered, or it took more than one prompt).
+- **Blinding is one pass:** secrets → `[REDACTED:custom]`; every spelling of the workspace →
+  `<workspace>` and of HOME → `<home>`; recorded model ids (exact substring, ≥ 6 characters) →
+  `<model>`. Overlaps merge and a secret wins; the built-in patterns run after. Stored pair text
+  is the blinded text before prompt framing. Variant names are
+  never rewritten; an output naming its own skill stays visible. The exact rules and their
+  limits are in the reference, § Pairwise comparison, Blinding.
+- **Result:** one block per **contrast** (a challenger against the baseline), one row per
+  judge plus `pooled`, tie-adjusted win rate `(wins + ties/2) / (wins + losses + ties)`, spread
+  across trials at `--trials` > 1. Never changes the exit code.
+- **Export for human raters:** `madbench report pairs <run-id|file> --out <new dir>
+  [--challenger <name>]` → `pairs.jsonl` + `key.jsonl`, shuffled alike, one challenger per
+  export per Experiment (several need `--challenger`). Join ratings on `pair_id` **and** `export_id`.
+
+| Refused at load | Cause |
+|---|---|
+| votes | below 1, even, fractional, above 99, or not a number |
+| variant name in shared text | the rubric or any Scenario prompt names a variant (whole word, any case) |
+| duplicate Scenario id | two Scenarios share an effective id (an unnamed one's id is its `description:`) |
+| not single-prompt | `follow_ups:`, a parts prompt, `image:`, or an authored driver (Scenario, `defaultScenario:`, `defaults`, or bench-wide) |
+| `providers:` | several rows per Scenario id, so its pairs would be ambiguous |
+| Scenario sets differ | a Scenario one variant runs and another does not |
+| prompt differs | a Scenario's prompt differs from the baseline's after substitution |
+
+| Refused at configure | Cause |
+|---|---|
+| unknown judge | a `judges` id the bench does not declare |
+| listed twice | the same id twice in `judges` |
+| `pooled` | a judge with the id `pooled`, the name of the summed row |
+| no judge | `judges` omitted and the bench declares none |
 
 ### CLI
 

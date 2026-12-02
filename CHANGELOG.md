@@ -4,6 +4,23 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [madbench 0.13.4] - 2026-12-02
+
+### Fixed
+
+- **The madbench skills are synced to madbench 0.64.0.** The schema reference says a Scenario
+  without `follow_ups` takes the whole `defaultScenario:` list, and documents the Experiment's
+  `pairwise:` step, where a judge chooses between the baseline's and a challenger's final
+  message. Placeholders are now substituted in a long-form model block under `driver.model:`
+  or `judges.providers:`, and a `models:` entry that holds one is a load error. The checks
+  catalogue says `custom:exec` preflight checks a script anywhere after `command[0]`, except
+  the value of an output flag. A run's preflight creates and checks the report folders and
+  files before the first trial.
+- **The release install for hosts without Homebrew moves to madbench v0.64.0.** Its four
+  checksums match the release's `checksums.txt` and the downloaded archives.
+
+---
+
 ## [designer 1.1.0] - 2026-12-02
 
 ### Added

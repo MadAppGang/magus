@@ -931,7 +931,7 @@ literal string. **API keys never appear in YAML**: `api_key_env` names an enviro
 | `temperature`, `max_tokens` | override the provider's sampling params |
 | `effort` | override the judge's effort for this Check alone |
 | `rubric` | the rubric, when you would rather not put it in `value:` |
-| `votes` | ask the judge N times and take the majority — a positive **odd** integer, default `1` |
+| `votes` | ask the judge N times and take the majority — a positive **odd** integer, at most `99`, default `1` |
 | `threshold` | must be within `[0,1]`, validated at construction; `0` means "use the type's default" |
 
 (`docs/checks.md:1373-1383`.)
@@ -956,6 +956,14 @@ the same prompt N times and returns the majority verdict (`docs/checks.md:1423-1
   `vote_calls_failed` when a call produced nothing. Cost is N calls.
 - **An undecided vote, or one where every call failed, is an ERROR, not a FAIL.** Missing
   calls are tolerated only when the calls that answered settle it (2 PASS of a declared 3).
+
+### Which variant is better is not a Check
+
+Every AI Check grades one Session. A judge choosing between two variants' answers to the same
+Scenario is the Experiment's **`pairwise:`** (`schema.md` §9), not a Check kind: variants run
+one after another, and a Check never holds two of their Sessions. It names judges from this
+same `judges:` block, and its `votes` is the same majority (positive odd; undecided or all
+calls failed → error). `docs/comparing-runs.md` § Why a step and not a Check.
 
 ### The 17 types
 
@@ -1128,15 +1136,19 @@ absolute path is left alone. The grading program reads the agent's workspace fro
 |---|---|
 | A `value: "file://…"` program exists and is not a directory | the scenario, for `ts`, `js`, `python` |
 | The managed runtime (`bun`, `uv`) is available | the script family — advisory when madbench may auto-install, blocking when not |
-| `command[0]`/`command[1]` exist in the bench file's folder, when they contain a path separator | `custom:exec` |
+| Every script in `command` exists in the bench file's folder: an element after `command[0]` with a script extension, and `command[0]`/`command[1]` when they contain a path separator | `custom:exec` |
 | The `go` toolchain is on `PATH` | `custom:gosrc` |
 | The `.wasm` module exists and is not a directory | `custom:wasm` |
 
 A bare `value:`/type-suffix path on `custom:gosrc` is **not** covered, because it resolves
-against the process working directory. `custom:exec` checks only `command[0]` and
-`command[1]`, and skips an element with no path separator: `["python3", "grade.py"]` and
-the third element of `["bun", "run", "./grade.ts"]` are not checked, so a missing script
-there errors at grading.
+against the process working directory. `custom:exec` checks an element with a script
+extension (`.ts`, `.js`, `.py`, `.sh` and the like) anywhere after `command[0]`, plus `command[0]` and
+`command[1]` when they contain a path separator, so `["bun", "run", "./grade.ts"]` and
+`["python3", "grade.py"]` both report a missing script before any spend. Unchecked: a bare
+name with no script extension, a non-script path past `command[1]` (it can be a file the
+Check's program writes), the value right after `-o`/`--out`/`--output` whatever its
+extension, and a shell string (`sh -c "…"`); a missing script there errors at grading. A
+script-named output after any other flag is checked: write it as `--flag=path`.
 
 ---
 
@@ -1238,3 +1250,5 @@ got it wrong. An `attachment` record cannot fake it — injected context records
   prefix, so only `llm-rubric` and `llm-tool-call-accuracy` badge as **AI** — `factuality`,
   `g-eval`, `toxicity`, `faithfulness` badge as **Logic**. `custom:gosrc` badges as Logic too.
 - **`session:goal-success` is reserved, not implemented.**
+- **No Check compares two variants.** A judge's preference between variants is the
+  Experiment's `pairwise:` (`schema.md` §9), never a Check kind.
