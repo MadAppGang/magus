@@ -560,14 +560,14 @@ describe("describePassthrough rejections", () => {
 
   test("the 64-char MCP name ceiling genuinely binds", () => {
     const engineId = "abcdefghijkl"; // 12, the maximum the id pattern allows
-    const name = "a".repeat(23); // 23, the maximum the name pattern allows
+    const name = "a".repeat(24); // 24, the maximum the name pattern allows: 1 + {2,23}
     const result = describePassthrough(engineId, passthrough(name));
     expect(result).toMatchObject({ ok: false });
     if (result.ok) return;
     // The reason names the computed name and its length, or nobody can act on it.
     expect(result.reason).toContain(`${engineId}_${name}`);
-    expect(result.reason).toContain("66");
-    expect(NAME_PREFIX_LENGTH).toBe(30);
+    expect(result.reason).toContain("65");
+    expect(NAME_PREFIX_LENGTH).toBe(28);
     expect(NAME_PREFIX_LENGTH + engineId.length + 1 + name.length).toBeGreaterThan(
       MCP_NAME_CEILING,
     );

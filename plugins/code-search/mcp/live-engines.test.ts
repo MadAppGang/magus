@@ -678,7 +678,7 @@ describe.skipIf(!HAS_CODEGRAPH)("codegraph, live", () => {
   );
 
   test(
-    "find_dependents answers with the CALLER'S DECLARATION line, not the call site",
+    "find_dependents answers with the CALL SITE line, not the caller's declaration",
     async () => {
       const live = startAgainst("codegraph", CODEGRAPH_SPEC, false, buildCodegraphIndex);
       await handshake(live);
@@ -693,9 +693,9 @@ describe.skipIf(!HAS_CODEGRAPH)("codegraph, live", () => {
       expect(isError).toBe(false);
       expect(text).toContain("saveSettings");
       // `saveSettings` is DECLARED on line 3 of src/settings.ts and CALLS withFileLock
-      // on line 4. codegraph points at 3; graphify points at 4 for the same edge — see
-      // its case below. Neither is wrong, which is why the port carries `LineAnchor`.
-      expect(text).toMatch(/src\/settings\.ts:3\b/u);
+      // on line 4. codegraph 1.6.3 points at 4, as graphify does for the same edge (see
+      // its case below); codegraph 1.6.0 pointed at 3. The port's `LineAnchor` says which.
+      expect(text).toMatch(/src\/settings\.ts:4\b/u);
     },
     LIVE_CASE_MS,
   );

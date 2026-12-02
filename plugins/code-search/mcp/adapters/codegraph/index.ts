@@ -519,10 +519,11 @@ export function create(spec: EngineSpec, ctx: AdapterContext): Engine {
       const { rows, notes: filterNotes } = withoutFileRows(parseEdgeRows(answer.text), TOOL.callers);
       const opts: { tool: string; anchor: CodeLocation["anchor"]; notes: BackendNote[]; total?: number } = {
         tool: TOOL.callers,
-        // MEASURED: codegraph points at the CALLER'S DECLARATION (`saveSettings` at
-        // src/settings.ts:3), not at the call site on line 4. graphify does the
-        // opposite for the same edge. See `LineAnchor` in core/ports.ts.
-        anchor: "declaration",
+        // MEASURED: codegraph 1.6.3 points at the CALL SITE (`saveSettings` at
+        // src/settings.ts:4, the line that calls withFileLock), as graphify does.
+        // codegraph 1.6.0 pointed at the caller's declaration on line 3 instead.
+        // See `LineAnchor` in core/ports.ts.
+        anchor: "reference",
         notes: [...notes, ...filterNotes],
       };
       const total = reportedTotal(answer.text);

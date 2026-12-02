@@ -38,6 +38,11 @@ const SEARCH =
 const CALLERS =
   "**Callers of withFileLock (2 found)**\n\n- saveSettings (function) - src/settings.ts:3\n- settings.ts (file) - src/settings.ts:1 — via import";
 
+/** The same call, captured from codegraph 1.6.3 on 2026-12-02: the caller row now points
+ *  at the call site (line 4) instead of the caller's declaration (line 3). */
+const CALLERS_1_6_3 =
+  "**Callers of withFileLock (2 found)**\n\n- saveSettings (function) - src/settings.ts:4\n- settings.ts (file) - src/settings.ts:1 — via import";
+
 /** `codegraph_callees {"symbol":"saveSettings"}` */
 const CALLEES = "**Callees of saveSettings (1 found)**\n\n- withFileLock (function) - src/lock.ts:3";
 
@@ -175,11 +180,12 @@ describe("graphify text shapes, as captured from 0.9.50", () => {
 
   test("the dependents of withFileLock point at the CALL SITE, line 4, not line 3", () => {
     // `saveSettings` is DECLARED on line 3 of src/settings.ts and CALLS withFileLock on
-    // line 4. codegraph answers 3 for the same edge (see the callers fixture above).
-    // This divergence is the entire reason `LineAnchor` exists on the port.
+    // line 4. codegraph 1.6.0 answered 3 for the same edge (see the callers capture
+    // above); codegraph 1.6.3 answers 4, like graphify.
     const call = parseNeighborRows(NEIGHBORS).find((row) => row.name === "saveSettings()");
     expect(call?.line).toBe(4);
     expect(parseEdgeRows(CALLERS).find((row) => row.name === "saveSettings")?.line).toBe(3);
+    expect(parseEdgeRows(CALLERS_1_6_3).find((row) => row.name === "saveSettings")?.line).toBe(4);
   });
 
   test("NODE rows are parsed and EDGE rows are not mistaken for neighbour rows", () => {

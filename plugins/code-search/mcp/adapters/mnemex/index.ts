@@ -109,6 +109,9 @@ const TOOL = {
 export const INSTALL_REMEDY = shellQuote(CATALOG.mnemex.install);
 export const INDEX_REMEDY = shellQuote(CATALOG.mnemex.projectStep.argv);
 
+/** mnemex's own error for a project it has never indexed. */
+const NO_INDEX_ERROR = /\bNo index found\b/iu;
+
 /** Which upstream tools each declared capability needs. Read at probe time so a
  *  version bump that removes one makes the TOOL disappear rather than fail at call
  *  time — mnemex is unpinned and auto-updating (v0.31.2 installed, v0.32.0 out). */
@@ -358,8 +361,16 @@ export function create(spec: EngineSpec, ctx: AdapterContext): Engine {
   }
 
   function failureOutcome(answer: { kind: "transport"; note: BackendNote } | { kind: "upstream"; text: string }, tool: string): Outcome<Hit> {
+    // mnemex 0.36 answers a project it has never indexed with an isError "No index found
+    // at <dir>. Run 'mnemex index' first." That is the same state the empty-result path
+    // reports as index_missing, so it gets the same code: a generic backend_unavailable
+    // reads as "the engine is broken" when the remedy is one index run.
     const note =
-      answer.kind === "transport" ? answer.note : upstreamNote(ID, tool, answer.text, INDEX_REMEDY);
+      answer.kind === "transport"
+        ? answer.note
+        : NO_INDEX_ERROR.test(answer.text)
+          ? makeNote("error", "index_missing", `${ID}: ${answer.text.trim()}`, { remedy: INDEX_REMEDY })
+          : upstreamNote(ID, tool, answer.text, INDEX_REMEDY);
     // An upstream isError invalidates the cached probe: whatever we believed about
     // this engine's health, this call is newer evidence.
     if (answer.kind === "upstream") state.invalidate();

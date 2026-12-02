@@ -117,7 +117,7 @@ function tier1(
   };
 }
 
-/** 30, computed once: "mcp__" + "plugin_code-search" + "_ca" + "__". */
+/** 28, computed once: "mcp__" + "plugin_code-search" + "_ca" + "__". */
 export const NAME_PREFIX_LENGTH: number =
   "mcp__".length + "plugin_code-search".length + "_ca".length + "__".length;
 export const MCP_NAME_CEILING = 64 as const;

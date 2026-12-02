@@ -54,7 +54,6 @@ const SCAN_DIRS = [
   "plugins",
   "autotest",
   "benches",
-  "benchmarks",
   "docs",
   "userdocs",
   "skills",

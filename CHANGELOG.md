@@ -4,6 +4,23 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [code-search 8.10.1] - 2026-12-02
+
+### Fixed
+
+- **A mnemex project with no index reads as `index_missing`, with `mnemex index` as the
+  remedy.** mnemex 0.36 answers an unindexed project with an error,
+  `No index found at <dir>. Run 'mnemex index' first.`, which code-search reported as `backend_unavailable`,
+  as if the engine were broken.
+- **codegraph's `find_dependents` lines are marked as call sites.** codegraph 1.6.3 points a
+  caller row at the line that makes the call; 1.6.0 pointed at the caller's declaration. The
+  adapter still marked the rows as declarations.
+- Two tests corrected: the MCP tool name prefix is 28 characters, not 30, so the longest
+  tool name the patterns allow is 65 and the 64-character ceiling still rejects it; and the
+  scan for tier-2 tool names no longer lists a `benchmarks` directory that does not exist.
+
+---
+
 ## [madbench 0.13.4] - 2026-12-02
 
 ### Fixed
