@@ -1,0 +1,54 @@
+{
+  "viewport": { "width": 1280, "height": 800 },
+  "states": [
+    {
+      "slug": "01-dashboard",
+      "title": "Dashboard",
+      "reference": { "story": "screens-dashboard--default" },
+      "result": { "path": "/dashboard" }
+    },
+    {
+      "slug": "02-dashboard-dark",
+      "title": "Dashboard, dark",
+      "reference": { "story": "screens-dashboard--default", "query": "globals=theme:dark", "colorScheme": "dark" },
+      "result": { "path": "/dashboard", "colorScheme": "dark" }
+    },
+    {
+      "slug": "03-dashboard-empty",
+      "title": "Dashboard, nothing created yet",
+      "reference": { "story": "screens-dashboard--empty" },
+      "result": { "path": "/dashboard", "prepare": "empty-list" }
+    },
+    {
+      "slug": "04-settings-billing",
+      "title": "Settings: Billing tab",
+      "note": "The plan names come from the test data, not the design.",
+      "reference": {
+        "story": "screens-settings--default",
+        "steps": [{ "click": { "role": "tab", "name": "Billing" } }]
+      },
+      "result": {
+        "path": "/settings",
+        "steps": [{ "click": { "role": "tab", "name": "Billing" } }]
+      }
+    },
+    {
+      "slug": "05-invite-dialog",
+      "title": "Members: invite dialog",
+      "reference": {
+        "story": "screens-members--default",
+        "steps": [
+          { "click": { "role": "button", "name": "/Invite/", "within": "main" } },
+          { "waitFor": { "role": "dialog" } }
+        ]
+      },
+      "result": {
+        "path": "/members",
+        "steps": [
+          { "click": { "role": "button", "name": "/Invite/", "within": "main" } },
+          { "waitFor": { "role": "dialog" } }
+        ]
+      }
+    }
+  ]
+}

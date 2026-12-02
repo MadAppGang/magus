@@ -4,6 +4,24 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [designer 1.1.0] - 2026-12-02
+
+### Added
+
+- **`designer:ux-copy` writes and reviews interface copy and decides how much a screen
+  shows.** It covers button labels, screen titles and descriptions, error messages and
+  empty states, and density: how many actions a screen has, which one is primary, how
+  content is grouped, and what stays hidden. Terms come from the project's glossary when it
+  has one, otherwise from the strings and names already in the code. The `designer:ui`
+  agent preloads it. In a blind comparison over 31 copy tasks (bench UXC-1, 3 trials),
+  Claude and GPT judges preferred copy written with the skill in 72% of judgements.
+- **`proof-of-work` shows the approved reference and the running app side by side.** It
+  captures each state from a frozen copy of the reference and from the real app, pairs the
+  images, and writes one static page to review. `/designer:review` names it when a person
+  must sign off a change across several screens. Hidden from the skill listing.
+
+---
+
 ## [code-search 8.10.0] - 2026-12-02
 
 ### Changed

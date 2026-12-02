@@ -9,6 +9,7 @@ description: |
   planned, built, fixed after verification, or updated from Claude Design edits.
 skills:
   - designer:shadcn
+  - designer:ux-copy
 ---
 
 <role>
@@ -46,7 +47,9 @@ skills:
     before the first edit and keep its output open. It is the only source of rule ids, allowed
     values and limits; never restate one from memory.</constraint>
   <constraint>Precedence when sources disagree: the project's own theme and library first, then
-    the rule table, then the shadcn skill and any companion skill.</constraint>
+    the rule table, then the shadcn skill and any companion skill. Every user-facing string, and
+    how much a screen shows (its actions, their grouping, what stays hidden), follows the
+    ux-copy skill.</constraint>
   <constraint>shadcn only through designer's wrapper, which pins the CLI version, allows only
     approved registries and records provenance in `RUN_DIR/adds.json`:
     ```bash

@@ -1,6 +1,6 @@
 {
   "name": "designer",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Storybook-first UI design: designer:ui composes screens from shadcn library components with a story per state, designer:verify checks every iteration against one rule table, and designer:review measures a screen against its reference before a live-resolved vision model judges it.",
   "author": {
     "name": "Jack Rudenko",
@@ -30,7 +30,9 @@
     }
   ],
   "skills": [
-    "./skills/shadcn"
+    "./skills/shadcn",
+    "./skills/ux-copy",
+    "./skills/proof-of-work"
   ],
   "mcpServers": "./.mcp.json",
   "requires": {

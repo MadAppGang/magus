@@ -7,11 +7,11 @@ Storybook-first UI design: designer:ui composes screens from shadcn library comp
 
 | | |
 |---|---|
-| Version | `1.0.0` |
+| Version | `1.1.0` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 3 |
 | Subagents | 3 |
-| Skills | 1 |
+| Skills | 3 |
 | MCP server | yes |
 | Hooks | yes |
 
@@ -29,6 +29,11 @@ For a team, press `s` to save your plugins as a profile and commit it. Everyone 
 `magus sync` — see [Teams and profiles](../../guides/teams.md).
 
 Prefer to do it by hand? [Installing Magus](../../guides/install.md) has the manual path.
+
+## When to reach for it
+
+- Use when a UI change needs approval, or when the user mentions side by side — `proof-of-work`
+- Use when wording buttons, titles, errors or empty states, or when the user mentions microcopy, labels or UX copy — `ux-copy`
 
 ## Commands
 
@@ -50,9 +55,18 @@ Dispatched with the Agent tool, each in its own context window.
 
 ## Skills
 
-| Skill | What it covers |
+| | How you get it |
 |---|---|
-| `designer:shadcn` — [13 more docs](./designer-shadcn.md) | Adds, searches, styles and composes shadcn/ui components and registry items with the pinned shadcn CLI. |
+| ● | Claude can reach for it on its own |
+| ○ | You invoke it by name |
+
+[Why a skill lands in one row or another](../../guides/skill-visibility.md)
+
+| | Skill | What it covers |
+|---|---|---|
+| ● | `designer:shadcn` — [13 more docs](./designer-shadcn.md) | Adds, searches, styles and composes shadcn/ui components and registry items with the pinned shadcn CLI. |
+| ● | `designer:ux-copy` — [4 more docs](./designer-ux-copy.md) | Writes and reviews UI copy and decides how much a screen shows. Use when wording buttons, titles, errors or empty states, or when the user mentions microcopy, labels or UX copy. |
+| ○ | `designer:proof-of-work` | Builds a page pairing the frozen design with the running app, per screen. Use when a UI change needs approval, or when the user mentions side by side. |
 
 ## MCP server
 

@@ -79,6 +79,9 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Artifact
         nothing: write no `summary.md`, and return its reason as the result.</step>
       <step>Return the agent's report as it came, with the path of `summary.md`. The measured
         severity is the verdict; the judge's verdict sits beside it.</step>
+      <step>When a person must approve the change across several screens, read
+        `${CLAUDE_PLUGIN_ROOT}/skills/proof-of-work/SKILL.md` and follow it: it builds one page
+        pairing the frozen reference with the running app for every screen.</step>
     </steps>
   </phase>
 </workflow>
