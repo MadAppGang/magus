@@ -4,6 +4,21 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [madbench 0.13.5] - 2026-12-03
+
+### Fixed
+
+- **The madbench skills are synced to madbench 0.65.1.** The sandbox reference documents
+  `sandbox.provision:`, the steps that run once per Session inside its fresh sandbox, against
+  `setup:` and `generate:`, which run once per run on the host. It gives a step that clears the
+  windows and panes a bench left in its own tmux server, and three limits: nothing runs after
+  the last Session, the step needs `--concurrency 1`, and at `home` on macOS it reads only what
+  the agent may read.
+- **The release install for hosts without Homebrew moves to madbench v0.65.1.** Its four
+  checksums match the release's `checksums.txt` and the downloaded archives.
+
+---
+
 ## [code-search 8.10.1] - 2026-12-02
 
 ### Fixed

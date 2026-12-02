@@ -1,6 +1,6 @@
 {
   "name": "madbench",
-  "version": "0.13.4",
+  "version": "0.13.5",
   "description": "Toolkit for madbench, MadAppGang's Go harness for benchmarking agentic coding tools. Carries madbench's own skills with /madbench:madbench as the entry point, checks them against the installed madbench, and runs benches in a visible pane through the madbench:bench agent.",
   "author": {
     "name": "MadAppGang",
@@ -67,14 +67,14 @@
           {
             "via": "release",
             "repo": "MadAppGang/madbench-releases",
-            "tag": "v0.64.0",
+            "tag": "v0.65.1",
             "asset": "madbench_{os}_{arch}.tar.gz",
             "binary": "madbench",
             "sha256": {
-              "darwin_amd64": "d93eb6c5ffdf3678360b757ea6ee5dcc1b7a91b961a9591a177eb709e959d900",
-              "darwin_arm64": "4c515d5dc1cb7d8da11e4b784b57cf3fd8bde4675f81782ecd0eaabe5902744a",
-              "linux_amd64": "ecdc9539586200e59c328058109f6d7acb602ad7ea2d687f45be04834d844952",
-              "linux_arm64": "8e47b00937db118e67430f93dcc3b0c0c331e7cd0f1ac79a8a0ecdc4aa1a44d7"
+              "darwin_amd64": "340fdf8a12947de227a9fa0ea01ee1f7f2568f4ee335c5ceb8a80fd5a29a3adc",
+              "darwin_arm64": "0b3121c24c7155db18c2b2bc9a1e0a4f9ce4d673462b8b31e0ecbb589f1c0f77",
+              "linux_amd64": "800381e0e65356daad8007e3a7e7890adde48140567d5cd01621065040bfef01",
+              "linux_arm64": "197c3e89cfa2cd9cfcda443da1511e4f9fef05b6505fc1972d33b58487e4d452"
             }
           }
         ]

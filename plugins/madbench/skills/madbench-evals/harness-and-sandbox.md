@@ -471,6 +471,69 @@ scenarios:
         CI: "1"              # literal values, checked into git — never secrets
 ```
 
+### `sandbox.provision:` — the step that runs once per Session
+
+Per run or per Session decides the key. `setup:` and `generate:` run **once per run**, on the
+host, before the workspace is seeded. `sandbox.provision.steps` run **once per Session**
+(per Scenario, per variant, per trial), inside that Session's fresh sandbox, after the harness
+staged `config.dirs` and `config.plugins` and before the agent starts, with the sandbox's
+environment (`share.env`, `share.secret_env`, `env:`) and the agent's HOME, but not the login
+credential the harness adds for the agent (`docs/sandbox-levels.md`, *Provision
+steps*).
+
+```yaml
+defaults:
+  sandbox:
+    level: home                 # home and container only; none/workspace are refused
+    provision:
+      timeout: 5m               # bounds the whole list; default 10m
+      steps:
+        - npm ci                # a string runs as sh -c; a list is the exact argv
+```
+
+A failing step is an ERROR row before the agent starts (`provision steps failed: step 1
+[…] exited 1`), so it costs no model call. Every step's argv, exit code, duration and last
+16 KiB of output are in the report (`provision`) and the console's `── PROVISION STEPS ──`.
+`guard_changes:` audits the steps like every other `sandbox` key. Only `claude-code` runs
+them; another harness is refused at configure time.
+
+**Clearing state left outside the sandbox.** Each Session gets a fresh working tree and
+HOME, so state inside them never carries over. State outside does: panes and windows in a
+terminal server shared in through `share.env`, a server on a port, files in an `rw`
+`share.paths` directory. A provision step clears it before the next Session starts. With
+madbench running in a pane of a tmux server started for the bench alone:
+
+```yaml
+defaults:
+  sandbox:
+    level: home
+    share:
+      env: [TMUX, TMUX_PANE]
+    provision:
+      steps:
+        - |
+          : "${TMUX_PANE:?TMUX_PANE is not shared in}"
+          keep=$(tmux display-message -p -t "$TMUX_PANE" '#{window_id}')
+          for w in $(tmux list-windows -t "$TMUX_PANE" -F '#{window_id}'); do
+            [ "$w" = "$keep" ] || tmux kill-window -t "$w"
+          done
+          tmux kill-pane -a -t "$TMUX_PANE"
+```
+
+**Never on your everyday tmux server:** the step kills every window of madbench's session and
+every pane beside madbench, whatever runs there. Start one for the bench (`tmux -L <name>
+new-session`) and stop it after the run. The example needs `home`; at `container` a host
+socket is not reachable. Killing a pane hangs up what runs in it; a detached process (`nohup`, `setsid`) needs its
+own `pkill -f <pattern> || true`. Three limits:
+
+- **Nothing runs after a Session.** The last Session of a run leaves its state, processes
+  included, until the next run's first Session clears it. Stop it yourself after the run if
+  the machine must end clean.
+- **Run it with `--concurrency 1`.** Scenarios of one bench run side by side (default 4),
+  and a step that clears shared state clears it under the Sessions beside it.
+- **At `home` on macOS the step reads only what the agent may read:** share an outside
+  directory in with `share.paths`, or name a socket through a shared variable.
+
 ### `none` — no sandbox
 
 Runs in your real project directory, with your HOME, settings and whole environment. The only
