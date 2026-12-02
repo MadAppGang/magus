@@ -39,10 +39,10 @@ Runs one command in an isolated pane the user never sees, returns the output and
 
 ```
 mcp__plugin_terminal_mux__execute-command({ command: "<user_command>", isolated: true })
-→ { output, exitCode, timedOut }
+→ { output, exitCode, timedOut, totalLines }
 ```
 
-With `isolated: true` and no `slot`, the pane is ephemeral: it opens, runs the command, and closes on its own. No slot number is held, so nothing needs cleaning up. Pass `timeoutSeconds` for commands that run longer than the default.
+With `isolated: true` and no `slot`, the pane is ephemeral: it opens, runs the command, and closes on its own. No slot number is held, so nothing needs cleaning up. Pass `timeoutSeconds` for commands that run longer than the default. `output` keeps at most the last 1000 lines, and `totalLines` says how many there were; with no pane left there is nothing to page, so for a command whose full output matters use the streaming path below, which can page with `capture-pane` `offset`.
 
 ### Commands that need streaming status
 
@@ -65,7 +65,8 @@ When the output should be watched as it arrives (a build with progress stages, a
    - `exitStatus: "exited"`, `exitCode: 0`: the command succeeded.
    - `exitStatus: "exited"`, any other code: the command failed with that code; report it with the last lines of `output`.
    - `exitStatus: "running"` (a `timeout` event): it has not finished; report the partial output and that it is still running, then stop it (Error Handling) before closing.
-   - `exitStatus: "unknown"`: the result is unconfirmed; read the slot with `capture-pane` and show its last lines. Never report it as a success.
+   - `exitStatus: "unknown"`: the result is unconfirmed; judge it from `output` (and `capture-pane`), show its last lines, and never report it as a success.
+   - `hasEarlier: true`: `output` is the last 1000 lines. Before closing, read what you need from above with `capture-pane({ slot: N, offset: <earlierOffset> })`, page by page; never run the command again to see it.
 4. **Close the slot this call opened**, on every outcome, and no other:
 
    ```

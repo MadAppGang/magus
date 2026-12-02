@@ -7,7 +7,7 @@ Slot-addressed terminal control over tmux or herdr. Runs interactive commands, d
 
 | | |
 |---|---|
-| Version | `5.8.0` |
+| Version | `5.9.0` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 9 |
 | Subagents | 1 |
@@ -49,7 +49,7 @@ Prefer to do it by hand? [Installing Magus](../../guides/install.md) has the man
 | `/terminal:run` | Runs a command in an isolated terminal pane, returns its output and exit code, and closes the pane. |
 | `/terminal:send` | Sends text or a named key to a slot and shows the result. Use for raw keystrokes when /terminal:run, /terminal:repl, or /terminal:tui do not fit. |
 | `/terminal:slots` | Lists the slots this session holds and closes one or all of them. Use to find a slot number after compaction, or to clean up panes left open by /terminal:watch, /terminal:repl, or /terminal:… |
-| `/terminal:snapshot` | Captures the current screen of a slot as text, with optional scrollback, or renders it as an image. Use to read raw pane content from a slot this session opened. |
+| `/terminal:snapshot` | Captures the current screen of a slot as text, its last N lines or an earlier page of its history, or renders it as an image. Use to read raw pane content from a slot this session opened. |
 | `/terminal:tui` | Launches a TUI application such as vim, lazygit, htop, k9s, or tig in a slot and navigates it with keystrokes and screen reads. Delegates multi-step interaction to the tui-navigator agent. |
 | `/terminal:watch` | Starts a long-running process in a numbered slot, waits for readiness or its end, and reports the slot. Use for dev servers, test watchers, log tailing, builds, and CI or deploy waiters. |
 

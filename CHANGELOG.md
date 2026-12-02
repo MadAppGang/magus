@@ -4,6 +4,75 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [magus 8.1.0] - 2026-12-02
+
+### Added
+
+- **`magus doctor --fix` offers to make your shell load Atuin.** When Atuin is installed
+  and your zsh, bash or fish startup file does not run `atuin init`, doctor says so and
+  asks before adding `eval "$(atuin init <shell> --disable-up-arrow --disable-ctrl-r)"`
+  (`atuin init fish --disable-up-arrow --disable-ctrl-r | source` for fish). The terminal
+  plugin reads command exit codes from Atuin's history, which Atuin records only in a
+  shell that loads it. The flags leave your up-arrow and Ctrl-R as they are.
+- A startup file that already runs `atuin init`, with any flags, is left alone. A no
+  changes nothing. `magus doctor` without `--fix` only reports it, and `magus doctor
+  --json` reports it as `atuinShell` and never writes. It never affects doctor's exit
+  code.
+
+---
+
+## [terminal 5.9.0] - 2026-12-02
+
+### Added
+
+- **Teaches the tmux-mcp v2.4.0 contract: bare commands, paged output, and borrowing a
+  pane the user offers.** The pin moves to tmux-mcp v2.4.0, which has fourteen tools.
+- **`list-panes` and `open-pane` `borrow`.** `terminal-interaction` shows how to list the
+  panes in the agent's own window (each with a `ref` such as `p3`, its role, state,
+  command and visible screen) and borrow the one the user named. A borrowed pane is never
+  killed or sent C-c; closing it releases it. Only a pane the user named or agreed to is
+  borrowed.
+- **Long output is paged, never rerun.** A result keeps the last 1000 lines with
+  `totalLines`, `hasEarlier` and `earlierOffset`; the skills, `/terminal:run`,
+  `/terminal:watch`, `/terminal:observe` and the tui-navigator read earlier lines with
+  `capture-pane` `offset`. `/terminal:snapshot` takes `--offset N`.
+- Atuin, and sqlite3 on Linux, are declared in `requires`: tmux-mcp reads exit codes from
+  Atuin's history in a pane it did not start, such as a borrowed one. The user's shell
+  must load Atuin; `magus doctor --fix` offers to add the `atuin init` line.
+- **Borrowed panes are the user's.** A borrowed slot (`origin: "borrowed"`) is never chosen
+  as the beside slot, never sent C-c, and when it is busy the agent asks the user. A
+  command that timed out there keeps running after release, and the agent says so.
+  `list-slots` `origin` also names `adopted`.
+
+### Changed
+
+- A one-line command in a slot tmux-mcp started (zsh, bash or fish) runs bare in the
+  slot's own shell: the pane shows only the command, `cd` and `export` last, `exit` ends
+  the slot. A multi-line command or heredoc, another shell, or a borrowed pane whose
+  history tmux-mcp cannot read runs in a subshell behind a helper line, so the skills
+  teach `cd dir && cmd`. Without Atuin a borrowed pane still returns a real exit code; an
+  `unknown` exit status or an exit code of -1 means Atuin's record was late or missing, and
+  is judged from the output, never reported as a success.
+- `capture-pane` `lines: N` is described as the last N lines of the pane's text.
+- **A deploy the user asked for is run without asking again.** §11b, the recipe table and
+  `/terminal:watch` ask for a yes only when the deploy is the agent's own idea or implied
+  by a broader task; destructive commands are still always confirmed. The request
+  approves the deploy and nothing beyond it: a plan that destroys or replaces resources, a
+  migration, or an `-auto-approve` or `--yes` the agent would add needs its own yes to the
+  exact command. `terraform destroy` joins the stop-and-confirm table, and the
+  tui-navigator answers a tool's own apply prompt only for an authorised deploy whose plan
+  destroys and replaces nothing.
+- `capture-pane` `totalLines` is documented as the rows the pane holds, a command result's
+  as the command's output lines; a borrow answers `layoutApplied: false` with no
+  `layoutDetail`; the busy answer (`the slot is busy with another call`) is documented.
+- Skill text no longer distinguishes tmux windows from herdr tabs: the agent follows one
+  contract whatever the multiplexer.
+- `check-terminal-contract.ts` knows `list-panes` and judges `borrow`, `offset` and
+  `screen` as arguments of `open-pane`, `capture-pane` and `list-panes` only. Its
+  `--self-test` also plants one schema finding, so the argument check is proved to fire.
+
+---
+
 ## [madbench 0.13.5] - 2026-12-03
 
 ### Fixed

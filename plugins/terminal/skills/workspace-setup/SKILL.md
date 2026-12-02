@@ -21,14 +21,14 @@ One tmux session per project, named windows per concern. A named session is not 
 3. Report: "Workspace ready. Switch with: tmux switch-client -t myproject"
 ```
 
-`has-session` is the only detection signal you need. `mcp__plugin_terminal_mux__list-slots()` lists the helper panes *this agent* has open — never the user's windows or panes, which this contract does not enumerate.
+`has-session` is the only detection signal you need. `mcp__plugin_terminal_mux__list-slots()` lists the helper panes *this agent* has open, and `mcp__plugin_terminal_mux__list-panes()` the panes in your own window or tab; neither lists the user's other windows or sessions.
 
 ### Four Hand-Off Patterns
 
 | Pattern | When to use | How |
 |---------|-------------|-----|
 | A: Its own window | Long job the user wants to look at, not in the window they type in | `start-and-watch({ slot: 2, window: true, command: "<cmd>", triggers: "exit" })`; tell them the window is titled `agent:2` |
-| B: Non-destructive inspect | User already in a workspace | `capture-pane` on a helper slot you opened; never their pane |
+| B: Non-destructive inspect | User already in a workspace | `list-panes` shows the panes in your window, with each one's visible `screen`; `capture-pane` reads a slot you opened. A pane of theirs becomes a slot only when they offer it (`open-pane` with `borrow`) |
 | C: Background build | User wants to keep working and only needs the result | `start-and-watch({ slot: 3, isolated: true, command: "make all", triggers: "exit" })`, then report `exitStatus` and `exitCode` |
 | D: Extra pane here | User wants to stay where they are | A beside slot — §2 |
 
@@ -69,7 +69,7 @@ tmux layout preset afterwards (below) — the one part of this the MCP surface d
 **The slot numbers in the recipes below are for a fresh session.** A call with no kind flag
 takes whatever kind its slot already holds, so in a session that may already hold slots, call
 `list-slots` first. Give each beside pane of the recipe a slot `list-slots` reports with
-`window: false` and `isolated: false`, or a number it does not list, and keep that mapping for
+`window: false`, `isolated: false` and `origin: "created"`, or a number it does not list, and keep that mapping for
 every later read and close. A slot held as a window or an isolated pane is not beside: never put
 a dashboard pane there, and never close it to make room without asking.
 
@@ -186,7 +186,7 @@ mcp__plugin_terminal_mux__watch-pane({ slot: 1, triggers: "error,exit,idle:30", 
 mcp__plugin_terminal_mux__close-pane({ slot: "all" })
 ```
 
-Kills the panes the server created. A pane the user opened is never killed: it is interrupted and released.
+Kills the panes the server created. A borrowed pane is never killed: it is released, with no key sent.
 
 ---
 

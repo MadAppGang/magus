@@ -30,11 +30,15 @@ The release is pinned in `.claude-plugin/plugin.json` `requires`, with one sha25
 
 **Shell**: `-shell-type zsh` in `.mcp.json` is a fallback only. tmux-mcp reads the shell each pane really runs, so bash, sh, dash and ksh panes work as well as zsh.
 
+**Atuin** (required, declared in `requires`): how tmux-mcp reads exit codes in a pane it did not start, such as one you lend Claude ("run it in my bottom pane"). A pane tmux-mcp starts reports each command's end itself. In a lent pane the command runs bare and its exit code comes from Atuin's history database, when that pane's shell loads Atuin (`eval "$(atuin init zsh)"`, or the bash or fish equivalent, in your shell's startup file) and `atuin` and `sqlite3` are on the PATH Claude Code starts with. `magus doctor --fix` installs Atuin and offers to add that line for you. In a lent pane whose shell does not load Atuin, the command runs in a subshell behind a helper line of tmux-mcp's, which the pane shows, and still returns its real exit code. The result is unknown only when Atuin's record of the command is late or missing; Claude then judges it from the output. Install with `brew install atuin`, your distribution's `atuin` package, or the official installer at [atuin.sh](https://atuin.sh).
+
+**sqlite3**: tmux-mcp reads Atuin's history database with it. macOS ships it; on Linux it is declared in `requires` and installed with your package manager (`apt install sqlite3`).
+
 ### Install
 
 `.claude-plugin/plugin.json` declares everything this plugin needs in `requires`:
-Bun (its hooks), tmux, zsh (the shell `.mcp.json` starts panes with) and tmux-mcp,
-pinned to a GitHub release with one sha256 per platform. A session start reports any
+Bun (its hooks), tmux, zsh (the shell `.mcp.json` starts panes with), Atuin (exit codes
+in a lent pane), sqlite3 on Linux (Atuin's database) and tmux-mcp, pinned to a GitHub release with one sha256 per platform. A session start reports any
 that are missing, with the command for each; one command installs them all:
 
 ```bash

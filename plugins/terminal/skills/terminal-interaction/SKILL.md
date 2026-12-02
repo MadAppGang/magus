@@ -17,12 +17,13 @@ Every pane is addressed by a **slot** — an integer 1–64 — and by nothing e
 | Kind | How to ask | Choose it when |
 |---|---|---|
 | **Beside** | omit both flags on an empty slot (slot 1 by convention) | The user works with it while you work: a dev server they open in a browser, a watcher they glance at. It opens in the window they are looking at. |
-| **Window** | `window: true` on slot 2 or higher | A long job the user wants to be able to look at, but not in the window they type in: a CI run, a deploy rollout, a bench run, an agent CLI. It opens in a window of its own (a new tmux window, or a new herdr tab), focus does not move, and the window is titled with the slot and the command. |
+| **Window** | `window: true` on slot 2 or higher | A long job the user wants to be able to look at, but not in the window they type in: a CI run, a deploy rollout, a bench run, an agent CLI. It opens in a window (or tab) of its own, focus does not move, and the window is titled with the slot and the command. |
 | **Isolated** | `isolated: true` on slot 2 or higher | Nobody needs to watch it: builds and test runs you only read the result of, REPLs you drive, one-shot commands. A pane nobody can see, on a private terminal server. |
 
 - **Omit `slot` and you get slot 1.** It is beside the user only while it is empty or already beside: a call that states no kind uses whatever kind the slot holds, so a slot 1 opened as a window or isolated pane stays one.
 - **Call `list-slots` before choosing a number when you may already hold slots** (after compaction, or when resuming). Reusing a number reuses its pane, whatever its kind.
-- **When the user asks for something beside them**, and you may already hold slots, pick from `list-slots` a slot with `window: false` and `isolated: false`, or a number not in the list. Never close an occupied slot to make room without asking.
+- **When the user asks for something beside them**, and you may already hold slots, pick from `list-slots` a slot with `window: false`, `isolated: false` and `origin: "created"`, or a number not in the list. A borrowed slot also reports both flags false: its `origin` is `"borrowed"`, and it is the user's pane, never a beside slot. Never close an occupied slot to make room without asking.
+- **When the user offers one of their own panes** ("use the pane on the right", "run it in my bottom pane"), call `list-panes`, find the pane they mean, and borrow it with `open-pane({ borrow: "pN" })` (§1d). A fourth kind, `borrowed`, exists only this way.
 
 | Scenario | Tool | Kind |
 |---|---|---|
@@ -39,6 +40,8 @@ Every pane is addressed by a **slot** — an integer 1–64 — and by nothing e
 | Is the process alive / waiting for input | `pane-state` | reading |
 | Block until a slot changes, exits, or goes idle | `watch-pane` | reading |
 | Which slots do I hold | `list-slots` | registry |
+| What panes are in my window, and which one did the user mean | `list-panes` | registry |
+| Work in a pane the user offered | `open-pane` with `borrow: "pN"` | creating |
 | Finish with a slot, or with all of them | `close-pane` | registry |
 | Transient message to the user (not a query) | `notify` | none |
 
@@ -73,8 +76,9 @@ The four **reading** tools (`capture-pane`, `screenshot-pane`, `pane-state`, `wa
 
   Close it first, or pick another number. A call that states no kind uses whatever the slot holds.
 - **Reading and registry tools refuse the flags.** `capture-pane`, `screenshot-pane`, `pane-state` and `watch-pane`: `window is not accepted here; this tool only reads a slot that already exists`. `close-pane`: `window is not accepted here; close-pane closes whichever kind of pane the slot holds, and slot: "all" closes every kind` (the same for `isolated`). `list-slots` and `notify`: `window is not accepted here; this tool takes no pane argument`.
-- **Outside tmux and herdr there is no window**, so a beside or window slot cannot open. A window call is refused with `no window to open: this server is not running inside a terminal pane — use isolated: true`. Do not invent a pane; use an isolated slot.
-- **herdr and tmux look the same to you.** The server finds out at startup which multiplexer holds your session and drives that one; no tool takes a backend argument. A window slot is a new tmux window in the user's session, or a new herdr tab in your workspace. Isolated slots always run on a private tmux server, also under herdr.
+- **Outside a terminal pane there is no window**, so a beside or window slot cannot open, and `list-panes` fails. A window call is refused with `no window to open: this server is not running inside a terminal pane — use isolated: true`. Do not invent a pane; use an isolated slot.
+- **One contract, whatever the multiplexer.** The server finds out at startup which multiplexer holds your session and drives that one; no tool takes a backend argument, and nothing in this skill changes with it. Never branch on which one it is.
+- **`borrow` takes a pane as it is.** `isolated`, `window` and `layout` beside `borrow` are refused with `borrow takes a pane as it is; <name> does not apply`.
 
 ## 1d. What a slot guarantees, and what it does not
 
@@ -82,13 +86,29 @@ The four **reading** tools (`capture-pane`, `screenshot-pane`, `pane-state`, `wa
 
 **A slot is never your own pane.** The server enforces this, so no call can feed keystrokes into your own session.
 
-**A slot is never a pane the user opened.** A beside slot is created beside you, and a window slot in a new window, if it does not exist yet. The server reuses only a pane that carries this session's slot marker; a pane without one belongs to the user and is never taken, however idle it looks. A beside helper of this session that lost its slot is reclaimed only when it is a live shell, owned by the same user, with its line editor reading input. It is then moved to the server's directory and cleared. A busy pane, a REPL or a TUI is never reclaimed; a new pane opens instead.
+**A slot is never a pane the user opened, unless they lend it.** A beside slot is created beside you, and a window slot in a new window, if it does not exist yet. The server reuses only a pane that carries this session's slot marker; a pane without one belongs to the user and is never taken on its own, however idle it looks. A beside helper of this session that lost its slot is reclaimed only when it is a live shell, owned by the same user, with its line editor reading input. It is then moved to the server's directory and cleared. A busy pane, a REPL or a TUI is never reclaimed; a new pane opens instead.
 
-`list-slots` reports `origin: "created"` for every slot it lists. A user shell that an older server version took over belongs to no session now, so it is not listed, reused or killed.
+**`list-panes` shows every pane in your own window or tab**, top to bottom, then left to right. No id appears; each pane has a `ref` such as `"p3"`, which names that pane for the server's lifetime and is never reused (a pane whose process changes gets a new ref).
 
-**You cannot read a pane the user is using.** No tool takes a pane id, so a pane that is not one of your slots is unreachable. Run the process in a slot instead, or read the log file it writes.
+```
+mcp__plugin_terminal_mux__list-panes({ screen: false })
+→ [ { "ref": "p1", "role": "self", "state": "agent", "command": "claude", "agent": "claude", "cwd": "/home/dev/shop" },
+    { "ref": "p2", "role": "slot", "slot": 1, "kind": "beside", "state": "idle", "command": "zsh", "cwd": "/home/dev/shop" },
+    { "ref": "p3", "role": "user", "state": "idle", "command": "zsh", "cwd": "/home/dev/shop/api" } ]
+```
 
-**Ids are rejected, not ignored.** Any argument naming a pane, window or session fails the call — the observed answer is that the argument `is not accepted; address the pane by slot`. No response ever returns one either.
+`role` is `self` (your own pane), `slot` (one of yours, with `slot` and `kind`: `beside`, `window`, `isolated` or `borrowed`), `other-agent-slot` or `user`. `state` is `idle` (its shell at a prompt), `running` or `agent`. `screen` (left out with `screen: false`) is the pane's visible text, so `list-panes` is also how you look at a pane the user points at. Use it to choose a pane, never as a way to drive one: only a slot takes input.
+
+**Borrowing a user's pane.** `open-pane({ borrow: "p3" })` lends that pane to this session as a slot: the `slot` you name, or the lowest free slot from 2. The answer carries `borrowed: true`; nothing is typed into the pane and its title stays the user's.
+
+- **Borrow only a pane the user named or agreed to.** An idle pane in the list is not an offer. When the user says "use my pane" and two could match, ask which.
+- **A borrow is refused** for your own pane, another agent's slot, a pane already one of your slots, a pane running an agent (`only a pane at a shell prompt can be borrowed`), and a busy pane (`pane pN is running …; borrow it when it is back at a prompt`). `pane pN is gone; call list-panes again` means the ref is stale: list again, never guess a new ref.
+- **Never send `C-c` into a borrowed pane.** The server never kills it or sends it a key; `close-pane` only releases it (`action: "released"`), and the user's work stays as it was. When a borrowed pane is busy, including with a command you started that timed out, ask the user what to do; do not interrupt it.
+- **A command that times out in a borrowed pane keeps running**, also after you release the pane. Tell the user it is still running there, and what it is.
+
+`list-slots` reports `origin: "created"` for a slot the server opened, `"borrowed"` for a borrowed one, and `"adopted"` for a shell of the user's that an older server version took over in this session; closing an adopted slot interrupts it (`C-c`) and releases it. An adopted shell from an ended session belongs to no one, so it is not listed, reused or killed.
+
+**Ids are rejected, not ignored.** Any argument naming a pane, window or session fails the call — the observed answer is that the argument `is not accepted; address the pane by slot`. No response ever returns one either; a `ref` from `list-panes` is not an id and is accepted only by `borrow`.
 
 ## 1e. The rest of this plugin
 
@@ -124,6 +144,7 @@ Both are **synchronous and blocking**. The call returns when a readiness pattern
   "event": "pattern:>>>", "detail": "Ready — matched: >>>", "elapsed": 0.51,
   "output": " python3\nPython 3.14.5 …\n>>>",
   "exitStatus": "running", "exitCode": null,
+  "totalLines": 3, "hasEarlier": false, "earlierOffset": null,
   "timeout": 60, "timeoutClamped": false,
   "paneState": { "panePid": 17134, "foregroundPid": 17146, "foregroundCmd": "Python",
                  "isAlive": true, "waitingForInput": true }
@@ -144,40 +165,68 @@ Both are **synchronous and blocking**. The call returns when a readiness pattern
 `exitStatus` is `"exited"`, `"running"` or `"unknown"`. `exitCode` is a number only when `exitStatus` is `"exited"`, and `null` otherwise.
 
 - **Pass = `exitStatus: "exited"` and the code the task names as success (usually `0`).** A non-zero code is that command's own code; what it means is the command's business (§9b).
-- **`"unknown"` is never a pass.** It means the server could not know: the command was typed with send-keys, the pane runs something other than a plain shell (ssh, a REPL, csh), the server restarted, or the user typed another command in the slot. Read the screen with `capture-pane` and say the result is unconfirmed.
+- **`"unknown"` is never a pass.** It means the server could not know: the command was typed with send-keys, the pane runs something other than a plain shell (ssh, a REPL, csh), the server restarted, the user typed another command in the slot, or the slot is a borrowed pane whose exit code could not be read (`the command ended; its exit code could not be read`). Judge the result from the output — read it, and `capture-pane` for more — and say the result is unconfirmed. Never claim success from an exit code you do not have.
 - **`exitStatus` and `exitCode` describe the command that the latest start-and-watch started in the slot; they say nothing about a command the user typed later, or about input sent with send-keys.**
-- `output` is the screen text. It may show the line the server typed to start the command and a `$ <command>` marker line; both are the server's, not the command's output.
 
-**start-and-watch runs its command in a subshell** (under fish, a child fish). So `cd`, `export`, `source .venv/bin/activate` and `nvm use` inside it do not persist into later commands in that slot. To change the slot's shell itself, type the line with `send-keys`. `execute-command` keeps its own `exitCode`, as before.
+### What the pane shows, and where the command runs
 
-**Never start a REPL with `execute-command`.** It waits for the command to exit, and REPLs do not exit — the call hangs. Start it with `start-and-watch` and a prompt pattern, then drive it with `run-in-repl` (Example E).
+`execute-command` and `start-and-watch` normally type only your command, then Enter: the pane shows the command you sent and its output. The result comes back when the command ends, with `exitCode` (`execute-command`) or `exitStatus` and `exitCode` (`start-and-watch`, `watch-pane`).
 
-## 4. Tool reference (13 tools)
+**That bare path runs the command in the slot's own shell**: `cd`, `export`, `source .venv/bin/activate`, `nvm use`, `set -e` and background jobs change the slot's shell and last into later commands there.
+
+**When the server cannot take the bare path, it falls back to a subshell** behind a helper line of its own, which the pane shows. There `cd` and `export` do not last, though the exit code is still real. The fallback is taken for:
+
+- a multi-line command, a heredoc, a line ending in a backslash, or a line the shell would not parse;
+- a shell other than zsh, bash or fish;
+- a borrowed pane whose shell's history the server cannot read.
+
+So **name the directory in the command whenever you cannot be sure which path ran**: `cd api && bun test`, not `cd api` in one call and `bun test` in the next. In a slot the server started, with a single-line command in zsh, bash or fish, a `cd` does last. `exit` ends the slot's shell; the result reports `exitStatus: "exited"` with the code and says the pane is gone, and the next call into that slot opens a new one. In a slot you will keep using, never end a command with `exit`. Slots the server starts set `PAGER=cat` and `GIT_PAGER=cat` and turn history expansion off, so `git log` prints straight through and a `!` stays as it is.
+
+**A slot running a command this server started takes nothing new.** A command `execute-command` left running when it timed out, or the one the latest `start-and-watch` started, makes the next `execute-command` or `start-and-watch` into that slot answer `the slot is busy: an earlier command is still running in it, and nothing was typed`. Wait for it with `watch-pane`, interrupt it with `send-keys` `C-c` (never in a borrowed pane: ask the user), or use another slot. `the slot is busy with another call, and nothing was typed; try again` means a second call of yours is still working in that slot: wait for it to return, then retry. In both cases nothing was typed, so a retry is safe.
+
+### Output window: the last 1000 lines
+
+A command result holds at most the **last 1000 lines** of output (wrapped rows joined). Three fields say what lies above:
+
+| Field | Meaning |
+|---|---|
+| `totalLines` | Lines of output the command printed; `null` once its start is no longer in the pane's history |
+| `hasEarlier` | The output began above the lines returned |
+| `earlierOffset` | The `capture-pane` `offset` that reads the rows just above; `null` otherwise |
+
+With `hasEarlier`, a text item says `earlier lines: capture-pane offset=N`. **Read the earlier lines by paging with `capture-pane` `offset` (§7); never run the command again to see more of its output.** The one-shot form (`isolated: true`, no slot) returns `totalLines` only: its pane is gone, so there is nothing to page.
+
+**Never start a REPL with `execute-command`.** It waits for the command to exit, and REPLs do not exit — the call hangs. Start it with `start-and-watch` and a prompt pattern, then drive it with `run-in-repl` (the psql section of `tui-navigation-patterns`).
+
+## 4. Tool reference (14 tools)
 
 | Tool | Kind | Arguments (required in bold) | Response |
 |---|---|---|---|
 | `send-keys` | creating | **keys**, literal (default true), enter (default false), slot, isolated, window | `{ slot, created, submit }` (§5) |
 | `run-in-repl` | creating | **input**, **promptPattern**, timeout (default 10, max 1500), slot, isolated, window | `{ slot, created, output, exited }` |
-| `execute-command` | creating | **command**, timeoutSeconds (default and max 1500), slot, isolated, window | `{ slot, created, output, exitCode, timedOut }`; `isolated: true` with no slot: `{ output, exitCode, timedOut }` |
+| `execute-command` | creating | **command**, timeoutSeconds (default and max 1500), slot, isolated, window | `{ slot, created, output, exitCode, timedOut, totalLines, hasEarlier, earlierOffset }`; `isolated: true` with no slot: `{ output, exitCode, timedOut, totalLines }` |
 | `start-and-watch` | creating | **command**, pattern, triggers (default `exit,error`), mode (default quick), timeout (default 60, max 1500), slot, isolated, window | WatchResult (§3) |
 | `write-to-display` | creating | **text**, clear, slot, isolated, window | `{ slot, created }` |
-| `open-pane` | creating | slot, isolated, window, label (visible slots, at most 40 characters), layout (beside slots only: with `window: true` or `isolated: true` it is refused with `layout applies to slots beside the agent`) | `{ slot, created, isolated, window, layout, layoutApplied, layoutDetail? }` |
-| `capture-pane` | reading | lines, colors, slot | pane text; structuredContent `{ slot }` |
+| `open-pane` | creating | slot, isolated, window, label (visible slots, at most 40 characters), layout (beside slots only: with `window: true` or `isolated: true` it is refused with `layout applies to slots beside the agent`), borrow (a `ref` from `list-panes`, §1d) | `{ slot, created, isolated, window, layout, layoutApplied, layoutDetail? }`; a borrow answers `borrowed: true` with `layout: ""` and `layoutApplied: false`, and no `layoutDetail`: a borrowed pane is never laid out |
+| `capture-pane` | reading | lines, offset, colors, slot | pane text; structuredContent `{ slot, content }`, and with `lines` or `offset` also `{ offset, rows, totalLines, hasEarlier, earlierOffset, partialFirstLine }`, where `totalLines` counts the rows the pane holds; `lines` with `colors: true` returns no paging fields (§7) |
 | `screenshot-pane` | reading | output (browser/html), theme (dark/light), slot | image or html; `{ slot }` |
 | `pane-state` | reading | slot | `{ slot, panePid, foregroundPid, foregroundCmd, isAlive, waitingForInput }` |
 | `watch-pane` | reading | triggers (default `exit,user_input,error`), mode (default medium), timeout (default 60, max 1500), slot | WatchResult without `created` |
-| `close-pane` | registry | slot (integer or `"all"`, default 1) | array of `{ slot, action, detail? }` |
-| `list-slots` | registry | none | array of `{ slot, isolated, window, origin, foregroundCmd, isAlive }` |
+| `close-pane` | registry | slot (integer or `"all"`, default 1) | array of `{ slot, action, detail? }`; `action` is `killed`, `released`, `none` or `error` |
+| `list-slots` | registry | none | array of `{ slot, isolated, window, origin, foregroundCmd, isAlive }`; `origin` is `created`, `borrowed` or `adopted` (§1d) |
+| `list-panes` | registry | screen (default true) | array of `{ ref, role, slot?, kind?, state, command, agent?, cwd, screen? }` (§1d) |
 | `notify` | none | **message**, duration (default 3) | one-way; not a query |
 
-- **Only `open-pane` and `list-slots` report a slot's kind** (`isolated` and `window`; at most one is true, and both false means beside).
+WatchResult also carries `totalLines`, `hasEarlier` and `earlierOffset`, over what the pane printed during the watch (§3).
+
+- **`open-pane` and `list-slots` report a slot's kind** with `isolated` and `window` (at most one is true; both false means beside, unless `list-slots` says `origin: "borrowed"`). `list-panes` names it outright in `kind`: `beside`, `window`, `isolated` or `borrowed`.
 - **`label` on `open-pane`** names a beside or window slot. A window slot's window title starts with `agent:N`, then ` · <label>`; a beside slot's pane title becomes `agent · <label>` (slot 1) or `agent:N · <label>`. Titles are written on a best-effort basis, so find a slot by its number, never by its title. The label keeps its first line only, control characters become spaces and whitespace collapses, and the result is refused above 40 characters (`label must be at most 40 characters`). A label on an existing slot renames it. An isolated slot refuses it with `label applies to visible slots`, whether the call stated `isolated: true` or the slot already holds an isolated pane.
 - **`exited` and `timedOut` are always present**, so test the value, never the presence. A clamped `timeoutSeconds` (execute-command) or `timeout` (run-in-repl) adds a text item saying it was clamped to 1500 seconds. `start-and-watch` and `watch-pane` report a clamp in `timeoutClamped` instead (§3).
-- **`close-pane`** kills panes the server created. A pane the user opened is never killed: it is interrupted (`C-c`) and released. Closing a slot that was never opened is not an error. Closing a window slot closes the slot; its window or tab goes only when no pane the user opened shares it, so say "closed slot N", not "closed the window", unless the window is known to be gone. Read each entry's `action`: an `"error"` entry means that slot is still open.
-- **`execute-command` never types a command twice.** If the command was not confirmed to start, the call fails and says so; look at the pane before running it again. If the exit code could not be read, or the pane's shell exited, `exitCode` is `-1` (or the code it recovered) and a second text item says which. Treat `-1` as unknown, never as a failure of the command.
-- **`list-slots`** shows what *this agent session* holds — not the user's panes, not another agent's, not a slot an earlier session left on screen.
-- **`notify`** tells you nothing about panes. To ask about the terminal, use `pane-state`, `list-slots` or `capture-pane`.
-- **`capture-pane`** — `lines: N` reaches into scrollback beyond the visible viewport.
+- **`close-pane`** kills panes the server created. A borrowed pane is never killed: it is released (`action: "released"`) with no key sent. Closing a slot that was never opened is not an error. Closing a window slot closes the slot; its window or tab goes only when no pane the user opened shares it, so say "closed slot N", not "closed the window", unless the window is known to be gone. Read each entry's `action`: an `"error"` entry means that slot is still open.
+- **`execute-command` never types a command twice.** If the command was not confirmed to start, the call fails and says so; look at the pane before running it again. If the exit code could not be read (a borrowed pane can do this), the command was typed into a program other than the shell (ssh, a REPL), or the pane's shell exited, `exitCode` is `-1` (or the code it recovered) and a second text item says which. Treat `-1` as unknown, never as a failure or a success of the command: judge from the output.
+- **`list-slots`** shows what *this agent session* holds — not the user's panes, not another agent's, not a slot an earlier session left on screen. **`list-panes`** shows every pane in your window or tab, yours and the user's.
+- **`notify`** tells you nothing about panes. To ask about the terminal, use `pane-state`, `list-slots`, `list-panes` or `capture-pane`.
+- **`capture-pane`** — `lines: N` returns the last N lines of the pane's text (at most 1000); `offset` pages further back (§7).
 
 ## 5. send-keys keys and `literal`
 
@@ -238,25 +287,31 @@ mcp__plugin_terminal_mux__list-slots()
 ## 7. Capturing full output
 
 ```
-mcp__plugin_terminal_mux__capture-pane({ slot: 2 })              → visible viewport
-mcp__plugin_terminal_mux__capture-pane({ slot: 2, lines: 200 })  → last 200 lines of scrollback
+mcp__plugin_terminal_mux__capture-pane({ slot: 2 })               → the visible screen
+mcp__plugin_terminal_mux__capture-pane({ slot: 2, lines: 200 })   → the last 200 lines of the pane's text
+mcp__plugin_terminal_mux__capture-pane({ slot: 2, offset: 1000 }) → a page of up to 1000 rows ending 1000 rows above the bottom
 ```
 
-For very long output (build logs, test suites with hundreds of cases), tee to a file and read that:
+**Long output is read by page, not by running the command again.** A result with `hasEarlier: true` names the next read in `earlierOffset`; each page names the offset of the one above it:
 
 ```
-mcp__plugin_terminal_mux__execute-command({ command: "npm test 2>&1 | tee /tmp/claude-output.log", isolated: true })
-Read({ file_path: "/tmp/claude-output.log" })  → full output, unlimited lines
-# (or `cat /tmp/claude-output.log` via Bash if you have no Read tool)
+mcp__plugin_terminal_mux__execute-command({ slot: 2, isolated: true, command: "bun test" })
+→ { slot: 2, output: "…last 1000 lines…", exitCode: 1, totalLines: 4000, hasEarlier: true, earlierOffset: 1000, … }
+mcp__plugin_terminal_mux__capture-pane({ slot: 2, offset: 1000 })
+→ text of the 1000 rows above; structuredContent { offset: 1000, rows: 1000, totalLines: 4012, hasEarlier: true, earlierOffset: 2000 }
 ```
+
+- `totalLines` means two things: in a command result it is the command's output lines (4000); in a `capture-pane` read it is the rows the pane holds (4012 here: the output, the command line and earlier prompts).
+- `lines` with `offset` sets the page size (default and at most 1000). Offsets count rows, not lines: when a page starts inside a wrapped line, `partialFirstLine` is `true`.
+- The note `the pane printed while it was read; offsets may have moved` means the page may overlap or skip a little; read again from the bottom if it matters.
+- Offset reads are plain text. An offset read of a full-screen program (vim, htop) is refused: its screen has no history. So is a negative offset. Page only through a slot; the one-shot form leaves no pane to page.
+- A pane keeps a limited history. When a command printed more than it holds, the result says the start of its output is gone; then rerun it with output to a file (`… > /tmp/out.log 2>&1`) and read the file — that is a new run, so propose it, do not just do it for a command with effects.
 
 **Output is plain text** — ANSI codes are stripped unless `colors: true`. Look for `✓` / `✗` / `PASS` / `FAIL` / `error:` / a spinner glyph (`⠋ ⠙ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏`), never "is this line red?". A spinner or progress bar means still running, not a result. `$` or `%` at the end of the last line means the shell prompt is back.
 
 ## 8. Timing and race conditions
 
 **TUI apps need render time.** After sending keys to a TUI application, use `watch-pane` with a `user_input` or `idle:N` trigger to wait for the redraw before reading state.
-
-**`start-and-watch` snapshots its diff baseline *after* sending the command.** An instantaneous command (`echo done`) can finish before that snapshot, so its output never counts as "new" — the pattern never matches and you get a `timeout`. Make the output arrive *during* monitoring (`sleep 0.3 && echo done`), or watch a longer-lived process.
 
 **A repainting shell prompt breaks output diffing.** If the prompt redraws every second (powerlevel10k with a clock), `watch-pane` sees "new output" on every poll — `idle:N` never fires and pattern matching gets noisy. Watch a slot with a static prompt, or an isolated slot, which has a plain one.
 
@@ -268,26 +323,14 @@ For framework-specific pass/fail/running/idle markers, **read** `${CLAUDE_PLUGIN
 
 ```
 mcp__plugin_terminal_mux__execute-command({ command: "npm test", isolated: true })
-→ { output, exitCode, timedOut }   // no slot: the pane is gone already
+→ { output, exitCode, timedOut, totalLines }   // no slot: the pane is gone already
 ```
 
-### Example B: vim in an isolated slot
-
-```
-mcp__plugin_terminal_mux__start-and-watch({ slot: 2, isolated: true, command: "vim myfile.ts", pattern: "~", timeout: 10 })
-→ WatchResult { slot: 2, created: true, event: "pattern:~", … }
-mcp__plugin_terminal_mux__send-keys({ slot: 2, keys: "i", literal: false })
-mcp__plugin_terminal_mux__send-keys({ slot: 2, keys: "hello world" })
-mcp__plugin_terminal_mux__send-keys({ slot: 2, keys: "Escape", literal: false })
-mcp__plugin_terminal_mux__send-keys({ slot: 2, keys: ":wq", enter: true })
-mcp__plugin_terminal_mux__watch-pane({ slot: 2, triggers: "shell,idle:2", timeout: 10 })
-→ WatchResult (event: "shell" = vim exited, shell regained)
-mcp__plugin_terminal_mux__close-pane({ slot: 2 })
-```
+Editors, REPLs and database shells (vim, psql, python3 …) in an isolated slot are worked examples in the `tui-navigation-patterns` skill, one section per app.
 
 ### Example C: dev server in slot 1, beside the user
 
-In a fresh session slot 1 is beside the user. Otherwise call `list-slots` first and use a slot it reports with `window: false` and `isolated: false`, or the lowest free number (§1).
+In a fresh session slot 1 is beside the user. Otherwise call `list-slots` first and use a slot it reports with `window: false`, `isolated: false` and `origin: "created"`, or the lowest free number (§1).
 
 ```
 mcp__plugin_terminal_mux__start-and-watch({ slot: 1, command: "bun run dev", pattern: "Local:.*http|listening on|ready in", triggers: "exit,error", timeout: 60 })
@@ -296,25 +339,13 @@ Report: "Server running in slot 1."   // only with exitStatus "running"; "exited
 // Later: mcp__plugin_terminal_mux__watch-pane({ slot: 1, triggers: "error,idle:30" })
 ```
 
-### Example E: database REPL in an isolated slot
-
-```
-mcp__plugin_terminal_mux__start-and-watch({ slot: 2, isolated: true, command: "psql $DATABASE_URL", pattern: "=#", timeout: 15 })
-→ WatchResult { slot: 2, created: true, event: "pattern:=#", paneState: { foregroundCmd: "psql", waitingForInput: true, … } }
-mcp__plugin_terminal_mux__run-in-repl({ slot: 2, input: "SELECT count(*) FROM users;", promptPattern: "=#", timeout: 10 })
-→ { "slot": 2, "created": false, "output": "…\n count\n-------\n 1247", "exited": false }
-mcp__plugin_terminal_mux__run-in-repl({ slot: 2, input: "\\q", promptPattern: "\\$", timeout: 5 })
-mcp__plugin_terminal_mux__close-pane({ slot: 2 })
-→ [ { "slot": 2, "action": "killed" } ]
-```
-
 ### Example F: run something beside the user
 
 **Use when**: the user says "run it here", "beside me", "in this window", "show alongside".
 
 ```
 // Start it in a beside slot: slot 1 in a fresh session. When you may already hold slots,
-// list-slots first and use one with window: false and isolated: false, or a free number.
+// list-slots first and use one with window: false, isolated: false and origin "created", or a free number.
 mcp__plugin_terminal_mux__send-keys({ slot: 1, keys: "bun test --watch", enter: true })
 → { "slot": 1, "created": true, "submit": "confirmed" }
 
@@ -358,23 +389,40 @@ Report: "CI run 4242 failed. Its window stays open as slot 2."
 
 On `event: "timeout"` (the run outlasted 1500 seconds), call `watch-pane({ slot: 2, triggers: "exit", timeout: 1500 })` again. Leave the window for the user to read; close it with `close-pane({ slot: 2 })` when they are done.
 
+### Example I: run it in the pane the user offers
+
+**Use when**: "use the pane on the right", "run the tests in my bottom pane".
+
+```
+mcp__plugin_terminal_mux__list-panes({ screen: false })
+→ [ { "ref": "p1", "role": "self", … }, { "ref": "p3", "role": "user", "state": "idle", "command": "zsh", "cwd": "/home/dev/shop/api" } ]
+mcp__plugin_terminal_mux__open-pane({ borrow: "p3" })
+→ { "slot": 2, "created": false, "isolated": false, "window": false, "layout": "", "layoutApplied": false, "borrowed": true }
+mcp__plugin_terminal_mux__execute-command({ slot: 2, command: "cd /home/dev/shop/api && bun test" })
+→ { slot: 2, output: "…", exitCode: 0, … }          // exitCode -1 = unread: judge from the output
+mcp__plugin_terminal_mux__close-pane({ slot: 2 })
+→ [ { "slot": 2, "action": "released" } ]           // the pane stays, as the user left it
+```
+
+The command names its directory: in a borrowed pane it may run in a subshell (§3). If the pane the user means is `running` or an `agent`, the borrow is refused: tell the user, and offer a slot of your own instead. If a command you ran there times out, it is still running in the user's pane: say so, and ask before doing anything about it.
+
 ## 9b. Long visible tasks
 
-A job that ends by itself is watched with `triggers: "exit"` only, and pass or fail is read from `exitStatus` and `exitCode`. `error` stays only on jobs that never end on their own, where an error line is the only failure signal. **On every row, `exitStatus: "unknown"` is never a pass: read the screen with `capture-pane` and say the result is unconfirmed.** A watch that times out is re-watched with `watch-pane`, never restarted. Deploy rows keep the approval gate (§11b): the command that changes infrastructure is proposed and confirmed first; a waiter that only observes is not.
+A job that ends by itself is watched with `triggers: "exit"` only, and pass or fail is read from `exitStatus` and `exitCode`. `error` stays only on jobs that never end on their own, where an error line is the only failure signal. **On every row, `exitStatus: "unknown"` is never a pass: read the screen with `capture-pane` and say the result is unconfirmed.** A watch that times out is re-watched with `watch-pane`, never restarted. Deploy rows follow the deploy rule (§11b): a deploy the user asked for, in so many words, is run; a deploy that is your own idea, or only implied by a broader task, waits for a yes. A waiter that only observes needs no approval.
 
 The Verified column says whether the row's command and reading were checked against a real run. An **unverified** row is the documented behaviour of that tool; confirm it on the first real run before relying on it.
 
 | Task | Kind | Command | start-and-watch arguments | How pass or fail is read | Verified |
 |---|---|---|---|---|---|
 | GitHub Actions run | window | `gh run watch <id> --exit-status` | `triggers: "exit"`, `timeout: 1500`; re-watch on timeout | exited 0 = the run succeeded. Non-zero is not yet a verdict: run `gh run view <id> --json status,conclusion` with execute-command. `conclusion` `failure`, `cancelled` or `timed_out` = the run failed; any other answer, or an error, = say it is unconfirmed and show the watcher's output | yes |
-| ECS deployment, wait | window | `aws ecs wait services-stable --cluster <c> --services <s>` | `triggers: "exit"`, `timeout: 1500` | 0 = stable; non-zero = not stable, or the waiter itself errored: read the last screen lines to tell which. The command that starts the deploy is gated (§11b) | unverified |
+| ECS deployment, wait | window | `aws ecs wait services-stable --cluster <c> --services <s>` | `triggers: "exit"`, `timeout: 1500` | 0 = stable; non-zero = not stable, or the waiter itself errored: read the last screen lines to tell which. The command that starts the deploy follows the deploy rule (§11b) | unverified |
 | Test suite | isolated, or window if the user asks to watch | `bun test`, `go test ./...`, `npm test`, `pytest` | `triggers: "exit"` | 0 = pass; non-zero = failures, named in `output` (framework-signals has the markers) | yes |
 | Build | isolated or window | `bun run build`, `go build ./...` | `triggers: "exit"` | 0 = built | yes |
 | Dev server | beside | `bun run dev` | `pattern` from framework-signals, `triggers: "exit,error"` | ready = the pattern matched while `exitStatus` is `running`; failed = `exit` with a non-zero code, or `error` | yes |
 | Log tail | beside or window | `tail -F <file>`; `kubectl logs -f <pod>` | started with `send-keys`; then `watch-pane` with `triggers: "pattern:<x>"`. It never ends on its own | a pattern match, or a timeout; close the slot when done | `tail -F` yes; kubectl unverified |
-| Terraform plan | window | `terraform plan -detailed-exitcode` | `triggers: "exit,user_input"` | 0 = no changes, 2 = changes, 1 = error. `apply` is gated | unverified |
-| Kubernetes rollout | window | `kubectl rollout status deployment/<n> --timeout=10m` | `triggers: "exit"` | 0 = rolled out. `apply` and `delete` are gated | unverified |
-| meroku operation | window | `meroku generate <env>` (the meroku plugin's step before a plan); a deploy runs from `meroku --env <env>`, the meroku plugin's interactive menu | `triggers: "exit,user_input"` | exit code; `user_input` = meroku is asking something, so read the screen and put the question to the user. **Every meroku command that writes is gated (§11b): `generate`, `migrate`, `update`, `dns setup`, a deploy and a destroy run only after the user agrees to that exact command.** Deploy and destroy go through the meroku plugin's skills, which prefer that the user runs them; meroku also asks for its own approval | unverified |
+| Terraform plan | window | `terraform plan -detailed-exitcode` | `triggers: "exit,user_input"` | 0 = no changes, 2 = changes, 1 = error. `apply` follows the deploy rule (§11b) | unverified |
+| Kubernetes rollout | window | `kubectl rollout status deployment/<n> --timeout=10m` | `triggers: "exit"` | 0 = rolled out. `apply` follows the deploy rule; `delete` is always confirmed (§11b) | unverified |
+| meroku operation | window | `meroku generate <env>` (the meroku plugin's step before a plan); a deploy runs from `meroku --env <env>`, the meroku plugin's interactive menu | `triggers: "exit,user_input"` | exit code; `user_input` = meroku is asking something, so read the screen and put the question to the user. **Every meroku command that writes follows §11b: `generate`, `migrate`, `update`, `dns setup` and a deploy run when the user asked for that operation, and wait for a yes when they are your own idea or only implied; a destroy is always confirmed.** Deploy and destroy go through the meroku plugin's skills, which prefer that the user runs them; meroku also asks for its own approval | unverified |
 | Agent CLI or bench run | window | `madbench <x>.experiment.yaml --trials N`; `claude -p "<task>"` | `triggers: "exit"`, `timeout: 1500`; re-watch | 0 = the run completed; the verdict is in its report, not in the code | madbench yes; `claude -p` unverified |
 
 ## 10. Error handling
@@ -389,25 +437,42 @@ The Verified column says whether the row's command and reading were checked agai
 
 **Slot not found**: a reading tool on a slot you never opened is an error, not an empty pane. `list-slots` shows what you hold; reopen with a creating tool. After compaction this is the common case.
 
-**Long-running process (SSH, migration, deploy)**: migrations — on the main thread, confirm with the user first; as a subagent, run only if the dispatching prompt already approved it, else return Blocked. SSH — detect the password prompt with `pane-state` and stop. Deployments — the waiter in a window slot with `triggers: "exit"` (§9b); for platforms with no waiter, read `${CLAUDE_PLUGIN_ROOT}/skills/framework-signals/SKILL.md` for their output markers.
+**Long-running process (SSH, migration, deploy)**: migrations — on the main thread, confirm with the user first; as a subagent, run only if the dispatching prompt already approved it, else return Blocked. SSH — detect the password prompt with `pane-state` and stop. Deployments — approval follows the deploy rule (§11b); watch the waiter in a window slot with `triggers: "exit"` (§9b); for platforms with no waiter, read `${CLAUDE_PLUGIN_ROOT}/skills/framework-signals/SKILL.md` for their output markers.
 
 ## 11. Safety guidelines
 
 1. **Never store credentials**: do not send passwords or API keys through `send-keys`. Use `pane-state` to detect password prompts and stop.
-2. **Never run an unconfirmed destructive operation**: database migrations, `DROP TABLE`, production deployments. On the main thread, confirm with the user. As a subagent there is nobody to ask: run it only when the dispatching prompt says the user already approved it; otherwise close the slot and return Blocked, naming the operation and the missing authorisation.
-3. **You cannot read a pane the user is using.** No tool takes a pane id. Run the process in a slot, or read its log file. The server never takes a user's pane into a slot.
+2. **Never run an unconfirmed destructive operation**: database migrations, `DROP TABLE`, anything in the §11b table. On the main thread, confirm with the user. As a subagent there is nobody to ask: run it only when the dispatching prompt says the user already approved it; otherwise close the slot and return Blocked, naming the operation and the missing authorisation. Deploys follow their own rule (§11b).
+3. **A user's pane is theirs.** `list-panes` lets you see the panes in your window; only a pane the user named or agreed to is borrowed, and a borrowed pane is released, never killed. The server never takes a user's pane into a slot on its own.
 4. **Close what you opened**: `close-pane({ slot })` or `close-pane({ slot: "all" })`.
-5. **Slots are the only address.** A slot can never be your own pane or one the user opened, and the server refuses any id you might pass. Check `pane-state.foregroundCmd` before sending into a slot you have not used this turn — after a user's intervention it may hold a REPL or an editor, and `send-keys` feeds whatever is in the foreground.
+5. **Slots are the only address.** A slot can never be your own pane, nor a user's pane they did not lend, and the server refuses any id you might pass. Check `pane-state.foregroundCmd` before sending into a slot you have not used this turn — after a user's intervention it may hold a REPL or an editor, and `send-keys` feeds whatever is in the foreground.
 
-## 11b. Approval gate for destructive commands
+## 11b. Approval: deploys, and destructive commands
 
-Before running any command that cannot be undone, check for explicit approval of that exact command. A main-thread session **stops and confirms** with the user. A subagent has nobody to ask: it proceeds only on approval already in the dispatching prompt, and otherwise returns Blocked.
+**Deploys.** A deploy is any command that ships to an environment: `./deploy.sh`, `fly deploy`, `vercel --prod`, `terraform apply`, `kubectl apply`, a meroku deploy.
+
+| The deploy is | Do |
+|---|---|
+| What the user asked for, explicitly: "deploy the API", "ship it to prod", "run the deploy" | Run it. The request is the approval; do not ask again. Watch it to the end and report the result |
+| Your own idea, or implied by a broader task: "fix the bug and finish the job", "get this merged and live", a plan whose natural last step is a deploy | Stop before it. Ask one yes/no question naming the exact command and target ("Run `./deploy.sh prod` now?"), and run it only on a yes |
+
+**A request to deploy approves the deploy, and nothing beyond it.** It is not approval for:
+
+- a plan that destroys or replaces resources (`terraform plan` showing `destroy` or `must be replaced`, `kubectl apply --prune`);
+- running migrations, including a deploy whose release step migrates a database;
+- `-auto-approve`, `--yes` or any flag that skips the tool's own confirmation, added on your own initiative.
+
+In those cases read the plan first, show the user its destroy and replace counts (or the migration), and ask for a yes to the exact command. A plan with nothing destroyed or replaced and no migration runs on the request.
+
+A subagent follows the same rule against its dispatching prompt: a prompt that relays the user's explicit request to deploy is the approval for the deploy alone; otherwise, or for any case above, return Blocked, naming the command that needs a yes. A deploy that failed is not retried on the original request: say what failed, and ask before deploying again.
+
+**Destructive commands.** Before running any command that cannot be undone, check for explicit approval of that exact command. A main-thread session **stops and confirms** with the user. A subagent has nobody to ask: it proceeds only on approval already in the dispatching prompt, and otherwise returns Blocked.
 
 **RPGAO loop** (for any terminal action):
 ```
 READ    → capture-pane to see current state
 PROPOSE → "I plan to run: {command}. Reason: {explanation}"
-GATE    → main thread: "Shall I proceed?" (ALWAYS for destructive). Subagent: approval must already be in the prompt, else return Blocked
+GATE    → main thread: "Shall I proceed?" (ALWAYS for destructive; for a deploy, when the user did not ask for it, or its plan destroys, replaces or migrates). Subagent: approval must already be in the prompt, else return Blocked
 ACT     → launch it ONCE, with one of: start-and-watch (launches and watches), execute-command, or send-keys
 OBSERVE → watch-pane or capture-pane on the slot ACT used; never start-and-watch, which launches it again
 → On failure, read what the first run did before any retry; a retry is a new PROPOSE and GATE
@@ -424,6 +489,7 @@ OBSERVE → watch-pane or capture-pane on the slot ACT used; never start-and-wat
 | Git reset hard / clean | `\bgit\s+(reset\s+--hard\|clean\s+-[fd])` |
 | DROP TABLE / DATABASE / TRUNCATE | `\b(DROP\s+TABLE\|DROP\s+DATABASE\|TRUNCATE)\b` |
 | kubectl delete | `\bkubectl\s+delete\b` |
+| Terraform destroy, or apply skipping its prompt | `\bterraform\s+(destroy\b\|apply\b.*-auto-approve)` |
 | Curl pipe to bash | `\bcurl\s+.*\|\s*bash\b` |
 | dd overwrite | `\bdd\s+.*\bof=` |
 

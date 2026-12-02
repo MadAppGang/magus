@@ -9,7 +9,7 @@ allowed-tools: mcp__plugin_terminal_mux__list-slots, mcp__plugin_terminal_mux__c
 
 > **Advanced command** — `/terminal:run` and `/terminal:repl` close their own slots. Use this command to see what is still open and to close what `/terminal:watch` and `/terminal:tui` leave running.
 
-A slot is a numbered pane (1 to 64) the server places and owns. Each is one of three kinds: **beside** the user (slot 1 by default), a **window** of its own (a tmux window or herdr tab titled `agent:N`), or **isolated** from view. This command is a front for `list-slots` and `close-pane`, and it sees only this session's slots.
+A slot is a numbered pane (1 to 64) the server places and owns. Each is one of three kinds: **beside** the user (slot 1 by default), a **window** of its own (a window or tab titled `agent:N`), or **isolated** from view. This command is a front for `list-slots` and `close-pane`, and it sees only this session's slots.
 
 ## Usage
 
@@ -45,7 +45,7 @@ mcp__plugin_terminal_mux__close-pane({ slot: 2 })
 → [{ "slot": 2, "action": "killed" }]
 ```
 
-Closing interrupts whatever runs in the pane; no exit command is needed first. `close-pane` closes whichever kind of pane the slot holds and accepts neither `isolated` nor `window`. Closing a window slot closes its window or tab too, unless the user split a pane of their own into it; their pane stays.
+Closing a pane the server opened ends whatever runs in it; no exit command is needed first. A borrowed slot (`origin: "borrowed"`, a pane the user lent) is only released: `action: "released"`, no key sent, and the pane stays as the user left it. `close-pane` closes whichever kind of pane the slot holds and accepts neither `isolated` nor `window`. Closing a window slot closes its window or tab too, unless the user split a pane of their own into it; their pane stays.
 
 ### close all — close every slot
 
@@ -68,4 +68,4 @@ Closes beside, window and isolated slots alike, this session's only. Useful afte
 
 - Slots live in the server, not in context: they survive compaction, and `list` is how you find them again.
 - A slot's kind (beside, window or isolated) is fixed when it is opened, even if the user moves the pane; to change it, close the slot and reopen it.
-- Slots are never the user's own pane. There is nothing here that lists or closes the user's tmux or herdr sessions.
+- A slot is never the user's own pane unless they lent it, and then it is released, never killed. Nothing here lists or closes the user's own panes, windows or sessions; `list-panes` shows the panes in your window.

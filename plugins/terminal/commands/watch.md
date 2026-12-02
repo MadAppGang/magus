@@ -31,24 +31,25 @@ Starts a long-running process, blocks until it is ready, fails or ends, and repo
 ## Slot Choice
 
 - **Default: beside the user**, so they can see the server log as it scrolls, next to their work. A call with no kind reuses whatever kind the slot holds, and a new slot opened with no kind is beside.
-- **`--window`: slot 2 or higher with `window: true`**, a window of its own (a new tmux window, or a new herdr tab) whose title starts with `agent:N` (the server adds ` · <command>` on a best-effort basis, only while the slot's pane is alone in its window or tab). The user's focus does not move. Use it for a long job they want to look at, but not in the window they type in: a CI run, a deploy waiter, a bench run.
+- **`--window`: slot 2 or higher with `window: true`**, a window of its own (a new window or tab) whose title starts with `agent:N` (the server adds ` · <command>` on a best-effort basis, only while the slot's pane is alone in its window or tab). The user's focus does not move. Use it for a long job they want to look at, but not in the window they type in: a CI run, a deploy waiter, a bench run.
 - **`--isolated`: slot 2 or higher with `isolated: true`**, a pane the user does not see.
 
 **Pick a free slot, `N`.** Call `mcp__plugin_terminal_mux__list-slots` first whenever you may already hold slots (a second watch, or after context compaction), and take the lowest number not in the array: from 1 for the default, from 2 for `--window` and `--isolated`. With no slots held, that is slot 1 or slot 2. Use that same `N` in every later step.
 
-A held slot is never the default choice: `start-and-watch` types the command into whatever holds the slot's foreground, so a second watch sent to a slot running a server feeds the server's terminal and starts nothing. Reuse a held slot only when the user names it, and only when its `list-slots` entry shows `isAlive: true`, the kind the command asks for, and a shell (`zsh`, `bash`, `fish`, `sh`) as `foregroundCmd`. Anything else in the foreground (`node`, `gh`, `Python`, an editor) means the slot is busy: pick a free number instead, and never close an occupied slot to make room without asking.
+A held slot is never the default choice: a second watch sent to a slot still running a command the server started answers `the slot is busy` and starts nothing, and one sent to a slot running a REPL or an editor is typed into that program. Reuse a held slot only when the user names it, and only when its `list-slots` entry shows `isAlive: true`, the kind the command asks for, `origin: "created"` (a `borrowed` slot is the user's pane), and a shell (`zsh`, `bash`, `fish`, `sh`) as `foregroundCmd`. Anything else in the foreground (`node`, `gh`, `Python`, an editor) means the slot is busy: pick a free number instead, and never close an occupied slot to make room without asking.
 
 Report the slot number with the outcome from "Reading the Result" below, and remind the user that `/terminal:observe N` and `/terminal:slots close N` address it later. For a window slot, also name the window: `agent:N`. Say "running" or "ready" only when the result shows `exitStatus: "running"`: a readiness match from a process that has since exited is not running.
 
 ## Approval Before Launch
 
-Decide this before anything starts. When `{command}` changes something outside this machine, it is a write: a deploy (`./deploy.sh`, `meroku` deploy, `aws ecs update-service`), `terraform apply`, `kubectl apply` or `delete`, a database migration, any meroku command that writes, or anything §11b of `${CLAUDE_PLUGIN_ROOT}/skills/terminal-interaction/SKILL.md` gates. For a write:
+Decide this before anything starts. The rule is §11b of `${CLAUDE_PLUGIN_ROOT}/skills/terminal-interaction/SKILL.md`.
 
-1. Propose the exact command and its target: "I plan to run `{command}` against `<target>`."
-2. On the main thread, ask the user and wait for a yes to that command. As a subagent, go on only when the dispatching prompt already approves that exact command; otherwise return Blocked, naming it.
-3. Only then launch it, once, as below.
+- **A deploy** (`./deploy.sh`, a meroku deploy, `aws ecs update-service`, `terraform apply`, `kubectl apply`). When the user asked for this deploy explicitly — typed `/terminal:watch ./deploy.sh`, or said "deploy it", "ship it to prod" — that request is the approval: launch it. When the deploy is your own idea, or only implied by a broader task, ask one yes/no question naming the exact command and target, and launch only on a yes. As a subagent, launch only when the dispatching prompt relays the user's request for this deploy; otherwise return Blocked, naming it.
+- **The request approves the deploy, nothing beyond it.** A plan that destroys or replaces resources (read `terraform plan` first), a deploy that runs migrations, and an `-auto-approve` or `--yes` you would add yourself all need their own yes: show the destroy and replace counts, or the migration, and ask for a yes to the exact command.
+- **A destructive write** (`kubectl delete`, a database migration, `terraform destroy`, anything in the §11b table): propose the exact command and its target, ask, and wait for a yes to that command, even when the user asked for the task. As a subagent, go on only when the dispatching prompt already approves that exact command.
+- **A command that only observes** needs no approval and launches at once: a CI watcher (`gh run watch`), a deploy waiter (`aws ecs wait`, `kubectl rollout status`), a dev server, a test watcher, a log tail, a build.
 
-A command that only observes needs no approval and launches at once: a CI watcher (`gh run watch`), a deploy waiter (`aws ecs wait`, `kubectl rollout status`), a dev server, a test watcher, a log tail, a build.
+Then launch it, once, as below.
 
 ## What It Does
 
@@ -109,5 +110,6 @@ A clamped timeout (`timeoutClamped: true`) means the user asked for more than 15
 ## Notes
 
 - Unlike `/terminal:run`, the slot is not closed on success; `/terminal:slots close N` closes it. A window slot's window or tab goes with it, unless a pane the user opened shares it.
-- The command runs in a subshell, so a `cd` or `export` inside it does not change the slot's shell.
+- A single-line command in a slot the server started (zsh, bash or fish) is typed bare and runs in the slot's own shell, so a `cd` or `export` lasts and an `exit` ends the slot. A multi-line command, another shell, or a borrowed pane whose history the server cannot read runs in a subshell behind a helper line, where a `cd` does not last: name the directory in the command (`cd api && bun run dev`).
+- `output` holds at most the last 1000 lines. With `hasEarlier: true`, read the earlier lines with `mcp__plugin_terminal_mux__capture-pane({ slot: N, offset: <earlierOffset> })`, page by page; never start the command again to see them.
 - `/terminal:observe N` captures the slot later; `/terminal:slots` lists every slot you hold. One-shot commands: `/terminal:run`.

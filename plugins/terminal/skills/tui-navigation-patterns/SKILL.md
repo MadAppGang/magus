@@ -20,8 +20,8 @@ A slot is one of three kinds, fixed when it is created:
   user asked to see the app next to their work, or when the app needs a fixed screen size
   (isolated panes have no window and no fixed size — a layout-sensitive TUI belongs in a
   visible slot).
-- **Window** — `window: true` on slot 2 or higher: the app opens in a window of its own (a
-  new tmux window, or a herdr tab), titled with the slot, and the user's focus does not
+- **Window** — `window: true` on slot 2 or higher: the app opens in a window (or tab) of its
+  own, titled with the slot, and the user's focus does not
   move. Use it when the user wants to look at the app but not in the window they type in.
 - **Isolated** — `isolated: true` on slot 2 or higher runs the app where nobody can see it.
   That is the default for every example below: a REPL or editor the user did not ask to
@@ -451,7 +451,7 @@ tig is an ncurses-based git repository browser.
 ```
 // Follow container logs
 mcp__plugin_terminal_mux__start-and-watch({ slot: 2, isolated: true, command: "docker logs -f myapp", pattern: "started|ready|listening", triggers: "error,exit", timeout: 30 })
-// Read latest log lines via scrollback
+// Read the last 50 lines of the pane's text
 mcp__plugin_terminal_mux__capture-pane({ slot: 2, lines: 50 })
 // Stop following
 mcp__plugin_terminal_mux__send-keys({ slot: 2, keys: "C-c", literal: false })

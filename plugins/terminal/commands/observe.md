@@ -1,7 +1,7 @@
 ---
 name: observe
 description: Reads a slot without modifying it. Lists the slots you hold, captures a slot's recent output, or blocks until it exits, errors, or goes idle. Use to check on a dev server or test watcher started earlier.
-allowed-tools: mcp__plugin_terminal_mux__capture-pane, mcp__plugin_terminal_mux__watch-pane, mcp__plugin_terminal_mux__pane-state, mcp__plugin_terminal_mux__list-slots
+allowed-tools: mcp__plugin_terminal_mux__capture-pane, mcp__plugin_terminal_mux__watch-pane, mcp__plugin_terminal_mux__pane-state, mcp__plugin_terminal_mux__list-slots, mcp__plugin_terminal_mux__list-panes
 ---
 
 # /terminal:observe
@@ -63,8 +63,8 @@ Lost the slot number to context compaction? `/terminal:observe` with no argument
 
 ## Notes
 
-- `lines: 200` reads further back into scrollback.
+- `lines: 200` returns the last 200 lines of the pane's text (at most 1000). For more, page back with `offset`: the result's `earlierOffset` names the next page, `capture-pane({ slot, offset: <earlierOffset> })`.
 - `pane-state` says whether a process is blocked, waiting for input, or dead without reading the screen.
-- A pane the user is working in is not a slot and cannot be read. Run the process in a slot, or read its log file.
+- A pane the user is working in is not a slot. To look at one they point at, `mcp__plugin_terminal_mux__list-panes()` lists the panes in your window with each one's visible `screen`; it shows the screen only, never history.
 - Every kind of slot reads the same way: beside, window or isolated.
 - `watch-pane` waits at most 1500 seconds per call; on `timeout`, watch again.

@@ -18,7 +18,7 @@ Launches a full-screen terminal application and drives it interactively: send ke
 
 - **Default**: an isolated slot (2 or higher) the user does not see.
 - **`--beside`**: a visible pane beside the user, so they can watch: slot 1 when it is empty or already beside.
-- **`--window`**: slot 2 or higher with `window: true`, a window of its own (a tmux window or herdr tab) the user can switch to; their focus does not move.
+- **`--window`**: slot 2 or higher with `window: true`, a window of its own (a window or tab) the user can switch to; their focus does not move.
 
 `--beside` and `--window` are refused together; ask which one the user meant.
 
@@ -37,7 +37,7 @@ Launches a full-screen terminal application and drives it interactively: send ke
 1. **Picks one slot number, `N`, and its kind flag**, then uses that same `N` in every later step. Call `mcp__plugin_terminal_mux__list-slots` first whenever slots may already be held.
    - **Default (isolated)**: `N` is the lowest number from 2 that `list-slots` does not list; the flag is `isolated: true`.
    - **`--window`**: `N` is the lowest free number from 2; the flag is `window: true`.
-   - **`--beside`**: `N` is a slot `list-slots` reports with `window: false` and `isolated: false`, or the lowest free number from 1; no flag. A call with no kind reuses whatever kind the slot holds, so a slot already held as a window or isolated pane is not beside.
+   - **`--beside`**: `N` is a slot `list-slots` reports with `window: false`, `isolated: false` and `origin: "created"`, or the lowest free number from 1; no flag. A call with no kind reuses whatever kind the slot holds, so a slot already held as a window or isolated pane is not beside.
 
    Never close an occupied slot to make room without asking.
 2. **Launches** the app in slot `N` with the step 1 flag, and blocks until it has drawn. For the default, with `N` = 3 because `list-slots` showed slot 2 held:

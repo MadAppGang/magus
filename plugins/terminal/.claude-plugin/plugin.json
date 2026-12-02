@@ -1,6 +1,6 @@
 {
   "name": "terminal",
-  "version": "5.8.0",
+  "version": "5.9.0",
   "description": "Slot-addressed terminal control over tmux or herdr. Runs interactive commands, dev servers, test watchers, CI waiters, REPLs and TUI apps in numbered helper slots — beside the user, in a window of their own, or isolated from view — that the server places and owns, so an agent never holds a pane id.",
   "author": {
     "name": "Jack Rudenko",
@@ -99,6 +99,52 @@
         ]
       },
       {
+        "name": "atuin",
+        "check": [
+          "atuin",
+          "--version"
+        ],
+        "install": [
+          {
+            "via": "brew",
+            "os": [
+              "darwin"
+            ],
+            "formula": "atuin"
+          },
+          {
+            "via": "apt",
+            "os": [
+              "linux"
+            ],
+            "packages": [
+              "atuin"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "sqlite3",
+        "check": [
+          "sqlite3",
+          "-version"
+        ],
+        "os": [
+          "linux"
+        ],
+        "install": [
+          {
+            "via": "apt",
+            "os": [
+              "linux"
+            ],
+            "packages": [
+              "sqlite3"
+            ]
+          }
+        ]
+      },
+      {
         "name": "tmux-mcp",
         "check": [
           "tmux-mcp",
@@ -108,14 +154,14 @@
           {
             "via": "release",
             "repo": "MadAppGang/tmux-mcp",
-            "tag": "v2.3.0",
+            "tag": "v2.4.0",
             "asset": "tmux-mcp_{os}_{arch}.tar.gz",
             "binary": "tmux-mcp",
             "sha256": {
-              "darwin_amd64": "63599f5ea847c06176ea13fe53418e2adf06fe6ca03cdae1abd313767e480f5a",
-              "darwin_arm64": "2a3550632526b9dff6d540625f7b6885523d0390b976479f8f2c94515ef6e521",
-              "linux_amd64": "6fe9134a554c8d0e500a4bba1854c55ce8707617fb0abfdc9e881a564cced4c9",
-              "linux_arm64": "bbdfffed8d82c903aadc23460b5971ad3efbf63c3289fdf60ad9de60c78593f3"
+              "darwin_amd64": "b6648e6456eba59e4fadc383cb72049c4c0fda1b9874d6a4c5c5014fe8a96922",
+              "darwin_arm64": "597675a65370fd2cf9f75c5d59dd47ad42c1a0cf0c16050b11bffa2053e21897",
+              "linux_amd64": "bd3e5084e8ef34f36baa81f1028882d098bac959caf61a69e40347d29516a5ce",
+              "linux_arm64": "1674a59bf79e3e81c9968dd62edd97b5698f7359f0c378e58634994df68e54c9"
             }
           }
         ]

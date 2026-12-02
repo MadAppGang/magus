@@ -16,7 +16,8 @@ session's only. A slot is one of three kinds:
   beside    slot 1 by default, the visible helper next to you
   window    window: true, slot 2+, a window or tab of its own; focus stays put
   isolated  isolated: true, slot 2+, out of view
-Never your own pane.
+Never one of your own panes, unless you offer it ("use my bottom pane"):
+Claude then borrows it, and gives it back without closing it.
 
 INTENT COMMANDS (use these for most tasks):
 
@@ -39,7 +40,7 @@ INTENT COMMANDS (use these for most tasks):
 ADVANCED COMMANDS (manual control):
 
   /terminal:slots                List the slots you hold; close N; close all
-  /terminal:snapshot [slot]      Raw capture of a slot (--lines N, --visual)
+  /terminal:snapshot [slot]      Raw capture of a slot (--lines N, --offset N, --visual)
   /terminal:send [slot]          Send text or key:Name to a slot (default slot 1)
 
 QUICK GUIDE — Which command should I use?
