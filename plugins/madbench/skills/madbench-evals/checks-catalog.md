@@ -737,7 +737,7 @@ or the Scenario's `vars:`.
 
 | type | Asserts | Config |
 |---|---|---|
-| `exec` | a command run against the post-run workspace exits with the expected code | `cmd` (a string run by `sh -c`, or a list that is the exact argv); `cwd`; `expected_exit` (0); `timeout` (duration string, default `60s`); `in_sandbox` (false) |
+| `exec` | a command run against the post-run workspace exits with the expected code | `cmd` (a string run in bash, or a list that is the exact argv); `shell` (the shell a string runs in: `bash`, `zsh`, `sh`); `cwd`; `expected_exit` (0); `timeout` (duration string, default `60s`); `in_sandbox` (false) |
 
 The command runs in `Session.WorkDir`; a relative `cwd` is joined onto it. An empty
 `WorkDir` with no absolute `cwd` is an error, deliberately — falling through to the harness
@@ -745,9 +745,9 @@ process's cwd would run your tests in the user's own repo. Every result, pass or
 the last 2 KB of combined stdout+stderr in `Evidence["output"]` (`""` when the command
 printed nothing); a failure also repeats that tail in `Reason`.
 
-**Write the command as you would type it.** A string runs as `sh -c '<line>'`, so pipes,
-`&&`, `$(…)` and quotes work. A list is the exact argv with no shell, for an argument a shell
-must not touch. `exec` takes no `value:`; one written there is refused.
+**Write the command as you would type it.** A string runs in bash and stops at its first
+failing command; `shell:` names another (`docs/checks.md#how-a-command-runs`). `exec` takes
+no `value:`; one written there is refused.
 
 ```yaml
 - type: exec

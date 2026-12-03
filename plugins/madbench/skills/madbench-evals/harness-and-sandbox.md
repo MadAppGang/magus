@@ -488,8 +488,12 @@ defaults:
     provision:
       timeout: 5m               # bounds the whole list; default 10m
       steps:
-        - npm ci                # a string runs as sh -c; a list is the exact argv
+        - npm ci                # a string runs in bash; a list is the exact argv
+        - {cmd: make, shell: sh}  # shell: names another shell
 ```
+
+A string runs in bash and stops at its first failing command; `shell:` names another
+(`docs/checks.md#how-a-command-runs`).
 
 A failing step is an ERROR row before the agent starts (`provision steps failed: step 1
 […] exited 1`), so it costs no model call. Every step's argv, exit code, duration and last
@@ -533,6 +537,12 @@ own `pkill -f <pattern> || true`. Three limits:
   and a step that clears shared state clears it under the Sessions beside it.
 - **At `home` on macOS the step reads only what the agent may read:** share an outside
   directory in with `share.paths`, or name a socket through a shared variable.
+
+A failing command fails the step: the step stops there
+(`docs/checks.md#how-a-command-runs`) and the Scenario is an ERROR row, so
+a sweep that could not clear never reads as a clean start. At `home` on macOS a step cannot
+run a setuid program (`ps`, `top` fail with `Operation not permitted`); `pgrep`, `pkill` and
+`kill` work, also on processes outside the sandbox. Here-documents and temporary files work.
 
 ### `none` — no sandbox
 

@@ -1,3 +1,14 @@
+## v0.66.0
+
+A string command runs as `bash -e -o pipefail -c '<line>'`: it stops at the first failing command and fails with that status. Before, it ran as `sh -c` and only the last line's status counted. This covers an `exec` Check's `cmd:` and every string step of `sandbox.provision.steps`. A list `cmd:` is unchanged.
+
+- A string `cmd:` and `cmd: [sh, -c, '<line>']` are no longer the same command. The v0.46.0 entry below says they are; that no longer holds. The list runs `sh` with no `-e`, as written. To keep that behaviour, keep the list. To get the new behaviour, write the string.
+- A string command or step that passed only because a failing line was ignored now fails. Fix the line, or put `|| true` after a command whose failure does not matter.
+- A pipeline whose first command dies of SIGPIPE, such as `producer | head -n 5`, now fails with status 141. Add `|| true` to that pipeline, or set `shell: sh`.
+- A string that needs POSIX `sh` or zsh → add `shell: sh` or `shell: zsh` beside `cmd:` on an `exec` Check. A provision step takes the mapping form: `- apk add git` → `- {cmd: apk add git, shell: sh}`.
+- Level container with an image that has no bash (Alpine, for example) → set `shell: sh` on each string step and in-sandbox `exec` Check, or install bash in the image. The step or Check fails before it runs until you do.
+- `shell: fish` fails at load. Use `bash`, `zsh` or `sh`.
+
 ## v0.47.0
 
 A count bound is spelled `gte` or `lte`. On `session:tool-used`, `session:step-count`, `session:turn-count`, `session:turn-step-count` and `session:match`, `min` and `max` fail when the Check is built as `unknown key "min"` (or `"max"`), followed by the keys that type takes.

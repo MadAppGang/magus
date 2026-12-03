@@ -936,7 +936,7 @@
       "name": "madbench",
       "source": "./plugins/madbench",
       "description": "Toolkit for madbench, MadAppGang's Go harness for benchmarking agentic coding tools. Carries madbench's own skills with /madbench:madbench as the entry point, checks them against the installed madbench, and runs benches in a visible pane through the madbench:bench agent.",
-      "version": "0.13.5",
+      "version": "0.13.6",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -957,6 +957,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "0.13.6",
+          "date": "2026-12-03",
+          "kinds": [
+            "Fixed"
+          ],
+          "summary": "The madbench skills are synced to madbench 0.66.0"
+        },
         {
           "version": "0.13.5",
           "date": "2026-12-03",
@@ -988,14 +996,6 @@
             "Fixed"
           ],
           "summary": "The madbench:bench agent closes the pane it opens for a real run"
-        },
-        {
-          "version": "0.13.1",
-          "date": "2026-11-26",
-          "kinds": [
-            "Fixed"
-          ],
-          "summary": "The madbench:bench agent is told it never calls Agent or Task"
         }
       ]
     },

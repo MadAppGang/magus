@@ -107,7 +107,9 @@ A conclusion drawn from source you did not build is a conclusion about a differe
 | `environment:command-registered` errors | `claude plugin details` prints no command heading — it folds `commands/*.md` into its own `Skills (N)` count. It needs a source other than `plugin-cli` |
 | A staged plugin is missing and the scenario ERRORed before the agent ran | `harness.probe.require: true` refused it. That is a gate, not a grade: it did not score badly, it never ran |
 | `assert-set` fails though most children pass | Its threshold defaults to 1.0 (all) — set a ratio like 0.66 |
-| exec with pipes or quotes behaves oddly | `cmd:` is a list, which is the exact argv with no shell. Write it as a string: `cmd: go test ./... \| tee out.txt` runs under `sh -c` |
+| exec with pipes or quotes behaves oddly | `cmd:` is a list, which is the exact argv with no shell. Write it as a string: `cmd: go test ./... \| tee out.txt` runs in bash (`docs/checks.md#how-a-command-runs`) |
+| A container step or in-sandbox exec fails with `set shell: sh on this step or Check` | The image has no bash (an Alpine image). Add `shell: sh` to that step or Check, or install bash in the image (`docs/checks.md#how-a-command-runs`) |
+| A pipeline such as `producer \| head -n 5` fails with exit 141 | SIGPIPE under `pipefail`: `docs/checks.md#how-a-command-runs` names the remedy |
 | ts/js/python check cannot find deps | Deps resolve from the nearest `package.json`/`pyproject.toml` root; add a lockfile or set `defaults.bun`/`defaults.python` |
 | Score looks inverted (high toxicity = high score?) | Contract: Score is normalized [0,1], higher-is-better. Raw risk is in `Evidence` under `raw_toxicity` and friends |
 | A check you meant as a measurement is failing the Scenario | Give it `readout: true`. It still runs, scores and reports, and its named score still reaches `metrics:` — it just cannot fail the Scenario. An **erroring** readout still fails |

@@ -490,8 +490,8 @@ the workaround is unacceptable as a permanent answer.
 - **Missing is not zero in `metrics:`.** `mean` of nothing is `n/a`; `sum` and `count` of
   nothing are a real `0`; a run-time throw is a `metric_error`, never a silent hole.
 - `assert-set` threshold defaults to **1.0**; set e.g. `0.66` for 2-of-3.
-- `exec`'s `cmd:` is written as you would type it: `cmd: go test ./...` runs under `sh -c`, so
-  pipes and `&&` work. A list is the exact argv, only for an argument a shell must not touch.
+- `exec`'s `cmd:` is written as you would type it: a string runs in bash and stops at its first
+  failing command; `shell:` names another (`docs/checks.md#how-a-command-runs`).
 - `latency` threshold is **milliseconds**, `cost` is **USD**, `levenshtein` is max edit distance.
 - `budget:` and `token_estimate:` are informational gauges — **not enforced**.
 - **`cwd:` moves the agent, not `Session.WorkDir`.** Checks still resolve against the root.

@@ -4,6 +4,21 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [madbench 0.13.6] - 2026-12-03
+
+### Fixed
+
+- **The madbench skills are synced to madbench 0.66.0.** They say that a string command, an
+  `exec` Check's `cmd:` or a string step of `sandbox.provision`, runs in bash and stops at its
+  first failing command, and that `shell:` names another shell. The debugging page covers an
+  image with no bash and a pipeline that fails with exit 141. The sandbox page says a failing
+  step stops the step and makes the Scenario an ERROR row, and what a step at `home` on macOS
+  cannot run. The migration guide gains its v0.66.0 entry.
+- **The release install for hosts without Homebrew moves to madbench v0.66.0.** Its four
+  checksums match the release's `checksums.txt` and the downloaded archives.
+
+---
+
 ## [magus 8.1.0] - 2026-12-02
 
 ### Added
