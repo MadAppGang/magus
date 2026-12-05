@@ -74,6 +74,9 @@ export interface SetupIo extends CheckIo {
   mkdirp(dir: string): void;
   /** Creates `path` exclusively (fails if it exists), writes `data`, sets `mode` exactly. */
   writeNew(path: string, data: string | Uint8Array, mode: number): void;
+  /** Appends `data` to `path` in one O_APPEND write, creating it with mode 0o644 when
+   *  missing. Never rewrites the bytes already there. */
+  appendFile(path: string, data: string): void;
   rename(from: string, to: string): void;
   /** A hard link `to` → `from`'s inode. Throws (code `EEXIST`) when `to` exists: unlike
    *  `rename`, it never replaces anything, which is what makes it a safe "create". */
@@ -162,6 +165,16 @@ export function makeNodeSetupIo(env: Readonly<Record<string, string | undefined>
         while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset);
         // The umask applies to openSync's mode; the copied mode must hold exactly.
         fchmodSync(fd, mode);
+      } finally {
+        closeSync(fd);
+      }
+    },
+    appendFile(path: string, data: string): void {
+      const fd = openSync(path, "a", 0o644);
+      try {
+        const bytes = Buffer.from(data, "utf8");
+        let offset = 0;
+        while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset);
       } finally {
         closeSync(fd);
       }

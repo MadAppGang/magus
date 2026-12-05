@@ -84,6 +84,7 @@ import {
 import { loadSettings, SETTINGS_KEY } from "../../mcp/core/settings";
 import { inheritedLayerPaths, resolveWorktree } from "../../mcp/core/worktree";
 import { atMainCheckout, type Checkout, type CheckoutChoice } from "./checkout";
+import { excludeFromMain, withExcluded } from "./exclude";
 import type { SetupContext, SetupIo } from "./io";
 import {
   failed,
@@ -599,7 +600,7 @@ export async function configure(io: SetupIo, ctx: SetupContext, target: string, 
   }
 
   return profile === undefined
-    ? applyAndCheck(io, ctx, command, path, layer, edit, written, opts.dryRun, actions, checkout, landed)
+    ? excludeLanded(io, applyAndCheck(io, ctx, command, path, layer, edit, written, opts.dryRun, actions, checkout, landed), checkout, landed, opts.dryRun)
     : applyToProfile(io, ctx, command, profile, layer, edit, written, opts.dryRun, actions, checkout);
 }
 
@@ -632,8 +633,33 @@ export async function dismiss(io: SetupIo, ctx: SetupContext, opts: DismissOptio
   const written: WrittenKey[] = [{ kind: "block", key: "setup", value: "dismissed" }];
   const actions = [`${path}: ${keyPrefix}.setup = "dismissed"`];
   return profile === undefined
-    ? applyAndCheck(io, ctx, "dismiss", path, layer, edit, written, opts.dryRun, actions, checkout, landed)
+    ? excludeLanded(io, applyAndCheck(io, ctx, "dismiss", path, layer, edit, written, opts.dryRun, actions, checkout, landed), checkout, landed, opts.dryRun)
     : applyToProfile(io, ctx, "dismiss", profile, layer, edit, written, opts.dryRun, actions, checkout);
+}
+
+/**
+ * After a real write to the main checkout's `settings.local.json`, makes sure git ignores
+ * that file there (exclude.ts): the main checkout's `git status` stays as it was. A symlink
+ * there is left out of the exclude file: the write went to its target, which one line for
+ * the link would not hide, so the run says so instead.
+ */
+async function excludeLanded(
+  io: SetupIo,
+  outcome: Outcome,
+  checkout: Checkout,
+  landed: CheckoutChoice | undefined,
+  dryRun: boolean,
+): Promise<Outcome> {
+  if (!outcome.ok || dryRun || landed !== "main" || !atMainCheckout(checkout)) return outcome;
+  const mainRoot = checkout.layout.mainRoot;
+  const rel = join(checkout.layout.relative, ".claude", "settings.local.json");
+  if (io.lstatKind(join(mainRoot, rel)) === "symlink") {
+    return withExcluded(outcome, {
+      added: [],
+      note: `settings.local.json in ${join(mainRoot, checkout.layout.relative)} is a symlink; not added to git's exclude file.`,
+    });
+  }
+  return withExcluded(outcome, await excludeFromMain(io, mainRoot, [rel]));
 }
 
 // ---------------------------------------------------------------------------

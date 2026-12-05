@@ -148,7 +148,10 @@ the plugin is enabled (the most specific of local, project, user), or `local` wh
 In a worktree, say this before asking: this session is in a worktree of
 `report.worktree.mainProjectDir`. A `local` setting is written to the main checkout's local
 settings, which the main checkout, this worktree and every later worktree read, so none of
-them asks again. Nothing committed in the main checkout changes. A `project` setting is
+them asks again. Nothing committed in the main checkout changes, and its `git status`
+stays clean: when git does not already ignore the file it writes there, setup adds one line
+for it to the repository's own untracked exclude file (`info/exclude` in the git directory
+every worktree shares). A `project` setting is
 written to this worktree's committed settings instead; it reaches the main checkout and
 later worktrees only when this branch is merged, and it becomes part of this branch's
 changes.
@@ -204,7 +207,9 @@ main checkout too, and this worktree gets its own: codegraph copies the main che
 index and brings it up to date with this branch, as it does for each later worktree at
 start; graphify builds this worktree's from its files, and builds each later worktree's in
 the background at start. mnemex: only this worktree is indexed; mnemex indexes each later
-worktree itself on its first search.
+worktree itself on its first search. The index directory built in the main checkout is kept
+out of its `git status` the same way as the local settings: a line in the shared exclude
+file when git does not already ignore it. No tracked file in the main checkout changes.
 
 Say in text what indexing does and costs, quoting `data.cost`:
 
@@ -225,8 +230,14 @@ Ask: `Index now` or `Later`. On yes, run with a Bash timeout of 600000:
 | `index_failed`, `index_marker_missing` | Show the message, the command and the stderr tail from `failure.process`. The message says whether it was the main checkout or this worktree. |
 | `index_copy_failed` | The main checkout has its index, but this worktree's copy did not finish. Show the message; ask whether to run the remedy. |
 
-On success, skip this paragraph when `data.gitignore` is absent (the directory ignores
-itself). Otherwise `data.gitignore` is one of this plugin's convention entries
+On success, when `data.excluded` is present, say in one line which paths setup kept out of
+the main checkout's `git status`, and through which file (the `Kept out of git status`
+line in `details`).
+When `details` says a path still shows in git status, or that the exclude file was left
+alone, pass that line on as it stands: the main checkout's `git status` is not clean.
+
+Skip this paragraph when `data.gitignore` is absent (the engine's own ignore file covers
+the directory's contents). Otherwise `data.gitignore` is one of this plugin's convention entries
 (`conventions.gitignore.project` in `<root>/.claude-plugin/plugin.json`). magus also writes
 those entries on install and on `magus doctor --fix`. If `data.gitignore` is not already a
 line in `<project>/.gitignore`, explain that the directory is generated and

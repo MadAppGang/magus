@@ -194,6 +194,8 @@ if (argv[0] === "init" || argv[0] === "sync" || argv[0] === "index") {
 
   const dbDir = join(cwd, ".codegraph");
   mkdirSync(dbDir, { recursive: true });
+  // Real codegraph writes this file on init; its "!.gitignore" line keeps the file itself visible.
+  if (!existsSync(join(dbDir, ".gitignore"))) writeFileSync(join(dbDir, ".gitignore"), "*\\n!.gitignore\\n");
   const dbPath = join(dbDir, "codegraph.db");
   const db = new Database(dbPath);
   db.exec("CREATE TABLE IF NOT EXISTS project_metadata (key TEXT PRIMARY KEY, value TEXT);");
@@ -607,6 +609,8 @@ function catalogPatchStatement(mode: DescriptorMode): string {
 export function createScenario(opts?: {
   descriptorMode?: DescriptorMode;
   createWorktree?: boolean;
+  /** false: the repository's .gitignore carries no line for setup's local files or index dirs. */
+  ignoreEngineDirs?: boolean;
 }): WorktreeScenario {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cs-wt-int-")));
   activeScratch.push(root);
@@ -652,7 +656,10 @@ export function createScenario(opts?: {
 
   mkdirSync(join(mainDir, "src"), { recursive: true });
   mkdirSync(join(mainDir, ".claude"), { recursive: true });
-  writeFileSync(join(mainDir, ".gitignore"), ".claude/settings.local.json\n.codegraph/\n.mnemex/\ngraphify-out/\n");
+  writeFileSync(
+    join(mainDir, ".gitignore"),
+    opts?.ignoreEngineDirs === false ? "node_modules/\n" : ".claude/settings.local.json\n.codegraph/\n.mnemex/\ngraphify-out/\n",
+  );
   writeFileSync(
     join(mainDir, "src", "base.ts"),
     "export function baseSymbol(): string {\n  return 'base';\n}\n",

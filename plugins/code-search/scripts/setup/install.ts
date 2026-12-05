@@ -35,6 +35,7 @@ import {
 } from "../../mcp/setup/check";
 import { INHERIT_BUDGET_MS } from "../../mcp/worktree/inherit";
 import { atMainCheckout, type Checkout } from "./checkout";
+import { excludeFromMain, withExcluded } from "./exclude";
 import type { SetupContext, SetupIo } from "./io";
 import { failed, processFailure, processSucceeded, type Failure, type Outcome } from "./report";
 
@@ -555,24 +556,33 @@ async function indexAtMainCheckout(
     }
   }
 
+  // The main checkout now holds the index: keep its directory out of git status there.
+  const excluded = await excludeFromMain(io, layout.mainRoot, [join(layout.relative, step.marker.split("/")[0] ?? step.marker)]);
+
   // ---- 2. this worktree ----------------------------------------------------------------
-  const done = (worktreeIndex: string, summary: string, extra: Record<string, unknown> = {}): Outcome => ({
-    command,
-    ok: true,
-    exitCode: 0,
-    summary,
-    actions,
-    data: { ...base, root, worktreeIndex, ...extra },
-    ...(gitignore === undefined
-      ? {}
-      : { details: [`Consider adding ${gitignore} to this worktree's .gitignore: it is generated and machine-specific.`] }),
-  });
+  // Every outcome from here on reports the exclude step, which already happened.
+  const failedAfterExclude = (...args: Parameters<typeof failed>): Outcome => withExcluded(failed(...args), excluded);
+  const done = (worktreeIndex: string, summary: string, extra: Record<string, unknown> = {}): Outcome =>
+    withExcluded(
+      {
+        command,
+        ok: true,
+        exitCode: 0,
+        summary,
+        actions,
+        data: { ...base, root, worktreeIndex, ...extra },
+        ...(gitignore === undefined
+          ? {}
+          : { details: [`Consider adding ${gitignore} to this worktree's .gitignore: it is generated and machine-specific.`] }),
+      },
+      excluded,
+    );
   const rootLine = root.built
     ? `Indexed the main checkout (${mainProjectDir}) with ${id}`
     : `The main checkout (${mainProjectDir}) already has a ${id} index`;
   const own = (): Outcome => done("own", `${rootLine}; this worktree already has its own index, kept.`);
   const copyFailed = (message: string, remedy: string, path?: string): Outcome =>
-    failed(
+    failedAfterExclude(
       command,
       { code: "index_copy_failed", message, remedy, ...(path === undefined ? {} : { path }) },
       { actions, data: { ...base, root, worktreeIndex: "none" } },
@@ -623,7 +633,7 @@ async function indexAtMainCheckout(
     if (outcome.kind === "skipped" && (outcome.reason === "worktree_has_index" || ownPresent())) return own();
     const reason = outcome.kind === "blocked" ? `${outcome.stage}: ${outcome.reason}` : outcome.reason;
     if (outcome.kind === "blocked" && outcome.markerMissing === true) {
-      return failed(
+      return failedAfterExclude(
         command,
         {
           code: "index_marker_missing",
@@ -634,7 +644,7 @@ async function indexAtMainCheckout(
         { actions, data: { ...base, root, worktreeIndex: "none" } },
       );
     }
-    return failed(
+    return failedAfterExclude(
       command,
       {
         code: "index_failed",
@@ -648,7 +658,7 @@ async function indexAtMainCheckout(
   if (worktreeCommand !== undefined) actions.push(cd(ctx.projectDir, worktreeCommand));
   const result = await io.run(wtArgv, { cwd: ctx.projectDir, timeoutMs: budgetMs });
   if (!processSucceeded(result) || !ownPresent()) {
-    return failed(
+    return failedAfterExclude(
       command,
       {
         code: processSucceeded(result) ? "index_marker_missing" : "index_failed",
@@ -704,8 +714,11 @@ function describeWorktreeStep(planned: WorktreeIndex): string {
 }
 
 /**
- * The directory to suggest for `.gitignore`, or undefined when the engine's index directory
- * carries its own ignore file (a copy recipe that includes `<dir>/.gitignore`).
+ * The directory to suggest for `.gitignore`, or undefined when the engine writes an ignore
+ * file of its own into the index directory (a copy recipe that includes `<dir>/.gitignore`).
+ * That file hides the index's contents but not necessarily the directory: codegraph's ends
+ * in `!.gitignore`, so the file itself still shows as untracked. Only a suggestion is
+ * suppressed here; in the main checkout `excludeFromMain` asks git what it really ignores.
  */
 function gitignoreEntry(entry: CatalogEntry, marker: string): string | undefined {
   const top = marker.split("/")[0] ?? marker;

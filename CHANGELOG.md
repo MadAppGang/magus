@@ -4,6 +4,22 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [code-search 8.10.2] - 2026-12-05
+
+### Fixed
+
+- **Setup run from a linked worktree leaves the main checkout's `git status` clean.** It
+  writes `.claude/settings.local.json` and builds the index directory (`.codegraph/`,
+  `graphify-out/`) in the main checkout, and nothing made git ignore them there:
+  codegraph's own ignore file keeps itself visible, and a global excludes file is not on
+  every machine. Setup now appends one line for each path git does not already ignore to
+  the repository's untracked `info/exclude`, shared by the main checkout and every
+  worktree. It only appends, never rewrites the file, writes a line once, and reports in
+  `data.excluded` only what git then ignores; a path a repository rule keeps visible gets
+  a note. Dry runs and `--checkout worktree` write nothing.
+
+---
+
 ## [terminal 5.9.1] - 2026-12-05
 
 ### Fixed
