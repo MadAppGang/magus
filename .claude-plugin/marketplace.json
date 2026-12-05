@@ -870,7 +870,7 @@
       "name": "terminal",
       "source": "./plugins/terminal",
       "description": "Slot-addressed terminal control over tmux or herdr. Runs interactive commands, dev servers, test watchers, CI waiters, REPLs and TUI apps in numbered helper slots \u2014 beside the user, in a window of their own, or isolated from view \u2014 that the server places and owns, so an agent never holds a pane id.",
-      "version": "5.9.0",
+      "version": "5.9.1",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -888,6 +888,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "5.9.1",
+          "date": "2026-12-05",
+          "kinds": [
+            "Fixed"
+          ],
+          "summary": "The skills state execute-command's exit result as the server returns it"
+        },
         {
           "version": "5.9.0",
           "date": "2026-12-02",
@@ -921,14 +929,6 @@
             "Fixed"
           ],
           "summary": "The pane-safety hook guards herdr too"
-        },
-        {
-          "version": "5.6.1",
-          "date": "2026-11-07",
-          "kinds": [
-            "Changed"
-          ],
-          "summary": "tmux-mcp 2.2.0. open-pane takes layout: \"agent-grid\": the agent's pane stays full height on the\u2026"
         }
       ]
     },

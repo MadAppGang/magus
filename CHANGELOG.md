@@ -4,6 +4,19 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [terminal 5.9.1] - 2026-12-05
+
+### Fixed
+
+- **The skills state `execute-command`'s exit result as the server returns it.** After an
+  `exit`, `execute-command` returns the exit code and a note that the pane is gone; it
+  has no `exitStatus` field, which `terminal-interaction` had claimed. Its unconfirmed
+  result is `exitCode: -1` with a note, never a pass, now named beside start-and-watch's
+  `exitStatus: "unknown"` in `terminal-interaction`, the `tui-navigator` agent and the
+  README.
+
+---
+
 ## [madbench 0.13.6] - 2026-12-03
 
 ### Fixed

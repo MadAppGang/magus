@@ -1,6 +1,6 @@
 {
   "name": "terminal",
-  "version": "5.9.0",
+  "version": "5.9.1",
   "description": "Slot-addressed terminal control over tmux or herdr. Runs interactive commands, dev servers, test watchers, CI waiters, REPLs and TUI apps in numbered helper slots — beside the user, in a window of their own, or isolated from view — that the server places and owns, so an agent never holds a pane id.",
   "author": {
     "name": "Jack Rudenko",

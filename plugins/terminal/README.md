@@ -123,7 +123,7 @@ All terminal operations run through `tmux-mcp` v2 (a Go binary from [github.com/
 | Work out of view | `isolated: true` on slot 2+ opens a pane on a private tmux server with no window |
 | One-shot command | `execute-command` with `isolated: true` and no slot is ephemeral — no slot to close |
 | What the pane shows | Only the command Claude sent, then its output; the result arrives when the command ends. A multi-line command, a shell other than zsh, bash or fish, or a lent pane whose history tmux-mcp cannot read runs in a subshell behind a helper line of tmux-mcp's, which the pane shows |
-| Did a command pass? | `execute-command` reports the command's own `exitCode`; `start-and-watch` reports `exitStatus` and `exitCode`; `unknown` when it cannot know, never a guessed 0 |
+| Did a command pass? | `execute-command` reports the command's own `exitCode`; `start-and-watch` reports `exitStatus` and `exitCode`; when it cannot know, `exitCode: -1` (`execute-command`) or `exitStatus: "unknown"` (`start-and-watch`), never a guessed 0 |
 | Exit codes in a borrowed pane | Read from Atuin's history when the pane's shell loads Atuin, so the command runs bare. Without it the command runs in a subshell behind a helper line and still returns its real exit code. The result is unknown only when Atuin's record of the command is late or missing; Claude then judges it from the output |
 | A wait longer than the client allows | Every wait is capped at 1500 seconds and says when it was clamped; watch the slot again to keep waiting |
 | Not inside tmux or herdr | Only isolated slots are available; a beside or window call is an error that says so |
