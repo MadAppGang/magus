@@ -154,6 +154,8 @@ Every call is `bun --env-file=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-stat
 | `done` | manager, child | after its final report |
 | `show [--table]` | any level | to read its own record |
 
+The plugin's hooks tell the session its own panel row and the legend of the panel's states at every start and after compaction, and on each prompt while it is blocked, with the reason it recorded; run `unblock` as soon as the user has answered it.
+
 Run one `orch-state` call at a time, never in the background: each file has one writer, and
 two calls from one session must not overlap. Exit 3 means this session owns no record: run
 its role skill again, or `orch-state register --role <role>`.
@@ -375,6 +377,11 @@ commit lands, so running managers also get it by message and pass it to their ch
 | A worktree the cleanup keeps (`KEPT worktree` in `cleanup.log`, `WOULD KEEP` from `orch-state cleanup --dry-run`) | The line names why: changed, untracked or hand-made ignored files, a checkout inside an ignored directory, unmerged commits, a lock, a process inside, a session not ended. Report it; remove it by hand only on the user's yes. `WOULD CHECK` is a worktree only a squash or rebase merge could clear; the next real run decides it |
 | The launcher logs `TIMEOUT` ("never became ready; not typed") | Read the log line, start again once. Never retry in a loop |
 | The launcher logs `TIMEOUT` ("still working when the prompt was due; not typed") | Claude Code is up but was busy. Wait until it is idle, then send the prompt once (`child-pane prompt` for a child). Never retry in a loop |
+| A started ticket's prompt has not arrived | Read the pane's lines in `ticket-window.log`. `STARTED` means its second stage runs; each `WAITING <s>s: <why>` line says what it waits for (no agent yet, Claude Code working, no input box, an unreadable screen, a pane check that failed). No `STARTED` line: the stage never ran, so send the prompt once (`child-pane prompt` for a child). While it waits, leave it; to send by hand instead, use the next row |
+| Sending a waiting prompt by hand | Run `ticket-window.ts --cancel-deliver <pane>` first and act on its answer. Exit 0 with `typed: false` (or `running: false`): type the prompt into that pane by hand, once. Exit 3: it was already typed; do not type it again, read the pane. Exit 4: read the pane before typing anything. Never `kill` the second stage: a killed process can leave a multiplexer call it started still running, and that is how one prompt arrives twice |
+| The launcher logs `DUPLICATE` | Another delivery for that pane was already running, so this one typed nothing. The first one carries on; read its lines before sending anything |
+| The launcher logs `CANCELLED` | `--cancel-deliver` stopped the stage before it typed. The prompt is yours to type, once |
+| The launcher logs `FAILED` | The multiplexer gave no usable answer for 30 s in a row, a send failed on a pane still there, or the stage stopped on an error (the line says which). Nothing more was typed. If the line says the prompt was not typed, send it once; otherwise read the pane first |
 | The launcher exits 2 | The main checkout is off its default branch. Report the branch; never switch it, it may hold uncommitted work. Ask the user |
 | The launcher exits 3 | The worktree already exists: the ticket is probably running elsewhere |
 | The launcher exits 6 | Another start in the same checkout is still running. Wait; do not loop or open the window by hand |
@@ -382,7 +389,7 @@ commit lands, so running managers also get it by message and pass it to their ch
 | A child sits stopped at a question for hours | Its manager subscribes with `notify_when_idle` and runs `child-pane.ts list` between steps |
 | A resume wipes the session scratchpad | Keep scripts that must survive, such as the status script, in a durable folder |
 | The launcher logs `SENT (unconfirmed)` or `NOT_SENT` | Read the pane. Unconfirmed: the prompt is on screen; submit or wait, never type it again. `NOT_SENT`: send the prompt by hand, once |
-| Known issue: the log has shown one prompt `SENT` to two panes about 90 seconds apart. The cause is not explained | Before acting on a `SENT` line, look at the pane it names. If a prompt ran twice, stop the duplicate session |
+| One prompt ran twice in a session | Look at the pane before acting on any `SENT` line. A second copy comes from a second sender: a hand-typed copy while the stage still ran, or a killed stage whose last call still landed. Stop the duplicate turn; next time send by hand only through `--cancel-deliver` |
 | `child-pane.ts` exits 9 | This session is not the live owner of a manager record. Tell the user and stop the child steps |
 | `child-pane.ts` exits 10 | This session's multiplexer pane is unknown, or it runs in neither tmux nor herdr. Children cannot open; tell the user |
 | `child-pane.ts` exits 11 | That pane is not a child of this manager. `child-pane.ts list` names the children |
@@ -392,6 +399,8 @@ commit lands, so running managers also get it by message and pass it to their ch
 | `child-pane.ts prompt` exits 1 | An error that says `nothing was typed` left the pane untouched: fix what it names and send again. Any other may follow a typed prompt: read the pane first, never resend blind |
 | `child-pane.ts` exits 14 | The layout left a pane outside the herdr tab. `layout.error` names the command that puts it back, and the user runs it |
 | `child-pane.ts` exits 15, or `layout.status` is `refused` | The window or tab holds panes the orchestrator did not open, and nothing was moved. Tell the user once. Never move or close those panes |
+| `child-pane.ts prompt` exits 16 | Another delivery for that pane is running; nothing was typed. Wait for it (`child-pane read`), never send a second copy |
+| `child-pane.ts prompt` exits 17 | The delivery was stopped by `--cancel-deliver`; nothing was typed. Send the prompt by hand, once |
 | A terminal slot in a manager's window or tab | A beside slot this manager opened joins the layout. A window slot opens in a window or tab of its own, joins no layout and needs no `child-pane layout`. On both tmux and herdr, another agent's slot, or a window slot moved into the window, counts as foreign and the layout refuses |
 | `child-pane.ts wait --until done` exits 1 under tmux | `done` is herdr's state; under tmux wait with `--until idle` |
 | Text sent into a running child | It can reach that child's `!` shell mode, which the guard does not see. Send only what the task needs |

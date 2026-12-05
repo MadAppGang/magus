@@ -303,7 +303,8 @@ set, else in `~/.claude/orchestrator/`:
 
 | Path | Contents |
 |---|---|
-| `ticket-window.log` | One line per start from the second stage: `SENT`, `READY`, `TIMEOUT`, `GONE`, `UNTRUSTED`, or one of the outcomes below |
+| `ticket-window.log` | Per start from the second stage: `STARTED (pid N)` first, then a `WAITING <s>s: <why>` line 10 s in and every 30 s while it waits, then one outcome: `SENT`, `READY`, `TIMEOUT`, `GONE`, `UNTRUSTED`, `FAILED`, `DUPLICATE`, `CANCELLED`, or one of the outcomes below |
+| `deliveries/` | One lock, one record and at most one cancel marker per pane with a prompt being delivered: the lock keeps a second delivery from typing into the same pane, and the record says whether the prompt was typed, for `--cancel-deliver` |
 | `locks/<checkout>` | The per-checkout start lock. A lock whose holder died, or older than 16 minutes, clears itself |
 | `claims/<launch id>.json` | A launch claim, written once by the launcher; deleted by `orch-state prune` after 24 hours |
 | `sessions/<key>.json` | A session's identity: role, name, ticket, parent, product (the main checkout of the repository git finds at its cwd, from any worktree or subdirectory, else the cwd), its session id and process. Written only when the session binds |
@@ -331,7 +332,30 @@ screen shows it). The other prompt outcomes:
 - `SENT (unconfirmed)`: the prompt is on screen but Claude Code was not seen starting on it; look at the pane before acting.
 - `TIMEOUT … when the prompt was due`: Claude Code was up but working and did not come to rest within 30 s, so nothing was typed. Check the pane and send the prompt again.
 - `NOT_SENT`: the retyped copy did not land either, and it is never typed a third time; send the prompt by hand.
-- `FAILED`: tmux or herdr gave no usable answer, or a send failed on a pane that is still there. Nothing more is typed and the prompt file is kept; read the pane, then send the prompt again.
+- `FAILED`: tmux or herdr gave no usable answer for 30 s in a row, a send failed on a pane that is still there, or the stage stopped on an error. Nothing more is typed and the prompt file is kept; read the pane, then send the prompt again.
+- `DUPLICATE`: another delivery with a prompt for that pane was running, so this one typed nothing (exit 9).
+- `CANCELLED`: `--cancel-deliver` stopped the stage before anything was typed (exit 10).
+
+A stage is ready to type once herdr (or, under tmux, the session file tied to the pane) has
+reported Claude Code at rest for 2 s without a break and the screen shows its `❯` input box.
+The screen does not have to stay still, so a status band or a status line with a clock does
+not hold the prompt back. Reads and pane checks that get no usable answer are retried; after
+the prompt was typed, a screen that still cannot be read ends as `SENT (unconfirmed)` and is
+never typed into again.
+
+**Sending a waiting prompt by hand.** Run
+`bun scripts/ticket-window.ts --cancel-deliver <pane>`. It asks the pane's stage to stop
+before it types, waits for it to exit (up to 45 s), and answers from the stage's own final
+record:
+
+| Exit | Answer | Do |
+|---|---|---|
+| 0 | `typed: false`, or `running: false` | type the prompt into the pane by hand, once |
+| 3 | `typed: true` with its outcome | do not type it again; read the pane |
+| 4 | stopped without a result, or did not stop in 45 s | read the pane before typing anything |
+
+Never `kill` the second stage: a killed process can leave a multiplexer call it started still
+running, which can put a second copy into the pane.
 
 ## The status band
 
@@ -342,7 +366,7 @@ A band above the prompt lists the sessions of this session's family, one row eac
 | Name | the session's name, else its ticket id |
 | Level | triage, manager or child |
 | Ticket | the ticket it works |
-| Status | `working`, `idle`, `waiting` (on you, or on a recorded dependency), `blocked` (it needs you), `done`, or `gone` (its process ended) |
+| Status | `working`, `idle`, `waiting` (on you, or on a recorded dependency), `blocked` (it needs you), `done`, or `gone` (its process ended, shown dim with `–`: a finished session, not a failure) |
 | Progress | tasks done over total, from the manager's progress table |
 | Waits on | what it waits for or is blocked by, and for how long |
 
@@ -359,11 +383,28 @@ Each row has four actions:
 | **Open** | its ticket URL in the browser |
 | **Msg** | prefills a message to that session in your prompt |
 
+A row whose process has ended (`gone`, or `done` with no live process) has no actions: there
+is nothing to jump to, show or message. Red is kept for real failures: states the band cannot
+read, and a recorded dependency that can never clear.
+
+Rows that are `done` or `gone` fold away 5 minutes after they finished, into one dim closing
+line such as `(3 tasks done)`; the header and the list count only the rows still shown. A
+row never folds while it is this session, needs you, holds a shared environment, or has a
+row below it in the tree that is still shown. A resumed session comes back as its own row.
+
 The band comes from a function-hooks module that loads with the plugin. In a session that
 is not part of an orchestrated family it draws nothing and does nothing beyond one file check
 every few seconds. Status, what a session waits on, its name and its pane come from Claude
 Code's own session files; the plugin's record adds only what those lack. A session whose
 process has ended shows as `done` or `gone`, never as working.
+
+**What the session itself is told.** The panel's states are shown to you, not to the model,
+so two hooks tell an orchestrated session about its own row. At every start and after every
+compaction, the SessionStart hook adds the panel's legend and the session's own row (its
+role, ticket, state, tasks, dependencies and holds) to its context. While the session's
+record is blocked, a UserPromptSubmit hook adds to each of your prompts that its row shows
+`needs you`, with the reason it recorded and the `orch-state unblock` command to run once you
+have answered. A session that owns no record is told nothing.
 
 ## The status record and `orch-state`
 

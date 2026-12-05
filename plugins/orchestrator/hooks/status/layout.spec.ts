@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  formatAge, formatProgress, clip, actionsOf, messageText, planCells, pickRows,
+  formatAge, formatProgress, clip, actionsOf, foldFinished, messageText, planCells, pickRows,
   bandModel, panelFit, listPageSize, listModel, screenNote, sessionModel,
   fitLabel, rowDetail, wrapText, taskWait, BUTTON_CELLS,
 } from "./layout";
@@ -518,4 +518,56 @@ describe("the session view's tasks and family", () => {
     const withTasks = sessionModel({ ...self, tasks: [{ n: 1, step: "Step", who: "this session", state: "Next" }] }, screenOf(MANAGER), { columns: 100, rows: 40 }, "tmux", NOW).details.map(d => d.text);
     expect(withTasks.indexOf(" ○ 1  Step")).toBeLessThan(withTasks.indexOf("Family"));
   });
+});
+
+const finishBoundary = NOW - 5 * 60_000;
+const finished = (key: string, patch: Partial<OrchestratorRow> = {}) => row({ key, depth: 1, status: 'done', finishedAt: finishBoundary, ...patch });
+
+test('REQ-5: gone and ended rows have no actions even with a target, name and link', () => {
+  for (const r of [row({ status: 'gone' }), row({ status: 'done', ended: true })]) {
+    expect(actionsOf(r)).toEqual({ jump: false, show: false, open: false, msg: false });
+  }
+});
+
+test('REQ-7: five minutes is inclusive; self, attention, holds and unknown finish time stay in order', () => {
+  const rows = [finished('expired'), finished('recent', { finishedAt: finishBoundary + 1 }), finished('self', { isSelf: true }),
+    finished('attention', { needsYou: true }), finished('held', { holds: [{ what: 'staging', since: NOW }] }),
+    finished('departed', { status: 'gone' }), finished('undated', { finishedAt: null })];
+  const result = foldFinished(rows, NOW);
+  expect(result.shown.map(r => r.key)).toEqual(['recent', 'self', 'attention', 'held', 'undated']);
+  expect(result.folded).toBe(2);
+});
+
+test('REQ-7: a live grandchild retains its ancestors but not finished sibling branches', () => {
+  const rows = [finished('prior'), finished('parent', { status: 'gone' }), finished('sibling', { depth: 2 }),
+    finished('child', { depth: 2 }), row({ key: 'active', depth: 3 }), finished('next')];
+  const result = foldFinished(rows, NOW);
+  expect(result.shown.map(r => r.key)).toEqual(['parent', 'child', 'active']);
+  expect(result.folded).toBe(3);
+});
+
+test('REQ-8: the band omits folded rows and counts them separately from overflow', () => {
+  const self = row({ isSelf: true, depth: 0 });
+  const rows = [self, finished('first'), finished('second')];
+  const band = bandModel(rows, 100, 4, false, NOW)!;
+  expect(band.rows.map(r => r.key)).toEqual([self.key]);
+  expect(band.header).toMatch(/\b1 session\b/);
+  expect(band.folded).toBe('(2 tasks done)');
+  expect(band.more).toBe(0);
+  expect(bandModel([self], 100, 4, false, NOW)?.folded ?? null).toBeNull();
+  const overflow = [...rows, ...Array.from({ length: 6 }, (_, i) => row({ key: 'live-' + i }))];
+  const short = bandModel(overflow, 100, 3, false, NOW)!;
+  expect(short.more).toBe(7 - short.rows.length);
+  expect(short.folded).toBe('(2 tasks done)');
+  expect(bandModel(overflow, 100, 1, false, NOW)?.folded).toBeNull();
+});
+
+test('REQ-8: a full panel page leaves the closing count for the last page', () => {
+  const fit = { columns: 100, rows: 6 };
+  const shown = Array.from({ length: listPageSize(fit) }, (_, i) => row({ key: 'live-' + i }));
+  const rows = [...shown, finished('old')];
+  const first = listModel(rows, fit, 0, NOW), last = listModel(rows, fit, 1, NOW);
+  expect(first.pages).toBe(2); expect(first.folded).toBeNull();
+  expect([...first.lines, ...last.lines].map(l => l.key)).toEqual(shown.map(r => r.key));
+  expect(last.folded).toBe('(1 task done)');
 });

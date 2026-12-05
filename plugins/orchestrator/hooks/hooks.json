@@ -1,5 +1,5 @@
 {
-  "description": "SessionStart with matcher startup runs deps-check, carried by every plugin whose plugin.json declares requires (here: bun, which every hook and script of this plugin runs on) and gated by scripts/check-hook-copies.ts; it prints only when a required tool is missing, once per session however many plugins need it. SessionStart with matcher startup|resume|clear runs session-record, which binds a session the orchestrator launched to its state record (from its one-shot launch claim, by its id on resume, by its process after /clear), refreshes the record's process and herdr ids, and publishes its title and state labels to the herdr sidebar, then, at most every 15 minutes and unless ORCHESTRATOR_CLEANUP=off, starts orch-state cleanup --background detached, which removes the clean, merged worktrees, branches and records of ended sessions; a plain or nested session binds nothing. SessionEnd runs it again to clear that herdr title and those labels when the bound session ends. PreToolUse on Bash, Skill, SlashCommand and MCP tools runs guard, which reads the role only from the record the session owns and, for a manager or child, denies starting ticket sessions, tracker creates, scope and description edits and every label change, with a reason naming the route through triage; triage and unbound sessions pass. Every hook exits 0 and fails open. The module status/register.tsx draws the status band above the prompt and its Show panel for the sessions of this session's family; in a session that owns no record it draws nothing.",
+  "description": "SessionStart with matcher startup runs deps-check, carried by every plugin whose plugin.json declares requires (here: bun, which every hook and script of this plugin runs on) and gated by scripts/check-hook-copies.ts; it prints only when a required tool is missing, once per session however many plugins need it. SessionStart with matcher startup|resume|clear|compact runs session-record, which binds a session the orchestrator launched to its state record (from its one-shot launch claim, by its id on resume, by its process after /clear), refreshes the record's process and herdr ids, and publishes its title and state labels to the herdr sidebar, then, at most every 15 minutes and unless ORCHESTRATOR_CLEANUP=off, starts orch-state cleanup --background detached, which removes the clean, merged worktrees, branches and records of ended sessions; last it adds to the session's context the panel's legend and the session's own row, with the reason and the unblock command while it is blocked. After a compaction it binds nothing and only adds that brief again. A plain or nested session binds nothing and is told nothing. SessionEnd runs it again to clear that herdr title and those labels when the bound session ends. PreToolUse on Bash, Skill, SlashCommand and MCP tools runs guard, which reads the role only from the record the session owns and, for a manager or child, denies starting ticket sessions, tracker creates, scope and description edits and every label change, with a reason naming the route through triage; triage and unbound sessions pass. UserPromptSubmit runs needs-you, which, only while the session's own record is blocked, adds to the prompt's context that its panel row shows needs you, with the recorded reason and the unblock command; every other session pays one file check and is told nothing. Every hook exits 0 and fails open. The module status/register.tsx draws the status band above the prompt and its Show panel for the sessions of this session's family; in a session that owns no record it draws nothing.",
   "hooks": {
     "SessionStart": [
       {
@@ -13,7 +13,7 @@
         ]
       },
       {
-        "matcher": "startup|resume|clear",
+        "matcher": "startup|resume|clear|compact",
         "hooks": [
           {
             "type": "command",
@@ -29,6 +29,17 @@
           {
             "type": "command",
             "command": "command -v bun >/dev/null 2>&1 && exec bun --env-file=/dev/null --config=/dev/null \"${CLAUDE_PLUGIN_ROOT}/hooks/session-record.ts\" || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v bun >/dev/null 2>&1 && exec bun --env-file=/dev/null --config=/dev/null \"${CLAUDE_PLUGIN_ROOT}/hooks/needs-you.ts\" || true",
             "timeout": 5
           }
         ]

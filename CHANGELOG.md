@@ -4,6 +4,42 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [orchestrator 0.9.0] - 2026-12-05
+
+### Added
+
+- **A session knows what the panel says about it.** Asked what it needs, a session marked
+  "needs you" used to have no idea: no hook told the model anything, and nothing ran after
+  a compaction. Now, at every start and after each compaction, the session is told the
+  panel's states and its own row. While its record is blocked, each prompt also carries
+  the reason it recorded and the `unblock` command. A session the orchestrator did not
+  start is told nothing, and pays one file check per prompt.
+
+### Changed
+
+- **A gone session shows no buttons and no red cross.** Gone means its process ended, which
+  is a finished session, not a failure. Its row draws no Jump, Show, Open or Message, and
+  its glyph is a dim `–`.
+- **Finished sessions fold into one line.** 5 minutes after a session is done or gone, its
+  row leaves the band and the list, and one closing line counts them: `(1 task done)`,
+  `(10 tasks done)`. A row never folds while it needs you, holds a shared environment, or
+  has a row still shown below it.
+
+### Fixed
+
+- **The first prompt reaches a herdr tab while the status band ticks.** The second stage
+  waited for the whole screen to stay unchanged for 2 s, which the band's seconds counter
+  never allows, so the prompt could wait many minutes. It now types once herdr (or the
+  tmux session file) has seen Claude Code at rest for 2 s and the input box is on screen.
+  A read that times out is retried instead of ending as `FAILED`. The log shows `STARTED`
+  and `WAITING <s>s: <why>` lines while the stage waits.
+- **A prompt cannot be typed twice.** One delivery runs per pane (a second one logs
+  `DUPLICATE`). To send a waiting prompt by hand, `ticket-window.ts --cancel-deliver <pane>`
+  stops the stage and says whether it already typed. `child-pane.ts prompt` exits 16 and 17
+  for those two cases.
+
+---
+
 ## [code-search 8.10.2] - 2026-12-05
 
 ### Fixed

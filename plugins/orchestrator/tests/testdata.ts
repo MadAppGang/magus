@@ -52,6 +52,7 @@ export function row(patch: Partial<OrchestratorRow> = {}): OrchestratorRow {
     progress: null, tasks: [], deps: [], holds: [], isSelf: false, adopted: false,
     target: { mux: "tmux", pane: "%702", window: "@12", session: "product" },
     labelTicket: null, mux: { kind: "tmux", nesting: null }, waitedOnBy: [],
+    ended: false, finishedAt: null,
     ...patch,
   };
 }

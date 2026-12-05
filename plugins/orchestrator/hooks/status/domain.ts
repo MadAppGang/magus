@@ -36,6 +36,14 @@ export const LIVE_RECHECK_MS = 10_000
  * Files whose time and size did not change are still not read.
  */
 export const RELIST_MS = 30_000
+/** A done or gone row is folded into the closing line this long after it finished. */
+export const FOLD_FINISHED_MS = 5 * 60_000
+
+/** The closing line: how many rows were folded. */
+export function foldedText(count: number): string {
+  return `(${count} ${count === 1 ? 'task' : 'tasks'} done)`
+}
+
 /** Below this many band columns a row keeps only its label, its status and Show. */
 export const NARROW_COLUMNS = 60
 
@@ -56,7 +64,7 @@ export const STATUS_GLYPH: Readonly<Record<'working' | 'idle' | 'waiting' | 'blo
   waiting: '◷',
   blocked: '■',
   done: '✓',
-  gone: '×',
+  gone: '–',
   unknown: '?',
 }
 

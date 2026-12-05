@@ -67,6 +67,8 @@
 //   13  the pane's state does not allow it; "status" says which (prompt's "unbound" also names the plugin)
 //   14  the layout left a pane outside the tab; layout.error names the command that puts it back
 //   15  layout: refused for panes the orchestrator did not open
+//   16  prompt: another delivery for that pane is running (outcome "duplicate"); nothing was typed
+//   17  prompt: the delivery was stopped by --cancel-deliver (outcome "cancelled"); nothing was typed
 
 import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -93,6 +95,8 @@ const EXIT_OVER_LIMIT = 12;
 const EXIT_STATE = 13;
 const EXIT_STRANDED = 14;
 const EXIT_REFUSED = 15;
+const EXIT_DUPLICATE = 16;
+const EXIT_CANCELLED = 17;
 
 const CHILD_LIMIT = 10;
 const LOCK_WAIT_MS = 120_000;
@@ -793,7 +797,18 @@ function awaitRest(s: Session, entry: PaneEntry): void {
   throw new CliExit(EXIT_TIMEOUT, `${pane} is still working`, { pane, status: "working" });
 }
 
-const DELIVERY_OUTCOMES: Readonly<Record<number, string>> = { 0: "sent", 4: "timeout", 5: "gone", 7: "untrusted", 8: "not-sent" };
+/** The delivery's exit codes. "duplicate" (another delivery holds the pane) and "cancelled" typed nothing. */
+const DELIVERY_OUTCOMES: Readonly<Record<number, string>> = {
+  0: "sent",
+  4: "timeout",
+  5: "gone",
+  7: "untrusted",
+  8: "not-sent",
+  9: "duplicate",
+  10: "cancelled",
+};
+/** This command's own exit for a delivery outcome: the delivery's 9 and 10 mean something else here. */
+const EXIT_OF_OUTCOME: Readonly<Record<string, number>> = { duplicate: EXIT_DUPLICATE, cancelled: EXIT_CANCELLED };
 
 /** Writes `text` to `path` only when nothing is there yet; false when the name is taken. */
 function createOnce(path: string, text: string): boolean {
@@ -889,7 +904,7 @@ function prompt(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "prompt" }>): 
   }
   const view: Record<string, unknown> = { pane, outcome, inInput, log, ...(briefPath !== null ? { brief: briefPath } : {}), ...(promptFileKept !== null ? { promptFileKept } : {}) };
   if (code !== 0) view.error = `the prompt was not delivered: ${outcome}`;
-  return { code, view };
+  return { code: EXIT_OF_OUTCOME[outcome] ?? code, view };
 }
 
 // --- send, trust, retype, read, list ------------------------------------------------------

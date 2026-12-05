@@ -53,6 +53,10 @@ for (const surface of SURFACES) {
     for (let t = 0; t < 12_000; t += 2000) await h.clock.advance(2000);
     const text = await textOf(band);
     expect(text).toContain("gone");
+    // REQ-5: the lead glyph for a departed session carries no failure colour.
+    const lead = (await band.findAll({ type: 'Text' })).find(node => node.text.trimStart().startsWith('–'));
+    expect(lead).toBeDefined();
+    expect(lead!.props.color).toBeUndefined();
     expect(text).not.toContain("replacement");
     expect(text).toContain("child-01");
     expect(text).not.toContain("other:@99");

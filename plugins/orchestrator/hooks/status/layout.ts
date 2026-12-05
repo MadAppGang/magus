@@ -4,6 +4,7 @@
 import type { OrchestratorRole, OrchestratorRow, OrchestratorScreenState, OrchestratorStatus, OrchestratorTask } from '../../types'
 import {
   BADGE_PAD,
+  FOLD_FINISHED_MS,
   GONE_SCREEN_NOTE,
   NARROW_COLUMNS,
   NEEDS_YOU_GLYPH,
@@ -14,6 +15,7 @@ import {
   SELF_SCREEN_NOTE,
   SHOW_ROWS,
   STATUS_GLYPH,
+  foldedText,
   statusWordOf,
 } from './domain'
 import type { OwnMux } from './mux'
@@ -47,17 +49,54 @@ export function clip(text: string, width: number): string {
 
 /**
  * Which buttons a row carries: Jump (a target, not self), Show (not self), Open (a ticket URL),
- * Msg (a name, not self). The person is already in the self session, so it gets only Open.
+ * Msg (a name, not self). The person is already in the self session, so it gets only Open. A
+ * row whose process ended (gone, or done and not live) carries none: there is nothing to jump
+ * to, show or message.
  */
 export type RowActions = { jump: boolean; show: boolean; open: boolean; msg: boolean }
 
 export function actionsOf(row: OrchestratorRow): RowActions {
+  if (row.ended || row.status === 'gone') return { jump: false, show: false, open: false, msg: false }
   return {
     jump: row.target !== null && !row.isSelf,
     show: !row.isSelf,
     open: row.ticket?.url != null,
     msg: row.name !== null && !row.isSelf,
   }
+}
+
+// ── folding ───────────────────────────────────────────────────────────────────
+
+export type Folded = { shown: OrchestratorRow[]; folded: number }
+
+/** True when the row itself may fold: finished long enough ago, not self, not needing the user, holding nothing. */
+function mayFold(row: OrchestratorRow, now: number): boolean {
+  if (row.isSelf || row.needsYou || row.holds.length > 0) return false
+  if (row.status !== 'done' && row.status !== 'gone') return false
+  const at = row.finishedAt ?? null
+  return at !== null && now - at >= FOLD_FINISHED_MS
+}
+
+/**
+ * A row folds when its finishedAt is at least FOLD_FINISHED_MS before now, it is not self, it
+ * does not need the user, it holds nothing, and every row drawn below it in the tree folds too
+ * (a live child keeps its gone parent, so indentation still reads as the tree). Order is kept.
+ */
+export function foldFinished(rows: readonly OrchestratorRow[], now: number): Folded {
+  const keep: boolean[] = new Array<boolean>(rows.length).fill(false)
+  // keptBelow[d]: walking up, a kept row deeper than d has been seen since the last row at depth <= d,
+  // so the next row up at depth d has a kept descendant
+  const keptBelow: boolean[] = []
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!
+    const depth = Math.max(0, Math.floor(row.depth))
+    keep[i] = keptBelow[depth] === true || !mayFold(row, now)
+    // this row ends the runs at its depth and deeper; a kept row marks every shallower depth
+    keptBelow.length = depth
+    if (keep[i]) for (let d = 0; d < depth; d++) keptBelow[d] = true
+  }
+  const shown = rows.filter((_, i) => keep[i])
+  return { shown, folded: rows.length - shown.length }
 }
 
 /** The text a Msg press puts in the prompt box. */
@@ -133,6 +172,11 @@ export type BandModel = {
   more: number
   /** true when the band has one row only: More then sits on the header */
   moreInHeader: boolean
+  /**
+   * the closing line (`foldedText`) for the rows folded away: drawn on its own line after the
+   * rows, or after `+N more` on the more line; null when none folded, or when More sits on the header
+   */
+  folded: string | null
 }
 
 /** The status word and its age, as the badge shows them: `needs you 4m` while the row needs the user. */
@@ -308,7 +352,9 @@ export function bandHeader(rows: readonly OrchestratorRow[], unreadable: string 
 /**
  * The band: the header, one line per session that fits, and when some do not, a `+N more`
  * line whose More opens the panel's session list. With room for one row only, More sits on
- * the header. Null when there is no row.
+ * the header. Rows that finished long enough ago fold (`foldFinished`) into one closing line,
+ * which takes a row of its own while every shown row fits, else ends the more line; the header
+ * counts only the shown rows. Null when there is no row.
  */
 export function bandModel(
   rows: readonly OrchestratorRow[],
@@ -319,14 +365,17 @@ export function bandModel(
   unreadable: string | null = null,
 ): BandModel | null {
   if (rows.length === 0) return null
-  const needYou = rows.filter(r => r.needsYou).length
-  const fitsAll = rows.length <= maxRows - 1
-  const room = fitsAll ? rows.length : Math.max(0, maxRows - 2)
-  const drawn = pickRows(rows, room).map(r => bandRow(r, now))
-  const more = rows.length - drawn.length
-  const plan = planCells(drawn.length > 0 ? drawn : rows.map(r => bandRow(r, now)), bodyColumns)
+  const { shown, folded } = foldFinished(rows, now)
+  const closing = folded > 0 ? foldedText(folded) : null
+  const needYou = shown.filter(r => r.needsYou).length
+  const fitsAll = shown.length <= maxRows - 1 - (closing !== null ? 1 : 0)
+  const room = fitsAll ? shown.length : Math.max(0, maxRows - 2)
+  const drawn = pickRows(shown, room).map(r => bandRow(r, now))
+  const more = shown.length - drawn.length
+  const moreInHeader = more > 0 && maxRows < 2
+  const plan = planCells(drawn.length > 0 ? drawn : shown.map(r => bandRow(r, now)), bodyColumns)
   return {
-    header: bandHeader(rows, unreadable),
+    header: bandHeader(shown, unreadable),
     headerTone: unreadable !== null ? 'error' : needYou > 0 ? 'attention' : 'plain',
     needYou,
     panelOpen,
@@ -338,7 +387,9 @@ export function bandModel(
       ...([...r.statusText].length + BADGE_PAD > plan.status ? { age: '', statusText: r.statusWord } : {}),
     })),
     more,
-    moreInHeader: more > 0 && maxRows < 2,
+    moreInHeader,
+    // with no more line and no room of its own, the closing line is left out; the list shows it
+    folded: closing !== null && !moreInHeader && (fitsAll || more > 0) ? closing : null,
   }
 }
 
@@ -392,6 +443,8 @@ export type ListModel = {
   pages: number
   prev: boolean
   next: boolean
+  /** the closing line (`foldedText`) for the rows folded away, on the last page only; null otherwise */
+  folded: string | null
 }
 
 function listLead(row: OrchestratorRow): string {
@@ -435,22 +488,27 @@ export function listPageSize(fit: PanelFit): number {
 
 /**
  * The session list: every family session, one line each, in band order, paged to the pane.
- * Each line leaves room on its right for its buttons.
+ * Each line leaves room on its right for its buttons. Rows that finished long enough ago fold
+ * (`foldFinished`) into one closing line, the last line of the last page; the pages count it
+ * and the title counts only the shown rows.
  */
 export function listModel(rows: readonly OrchestratorRow[], fit: PanelFit, page: number, now: number): ListModel {
+  const { shown, folded } = foldFinished(rows, now)
+  const closing = folded > 0 ? foldedText(folded) : null
   const size = listPageSize(fit)
-  const pages = Math.max(1, Math.ceil(rows.length / size))
+  const pages = Math.max(1, Math.ceil((shown.length + (closing !== null ? 1 : 0)) / size))
   const p = Math.min(Math.max(0, Math.floor(page)), pages - 1)
   const buttons = BUTTON_CELLS.show + BUTTON_CELLS.jump + BUTTON_CELLS.open + BUTTON_CELLS.msg + 4
   const width = Math.max(10, fit.columns - buttons)
   return {
     kind: 'list',
-    title: `orchestrator · ${rows.length} ${rows.length === 1 ? 'session' : 'sessions'}${pages > 1 ? ` · page ${p + 1}/${pages}` : ''}`,
-    lines: rows.slice(p * size, (p + 1) * size).map(r => listLine(r, now, width)),
+    title: `orchestrator · ${shown.length} ${shown.length === 1 ? 'session' : 'sessions'}${pages > 1 ? ` · page ${p + 1}/${pages}` : ''}`,
+    lines: shown.slice(p * size, (p + 1) * size).map(r => listLine(r, now, width)),
     page: p,
     pages,
     prev: p > 0,
     next: p < pages - 1,
+    folded: p === pages - 1 ? closing : null,
   }
 }
 

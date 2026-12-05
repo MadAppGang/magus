@@ -118,6 +118,13 @@ export type OrchestratorRow = {
   mux: OrchestratorMux | null
   /** the sessions whose open session dependency names this one in their own scope (product or family) */
   waitedOnBy: OrchestratorWaiter[]
+  /** The session's process is known to have ended: status gone, or done with no live process. */
+  ended: boolean
+  /**
+   * When the row finished, for folding: done → doneAt; gone → when the band first saw it end;
+   * null while it is unfinished, and while its record is blocked
+   */
+  finishedAt: number | null
 }
 
 /** Every row of this session's family (the tree rule), not cut to what the band fits. */

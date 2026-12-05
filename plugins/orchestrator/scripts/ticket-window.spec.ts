@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { managerSpace, mutateSim, until, json, type ManagerSpace } from "./lib/child-process-testdata";
 import { collect, runBun, spawnBun } from "./lib/process-testdata";
 import { lockPathFor } from "./lib/window";
+import { simAgentScreen } from "./lib/testdata/herdr-sim";
+import { deliveryPaths } from "./lib/deliver-core.ts";
 const contexts: ManagerSpace[] = [];
 const space = async () => { const c = await managerSpace(); contexts.push(c); return c; };
 afterEach(async () => { for (const c of contexts.splice(0)) await c.cleanup(); });
@@ -72,8 +74,8 @@ test("[REQ-425] TEST-2602 a failed pane witness prevents even the launch line an
   expect(existsSync(lockPathFor(c.s.ctx.stateDir, c.dir))).toBe(false);
 }, 15_000);
 // Delivery waits out a settle, the Enter delay and the post-Enter pause, so it needs more than runBun's default cap.
-const deliver = (c: ManagerSpace, pane: string, prompt: string) =>
-  collect(spawnBun(c.s, "scripts/ticket-window.ts", ["--deliver-to", pane, "--mux", "herdr", "--prompt", prompt], c.s.env), "", 25_000);
+const deliver = (c: ManagerSpace, pane: string, prompt: string, cap = 25_000) =>
+  collect(spawnBun(c.s, "scripts/ticket-window.ts", ["--deliver-to", pane, "--mux", "herdr", "--prompt", prompt], c.s.env), "", cap);
 const windowLog = (c: ManagerSpace) => readFileSync(join(c.s.ctx.stateDir, "ticket-window.log"), "utf8");
 const enters = (c: ManagerSpace, pane: string) => c.s.calls().filter(a => a[0] === "pane" && a[1] === "send-keys" && a[2] === pane && a[3] === "enter");
 test("deliver logs SENT when the session starts working on the prompt", async () => {
@@ -85,22 +87,19 @@ test("deliver logs SENT when the session starts working on the prompt", async ()
   expect(enters(c, e.pane)).toHaveLength(1);
 }, 30_000);
 test("deliver types nothing into a session that started working after it was ready, and stops as TIMEOUT", async () => {
-  const c = await space(), e = c.seed();
-  const atRest = JSON.stringify({ id: "cli:agent:wait", result: { type: "agent_info", agent: { pane_id: e.pane, agent: "claude", agent_status: "idle" } } });
-  const working = JSON.stringify({ error: { code: "timeout", message: "timed out waiting for agent status" }, id: "cli:agent:wait" });
-  // The ready check sees the session at rest; every wait after it finds it working.
-  mutateSim(c, s => { s.responses = [
-    { argv: ["agent", "wait", e.pane], times: 1, stdout: atRest },
-    { argv: ["agent", "wait", e.pane], times: 10, exitCode: 1, stderr: working },
-  ]; });
-  const r = await deliver(c, e.pane, "report the result");
+  const c = await space(), e = c.seed({ agentStatus: 'working' });
+  // Readiness samples report rest; the final, longer wait sees the actual busy pane.
+  const atRest = JSON.stringify({ id: 'cli:agent:wait', result: { type: 'agent_info', agent: { pane_id: e.pane, agent: 'claude', agent_status: 'idle' } } });
+  mutateSim(c, s => { s.responses = [{ argv: ['agent', 'wait', e.pane, '--until', 'idle', '--until', 'done', '--timeout', '500'], times: 100, stdout: atRest }]; });
+  const r = await deliver(c, e.pane, "report the result", 45_000);
   expect(r.code).toBe(4);
   expect(c.s.calls().filter(a => ["send-text", "send-keys"].includes(a[1]!))).toEqual([]);
   expect(windowLog(c)).toContain(`${e.pane} TIMEOUT`);
   expect(windowLog(c)).toContain("not typed: report the result");
   const waits = c.s.calls().filter(a => a[0] === "agent" && a[1] === "wait");
+  expect(waits.some(args => args[args.indexOf("--timeout") + 1] === "500")).toBe(true);
   expect(waits.at(-1)).toEqual(expect.arrayContaining(["--until", "idle", "done"]));
-}, 30_000);
+}, 50_000);
 test("deliver never counts a turn that finished while it waited to type as the prompt landing", async () => {
   // Working when sampled, done once the wait before typing is over; every typed copy is lost.
   const c = await space(), e = c.seed({ agentStatus: "working", statusSequence: ["done"], dropSendTexts: 2 });
@@ -122,3 +121,82 @@ test("deliver presses a second Enter when the prompt stays in the input box", as
   expect(c.s.calls().filter(a => a[1] === "send-text")).toHaveLength(1);
   expect(enters(c, e.pane)).toHaveLength(2);
 }, 30_000);
+
+const writes = (c: ManagerSpace) => c.s.calls().filter(a => a[1] === 'send-text');
+const cancel = (c: ManagerSpace, pane: string) => runBun(c.s, 'scripts/ticket-window.ts', ['--cancel-deliver', pane]);
+const waitLog = (c: ManagerSpace, fragment: string, cap: number) => until(() => existsSync(join(c.s.ctx.stateDir, 'ticket-window.log')) && windowLog(c).includes(fragment), cap);
+
+test('REQ-10: an idle pane with a ticking band receives the first prompt exactly once within the cap', async () => {
+  const c = await space();
+  const screens = Array.from({ length: 120 }, (_, i) => simAgentScreen('orchestrator · 1 session\n○ api-manager  idle ' + i + 's'));
+  const { pane } = c.seed({ screens });
+  const result = await deliver(c, pane, 'check the band');
+  expect(result.code).toBe(0);
+  expect(windowLog(c)).toContain(pane + ' SENT: check the band');
+  expect(writes(c)).toEqual([['pane', 'send-text', pane, 'check the band']]);
+}, 30000);
+
+test('REQ-10: delivery retries a transient screen read and sends once after recovery', async () => {
+  const c = await space(), { pane } = c.seed();
+  const argv = ['agent', 'read', pane];
+  mutateSim(c, s => { s.responses = [{ argv, times: 3, exitCode: 1, stderr: JSON.stringify({ error: { code: 'timeout', message: 'could not read ' + pane + ': timed out' } }) }]; });
+  const result = await deliver(c, pane, 'after retry');
+  expect(result.code).toBe(0);
+  expect(c.s.calls().filter(a => argv.every((word, i) => a[i] === word)).length).toBeGreaterThan(3);
+  expect(windowLog(c)).toContain(pane + ' SENT: after retry');
+  expect(windowLog(c)).not.toContain(pane + ' FAILED');
+  expect(writes(c)).toEqual([['pane', 'send-text', pane, 'after retry']]);
+}, 30000);
+
+test('REQ-12: a second stage on the same pane exits 9 while the first still sends exactly once', async () => {
+  const c = await space(), { pane } = c.seed();
+  const paths = deliveryPaths(c.s.ctx.stateDir, pane);
+  const [first, second] = await Promise.all([deliver(c, pane, 'first copy'), (async () => {
+    await until(() => existsSync(paths.lock) && existsSync(paths.state));
+    return deliver(c, pane, 'second copy');
+  })()]);
+  expect(first.code).toBe(0); expect(second.code).toBe(9);
+  expect(windowLog(c)).toContain(pane + ' DUPLICATE');
+  expect(windowLog(c)).toContain(pane + ' SENT: first copy');
+  expect(writes(c)).toEqual([['pane', 'send-text', pane, 'first copy']]);
+}, 30000);
+
+test('REQ-11, REQ-14: progress explains a busy pane; cancellation stops it before any input', async () => {
+  const c = await space(), { pane } = c.seed({ agentStatus: 'working' });
+  const paths = deliveryPaths(c.s.ctx.stateDir, pane);
+  const [stage, reply] = await Promise.all([deliver(c, pane, 'never type this'), (async () => {
+    await waitLog(c, pane + ' WAITING', 18000);
+    return cancel(c, pane);
+  })()]);
+  expect(reply.code).toBe(0);
+  expect(json(reply)).toMatchObject({ pane, cancelled: true, typed: false });
+  expect(stage.code).toBe(10);
+  const log = windowLog(c);
+  expect(log).toContain(pane + ' STARTED');
+  expect(log).toMatch(/WAITING \d+s: Claude Code is working/);
+  expect(log.indexOf(pane + ' STARTED')).toBeLessThan(log.indexOf(pane + ' WAITING'));
+  expect(log).toContain(pane + ' CANCELLED');
+  expect(c.s.calls().filter(a => ['send-text', 'send-keys'].includes(a[1]!))).toEqual([]);
+  expect(existsSync(paths.lock)).toBe(false); expect(existsSync(paths.cancel)).toBe(false);
+  const again = await cancel(c, pane);
+  expect(again.code).toBe(0); expect(json(again)).toMatchObject({ pane, running: false });
+}, 30000);
+
+test('REQ-14: cancel on a pane without a delivery is a no-op; extra flags are refused', async () => {
+  const c = await space(), { pane } = c.seed();
+  const reply = await cancel(c, pane);
+  expect(reply.code).toBe(0); expect(json(reply)).toMatchObject({ pane, running: false, last: null });
+  const invalid = await runBun(c.s, 'scripts/ticket-window.ts', ['--cancel-deliver', pane, '--prompt', 'unexpected']);
+  expect(invalid.code).toBe(1); expect(writes(c)).toEqual([]);
+});
+
+test('REQ-10: an unreadable pane witness is retried rather than mistaken for a gone pane', async () => {
+  const c = await space(), { pane, terminal } = c.seed();
+  const argv = ['pane', 'get', pane];
+  mutateSim(c, s => { s.responses = [{ argv, times: 3, exitCode: 1, stderr: JSON.stringify({ error: { code: 'timeout', message: 'timed out' } }) }]; });
+  const result = await collect(spawnBun(c.s, 'scripts/ticket-window.ts', ['--deliver-to', pane, '--mux', 'herdr', '--expect-witness', terminal, '--prompt', 'after pane check']), '', 25_000);
+  expect(result.code).toBe(0);
+  expect(c.s.calls().filter(a => argv.every((word, i) => a[i] === word)).length).toBeGreaterThan(3);
+  expect(windowLog(c)).toContain(pane + ' SENT: after pane check');
+  expect(writes(c)).toEqual([['pane', 'send-text', pane, 'after pane check']]);
+}, 30000);

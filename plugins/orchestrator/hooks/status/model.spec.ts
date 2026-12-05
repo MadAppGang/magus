@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   pathsOf, keyOfFileName, SESSION_FILE_RE, parseSessionFile, parseRecords, familyTree,
   visibleKeys, orphansOf, pidsToCheck, hasIncarnation, livenessOf, isStale,
-  sessionActivity, statusOf, sessionResolver, mergeRows, isActive, sameRows, ticketLabel, psProblem,
+  trackGone, sessionActivity, statusOf, sessionResolver, mergeRows, isActive, sameRows, ticketLabel, psProblem,
   candidatesOf, type SessionFile, type Liveness,
 } from "./model";
 import { familyRootLookup } from "../../scripts/lib/state-core";
@@ -351,4 +351,35 @@ describe("ticket-first labels and the family's waits", () => {
     const lone = mergeRows({ selfKey: MANAGER, records: [record({ deps: [dep("missing")] })], live: new Map([[MANAGER, live()]]), known: true, now: NOW });
     expect(lone[0].deps[0]).toMatchObject({ open: true, problem: "not found", label: null });
   });
+});
+
+test('REQ-6: gone time is first observation of exit, or last update for a cold start', () => {
+  const recs = [manager(), child()];
+  const dead = { live: false, file: null };
+  const liveMap = new Map([[MANAGER, live()], [CHILD, dead]]);
+  const deadMap = new Map([[MANAGER, dead], [CHILD, dead]]);
+  let memo = trackGone({ goneSeen: new Map(), liveSeen: new Set() }, recs, liveMap, true, NOW);
+  expect(memo.liveSeen.has(MANAGER)).toBe(true);
+  expect(memo.goneSeen.get(CHILD)).toBe(recs[1]!.updatedAt);
+  memo = trackGone(memo, recs, deadMap, false, NOW + 10);
+  expect(memo.goneSeen.has(MANAGER)).toBe(false);
+  memo = trackGone(memo, recs, deadMap, true, NOW + 20);
+  expect(memo.goneSeen.get(MANAGER)).toBe(NOW + 20);
+  memo = trackGone(memo, recs, deadMap, true, NOW + 30);
+  expect(memo.goneSeen.get(MANAGER)).toBe(NOW + 20);
+  memo = trackGone(memo, [manager()], liveMap, true, NOW + 40);
+  expect(memo.goneSeen.size).toBe(0);
+  expect(memo.liveSeen.has(MANAGER)).toBe(true);
+});
+
+test('REQ-6: exit and explicit completion use different clocks, and blocked exits cannot fold', () => {
+  const merged = (r: OrchestratorRecord, isLive: boolean, known = true) => mergeRows({ selfKey: MANAGER,
+    records: [r], live: new Map([[MANAGER, isLive ? live() : { live: false, file: null }]]), known, now: NOW,
+    goneSeen: new Map([[MANAGER, NOW - 2000]]) })[0]!;
+  expect(merged(record(), false)).toMatchObject({ status: 'gone', ended: true, finishedAt: NOW - 2000 });
+  for (const running of [true, false]) expect(merged(record({ state: 'done', doneAt: NOW - 9000 }), running))
+    .toMatchObject({ status: 'done', ended: !running, finishedAt: NOW - 9000 });
+  expect(merged(record(), true)).toMatchObject({ ended: false, finishedAt: null });
+  expect(merged(record(), false, false)).toMatchObject({ ended: false, finishedAt: null });
+  expect(merged(record({ blocked: { reason: 'choose region', since: NOW } }), false)).toMatchObject({ ended: true, finishedAt: null });
 });

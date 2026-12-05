@@ -23,17 +23,22 @@ export type BandActions = RowActionsFns & {
   hide(): void
 }
 
-/** A status's theme colour; none for the quiet ones. */
+/** A status's theme colour; none for the quiet ones. Gone is a finished session, not a failure. */
 export function statusColor(status: OrchestratorStatus, needsYou: boolean): string | undefined {
   if (needsYou) return 'warning'
   switch (status) {
     case 'working':
       return 'success'
-    case 'gone':
-      return 'error'
     default:
       return undefined
   }
+}
+
+/** The props a row's lead (indent and glyph) is drawn with: its status colour, or dim while gone. */
+export function leadProps(status: OrchestratorStatus, needsYou: boolean): Record<string, unknown> {
+  const color = statusColor(status, needsYou)
+  if (color) return { color }
+  return status === 'gone' ? { dimColor: true } : {}
 }
 
 function cell(els: Els, key: string, width: number, text: string, props: Record<string, unknown> = {}): RenderElement {
@@ -47,8 +52,7 @@ function cell(els: Els, key: string, width: number, text: string, props: Record<
 
 function row(els: Els, r: BandRow, plan: CellPlan, actions: BandActions): RenderElement {
   const { Box, Text } = els
-  const color = statusColor(r.status, r.needsYou)
-  const tint = color ? { color } : {}
+  const tint = leadProps(r.status, r.needsYou)
   const lead = plan.indent > 0 ? `${r.indent}${r.glyph}` : r.glyph
   return (
     <Box key={`row:${r.key}`} flexDirection="row" gap={1}>
@@ -76,7 +80,10 @@ function headerColor(model: BandModel): { color?: string } {
   return model.headerTone === 'error' ? { color: 'error' } : model.headerTone === 'attention' ? { color: 'warning' } : {}
 }
 
-/** The band: the header (Hide while the pane is open), the rows that fit, and `+N more [More]`. */
+/**
+ * The band: the header (Hide while the pane is open), the rows that fit, and `+N more [More]`.
+ * The closing line for folded rows ends the more line when there is one, else follows the rows.
+ */
 export function bandTree(els: Els, model: BandModel, actions: BandActions): RenderElement {
   const { Box, Text } = els
   const moreButton = actionButton(els, 'more', 'More', 'primary', () => actions.more())
@@ -92,9 +99,12 @@ export function bandTree(els: Els, model: BandModel, actions: BandActions): Rend
       {model.rows.map(r => row(els, r, model.plan, actions))}
       {model.more > 0 && !model.moreInHeader && (
         <Box key="more" flexDirection="row" gap={1}>
-          <Text wrap="truncate-end" dimColor>{`  +${model.more} more`}</Text>
+          <Text wrap="truncate-end" dimColor>{`  +${model.more} more${model.folded !== null ? ` · ${model.folded}` : ''}`}</Text>
           <Box flexShrink={0}>{moreButton}</Box>
         </Box>
+      )}
+      {model.more === 0 && model.folded !== null && (
+        <Text key="folded" wrap="truncate-end" dimColor>{`  ${model.folded}`}</Text>
       )}
     </Box>
   ) as RenderElement

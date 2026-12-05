@@ -5,7 +5,7 @@
 import type { RenderElement } from 'claude-code'
 import { actionButton, actionButtonCell, type Els } from './action-button'
 import { BUTTON_CELLS, type ListModel, type SessionLine, type SessionModel } from './layout'
-import { statusColor, type RowActionsFns } from './band'
+import { leadProps, type RowActionsFns } from './band'
 import { roleBadge, statusBadge } from './badge'
 
 export type PanelActions = RowActionsFns & {
@@ -34,12 +34,11 @@ function listTree(els: Els, model: ListModel, actions: PanelActions): RenderElem
     <Box flexDirection="column">
       {headerRow(els, model.title, [actionButton(els, 'hide', 'Hide', 'secondary', () => actions.hide())])}
       {model.lines.map(l => {
-        const color = statusColor(l.status, l.needsYou)
         return (
           <Box key={`line:${l.key}`} flexDirection="row" gap={1}>
             <Box flexGrow={1} flexShrink={1}>
               <Text wrap="truncate-end">
-                <Text key="lead" wrap="truncate-end" {...(color ? { color } : {})} {...(l.isSelf ? { bold: true } : {})}>{l.lead}</Text>
+                <Text key="lead" wrap="truncate-end" {...leadProps(l.status, l.needsYou)} {...(l.isSelf ? { bold: true } : {})}>{l.lead}</Text>
                 <Text key="g1" wrap="truncate-end">{'  '}</Text>
                 {roleBadge(els, 'role', l.roleKind, l.role)}
                 <Text key="g2" wrap="truncate-end">{'  '}</Text>
@@ -54,6 +53,7 @@ function listTree(els: Els, model: ListModel, actions: PanelActions): RenderElem
           </Box>
         )
       })}
+      {model.folded !== null && <Text key="folded" wrap="truncate-end" dimColor>{`  ${model.folded}`}</Text>}
       {(model.prev || model.next) && (
         <Box key="pager" flexDirection="row" gap={1}>
           {model.prev && actionButton(els, 'prev', 'Prev', 'primary', () => actions.list(model.page - 1))}

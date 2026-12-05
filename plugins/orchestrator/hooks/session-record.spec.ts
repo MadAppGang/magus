@@ -13,6 +13,29 @@ afterEach(() => { for (const s of spaces.splice(0)) s.cleanup(); });
 const start = (s: Sandbox, id = SELF, source = "startup") => JSON.stringify({ session_id: id, hook_event_name: "SessionStart", source, cwd: s.root });
 const end = (s: Sandbox, id = SELF, reason = "other") => JSON.stringify({ session_id: id, hook_event_name: "SessionEnd", reason, cwd: s.root });
 
+function startContext(result: { code: number; stdout: string; stderr: string }): string {
+  expect(result.code).toBe(0);
+  expect(result.stderr).toBe('');
+  expect(result.stdout.trimEnd().split('\n')).toHaveLength(1);
+  const output = JSON.parse(result.stdout);
+  expect(output).toEqual({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: expect.stringContaining('Orchestrator panel') } });
+  return output.hookSpecificOutput.additionalContext;
+}
+
+test('REQ-3: compact restores only the owned block and does not bind or publish', async () => {
+  const s = space(); s.installHerdr();
+  Object.assign(s.env, { HERDR_ENV: '1', HERDR_PANE_ID: 'pane-a' });
+  s.identity(identity()); s.alias(SELF, MANAGER);
+  s.progress(progress({ blocked: { reason: 'select the staging region', since: Date.now() - 5000 } }));
+  const bytes = () => ['sessions', 'progress'].map(dir => readFileSync(join(s.ctx.stateDir, dir, MANAGER + '.json'), 'utf8'));
+  const before = bytes();
+  const brief = startContext(await runBun(s, 'hooks/session-record.ts', [], start(s, SELF, 'compact')));
+  for (const text of ['needs you', '"select the staging region"', 'gone: its process ended']) expect(brief).toContain(text);
+  expect(await runBun(s, 'hooks/session-record.ts', [], start(s, 'plain001', 'compact'))).toEqual({ code: 0, stdout: '', stderr: '' });
+  expect(bytes()).toEqual(before);
+  expect(s.calls()).toEqual([]);
+});
+
 describe("session-record process [R1.4–R1.5, R2.2–R2.3, R3.4; §4.5]", () => {
   test("[REQ-4, REQ-10, REQ-16] TEST-801 first claim bind uses the real ancestor and a nested inheritor gets no record or SessionEnd report", async () => {
     const s = space();
@@ -22,7 +45,7 @@ describe("session-record process [R1.4–R1.5, R2.2–R2.3, R3.4; §4.5]", () =>
     const a = await ancestor(s, SELF);
     try {
       const r = await a.run("hooks/session-record.ts", [], start(s), { ORCHESTRATOR_CLAIM: MANAGER, CLAUDE_PID: "1" });
-      expect(r).toEqual({ code: 0, stdout: "", stderr: "" });
+      startContext(r);
       expect(readIdentity(s.ctx, MANAGER)).toMatchObject({
         key: MANAGER, sessionId: SELF, pid: a.pid, procStart: a.procStart, cwd: s.root,
         herdr: { pane: "pane-a", tab: "tab-a", workspace: "workspace-a" },
@@ -51,7 +74,7 @@ describe("session-record process [R1.4–R1.5, R2.2–R2.3, R3.4; §4.5]", () =>
       s.progress(progress({ tasks: taskRows(), rev: 7 }));
       s.identity(identity({ key: CHILD, sessionId: "child001", role: "child", parent: MANAGER }));
       const bytes = readFileSync(join(s.ctx.stateDir, "progress", MANAGER + ".json"), "utf8");
-      expect(await a.run("hooks/session-record.ts", [], start(s, "clear001", "clear"), {}, "clear001")).toEqual({ code: 0, stdout: "", stderr: "" });
+      startContext(await a.run("hooks/session-record.ts", [], start(s, "clear001", "clear"), {}, "clear001"));
       expect(readIdentity(s.ctx, MANAGER)).toMatchObject({ key: MANAGER, sessionId: "clear001", previousIds: [SELF], pid: a.pid, procStart: a.procStart });
       expect(readIdentity(s.ctx, CHILD)?.parent).toBe(MANAGER);
       expect(ownedKey(s.ctx, SELF)).toBeNull();
@@ -72,7 +95,7 @@ describe("session-record process [R1.4–R1.5, R2.2–R2.3, R3.4; §4.5]", () =>
       expect(await b.run("hooks/session-record.ts", [], start(s, SELF, "resume"), {}, SELF)).toEqual({ code: 0, stdout: "", stderr: "" });
       expect(readFileSync(join(s.ctx.stateDir, "sessions", MANAGER + ".json"), "utf8")).toBe(before);
       await a.stop();
-      expect(await b.run("hooks/session-record.ts", [], start(s, SELF, "resume"), {}, SELF)).toEqual({ code: 0, stdout: "", stderr: "" });
+      startContext(await b.run("hooks/session-record.ts", [], start(s, SELF, "resume"), {}, SELF));
       expect(readIdentity(s.ctx, MANAGER)).toMatchObject({ sessionId: SELF, pid: b.pid, procStart: b.procStart, previousIds: [SELF, "clear001"] });
     } finally { await a.stop(); await b.stop(); }
   }, 30_000);
@@ -114,10 +137,10 @@ describe("session-record process [R1.4–R1.5, R2.2–R2.3, R3.4; §4.5]", () =>
     const a = await ancestor(s, SELF);
     try {
       const env = { ORCHESTRATOR_CLAIM: MANAGER, HERDR_ENV: "1", HERDR_PANE_ID: "pane-a", ORCHESTRATOR_MULTIPLEXER: "tmux" };
-      expect(await a.run("hooks/session-record.ts", [], start(s), env)).toEqual({ code: 0, stdout: "", stderr: "" });
+      startContext(await a.run("hooks/session-record.ts", [], start(s), env));
       expect(readIdentity(s.ctx, MANAGER)?.herdr).toBeNull();
       expect(s.reports()).toEqual([]);
-      expect(await a.run("hooks/session-record.ts", [], start(s), { ...env, ORCHESTRATOR_MULTIPLEXER: "herdr", QA_HERDR_EXIT: "1" })).toEqual({ code: 0, stdout: "", stderr: "" });
+      startContext(await a.run("hooks/session-record.ts", [], start(s), { ...env, ORCHESTRATOR_MULTIPLEXER: "herdr", QA_HERDR_EXIT: "1" }));
       expect(readIdentity(s.ctx, MANAGER)?.herdr?.pane).toBe("pane-a");
       expect(s.reports()).toHaveLength(1);
     } finally { await a.stop(); }
@@ -146,7 +169,7 @@ describe("background cleanup from SessionStart", () => {
     try {
       const started = performance.now();
       const r = await a.run("hooks/session-record.ts", [], start(s), { ORCHESTRATOR_CLAIM: MANAGER, ORCHESTRATOR_CLEANUP: "" });
-      expect(r).toEqual({ code: 0, stdout: "", stderr: "" });
+      startContext(r);
       expect(performance.now() - started).toBeLessThan(3000);
       expect(ownedKey(s.ctx, SELF)).toBe(MANAGER);
       expect(await waitFor(() => existsSync(cleanupStampPath(s.ctx)) && !existsSync(cleanupLockPath(s.ctx)), 15_000)).toBe(true);
@@ -175,7 +198,7 @@ describe("background cleanup from SessionStart", () => {
     const a = await ancestor(s, SELF);
     try {
       const r = await a.run("hooks/session-record.ts", [], start(s), { ORCHESTRATOR_CLAIM: MANAGER, ORCHESTRATOR_CLEANUP: "off" });
-      expect(r).toEqual({ code: 0, stdout: "", stderr: "" });
+      startContext(r);
       expect(ownedKey(s.ctx, SELF)).toBe(MANAGER);
       expect(await waitFor(() => existsSync(cleanupStampPath(s.ctx)), 1500)).toBe(false);
     } finally { await a.stop(); }

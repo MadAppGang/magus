@@ -75,8 +75,11 @@ The tracker, its four actions and the script below are specified in the "Tracker
    starts Claude Code in a new worktree. The call first waits, up to 16 minutes, while another
    start in the same checkout holds the lock, and returns once the window is open. A detached
    second stage waits for Claude Code to come up, releases the lock, types the prompt, and
-   logs `SENT`, `TIMEOUT`, `GONE` or `UNTRUSTED` to the launcher's log in its state directory
-   (`$ORCHESTRATOR_STATE_DIR`, else `~/.claude/orchestrator/`).
+   logs `STARTED`, then `WAITING` lines while it waits, then one outcome (`SENT`, `TIMEOUT`,
+   `GONE`, `UNTRUSTED`, `FAILED`, `DUPLICATE` or `CANCELLED`) to the launcher's log in its state
+   directory (`$ORCHESTRATOR_STATE_DIR`, else `~/.claude/orchestrator/`). To send the prompt by
+   hand instead, run `ticket-window.ts --cancel-deliver <pane>` first and follow its answer;
+   never kill the second stage.
 
    Pass `--model <id>` or `--effort <level>` only when the user asks for one for this
    ticket.

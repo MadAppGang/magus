@@ -414,6 +414,54 @@ export type MergeInput = {
    * `records` when absent.
    */
   rootOf?: (key: string) => string
+  /** When the band first saw each record end (`trackGone`); a gone row missing here has no finishedAt */
+  goneSeen?: ReadonlyMap<string, number>
+}
+
+/** When this band first saw each record end. */
+export type GoneMemo = { goneSeen: Map<string, number>; liveSeen: Set<string> }
+
+/**
+ * For each record with readable liveness (a key in `live`): live → in liveSeen, out of
+ * goneSeen. Not live and not in goneSeen → goneSeen gets `now` when it was in liveSeen (this
+ * band saw it end), else `record.updatedAt` (it ended before this band started; its last write
+ * is the best bound). `known: false` changes nothing. Keys of records no longer read are
+ * dropped. Returns a new memo; `prev` is not changed.
+ */
+export function trackGone(
+  prev: GoneMemo,
+  records: readonly OrchestratorRecord[],
+  live: ReadonlyMap<string, Liveness>,
+  known: boolean,
+  now: number,
+): GoneMemo {
+  const read = new Set(records.map(r => r.key))
+  const goneSeen = new Map([...prev.goneSeen].filter(([k]) => read.has(k)))
+  const liveSeen = new Set([...prev.liveSeen].filter(k => read.has(k)))
+  if (!known) return { goneSeen, liveSeen }
+  for (const r of records) {
+    const l = live.get(r.key)
+    if (l === undefined) continue
+    if (l.live) {
+      liveSeen.add(r.key)
+      goneSeen.delete(r.key)
+    } else if (!goneSeen.has(r.key)) {
+      goneSeen.set(r.key, liveSeen.has(r.key) ? now : r.updatedAt)
+    }
+  }
+  return { goneSeen, liveSeen }
+}
+
+/**
+ * When a row finished, for folding: a done row at its record's doneAt, a gone row when the
+ * band first saw it end; null for anything else, and for a record still blocked, which has
+ * not finished with the user.
+ */
+function finishedAtOf(r: OrchestratorRecord, status: OrchestratorStatus, goneSeen: ReadonlyMap<string, number> | undefined): number | null {
+  if (r.blocked !== null) return null
+  if (status === 'done') return r.doneAt
+  if (status === 'gone') return goneSeen?.get(r.key) ?? null
+  return null
 }
 
 /**
@@ -490,6 +538,8 @@ export function mergeRows(input: MergeInput): OrchestratorRow[] {
       target,
       mux: r.mux,
       waitedOnBy: waiters.get(r.key) ?? [],
+      ended: known && !live.live,
+      finishedAt: finishedAtOf(r, view.status, input.goneSeen),
     }
     return [row]
   })

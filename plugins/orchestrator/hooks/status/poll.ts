@@ -44,6 +44,8 @@ import {
   psProblem,
   progressPathOf,
   sameRows,
+  trackGone,
+  type GoneMemo,
   type Liveness,
   type Paths,
   type RecordFiles,
@@ -57,6 +59,8 @@ import { sameProcess } from '../../scripts/lib/state-core'
 type Phase = 'idle' | 'scheduled' | 'running'
 /** gen: the number of the one scheduled tick that may run; an earlier one fires as a no-op. */
 const loop: { phase: Phase; rerun: boolean; failures: number; gen: number } = { phase: 'idle', rerun: false, failures: 0, gen: 0 }
+/** When this band first saw each record of the family end: what a gone row's fold counts from. */
+let goneMemo: GoneMemo = { goneSeen: new Map(), liveSeen: new Set() }
 /** The capture loop: its generation (a stop or a restart bumps it) and whether one is pending. */
 const capture: { gen: number; live: boolean } = { gen: 0, live: false }
 /**
@@ -265,7 +269,8 @@ async function familyRows(host: Host, paths: Paths, selfKey: string, now: number
   const rootOf = familyRootLookup(parentLookup(records))
   const candidates = candidatesOf(selfKey, records, rootOf)
   const { live, known, unreadable } = await livenessAll(host, paths, candidates, now)
-  return { rows: mergeRows({ selfKey, records: candidates, live, known, now, rootOf }), unreadable }
+  goneMemo = trackGone(goneMemo, candidates, live, known, now)
+  return { rows: mergeRows({ selfKey, records: candidates, live, known, now, rootOf, goneSeen: goneMemo.goneSeen }), unreadable }
 }
 
 /** One tick; then the next is scheduled by what it found. */
