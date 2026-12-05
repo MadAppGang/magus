@@ -1,6 +1,6 @@
 {
   "name": "terminal",
-  "version": "5.9.1",
+  "version": "5.9.2",
   "description": "Slot-addressed terminal control over tmux or herdr. Runs interactive commands, dev servers, test watchers, CI waiters, REPLs and TUI apps in numbered helper slots — beside the user, in a window of their own, or isolated from view — that the server places and owns, so an agent never holds a pane id.",
   "author": {
     "name": "Jack Rudenko",
@@ -154,14 +154,14 @@
           {
             "via": "release",
             "repo": "MadAppGang/tmux-mcp",
-            "tag": "v2.4.0",
+            "tag": "v2.4.2",
             "asset": "tmux-mcp_{os}_{arch}.tar.gz",
             "binary": "tmux-mcp",
             "sha256": {
-              "darwin_amd64": "b6648e6456eba59e4fadc383cb72049c4c0fda1b9874d6a4c5c5014fe8a96922",
-              "darwin_arm64": "597675a65370fd2cf9f75c5d59dd47ad42c1a0cf0c16050b11bffa2053e21897",
-              "linux_amd64": "bd3e5084e8ef34f36baa81f1028882d098bac959caf61a69e40347d29516a5ce",
-              "linux_arm64": "1674a59bf79e3e81c9968dd62edd97b5698f7359f0c378e58634994df68e54c9"
+              "darwin_amd64": "ca688bd0480ef034178214ce1d8448f2a355729e98a3b275629df3aa77d89793",
+              "darwin_arm64": "a2ae2c747aa0e0cbfc39830ff454e3302cd3ed18144b5d1e9437f6af03fd7cb3",
+              "linux_amd64": "0d469ec3d3b38b4467f9fefd7a1901199c84934c82f74baee509451a7b7d0d37",
+              "linux_arm64": "b90ef256a8767300fa2d13d2244fa5ad82fb8c446479aaa2b40517ef52759037"
             }
           }
         ]

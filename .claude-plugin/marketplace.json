@@ -870,7 +870,7 @@
       "name": "terminal",
       "source": "./plugins/terminal",
       "description": "Slot-addressed terminal control over tmux or herdr. Runs interactive commands, dev servers, test watchers, CI waiters, REPLs and TUI apps in numbered helper slots \u2014 beside the user, in a window of their own, or isolated from view \u2014 that the server places and owns, so an agent never holds a pane id.",
-      "version": "5.9.1",
+      "version": "5.9.2",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -888,6 +888,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "5.9.2",
+          "date": "2026-12-06",
+          "kinds": [
+            "Fixed"
+          ],
+          "summary": "The terminal plugin installs tmux-mcp 2.4.2"
+        },
         {
           "version": "5.9.1",
           "date": "2026-12-05",
@@ -921,14 +929,6 @@
             "Changed"
           ],
           "summary": "The tui-navigator agent gets every tool of its session, MCP tools included"
-        },
-        {
-          "version": "5.6.2",
-          "date": "2026-11-19",
-          "kinds": [
-            "Fixed"
-          ],
-          "summary": "The pane-safety hook guards herdr too"
         }
       ]
     },

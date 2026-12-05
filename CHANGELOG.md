@@ -4,6 +4,23 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [terminal 5.9.2] - 2026-12-06
+
+### Fixed
+
+- **The terminal plugin installs tmux-mcp 2.4.2.** On a new fish slot, a command's
+  output no longer starts with the prompt and the command line, with `totalLines` null
+  and a false note that the start of the output left the history; this happened when
+  fish had not drawn its first prompt before the command was typed. A command in a slot
+  whose shell hook works is never typed inside the old wrapper because of a timing miss:
+  the server samples the shell's input state again within the call's deadline, and types
+  nothing and fails if it never settles. A shell whose hook did not install, or that reads
+  with its line editor off, still runs the command inside the wrapper, and the result now
+  carries a note saying why. A command that cannot be typed as it is, such as a multi-line
+  one, also still runs inside the wrapper.
+
+---
+
 ## [orchestrator 0.9.0] - 2026-12-05
 
 ### Added
