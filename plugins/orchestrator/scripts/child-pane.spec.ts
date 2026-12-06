@@ -737,11 +737,12 @@ test("[REQ-424] TEST-2716 prompt waits through working until idle/done, and work
   expect(r.code).toBe(0);
   const calls = c.s.calls(), wait = calls.findIndex(a => a[0] === "agent" && a[1] === "wait" && a.includes("idle") && a.includes("done"));
   expect(wait).toBeGreaterThanOrEqual(0); expect(wait).toBeLessThan(calls.findIndex(a => a[1] === "send-text"));
-  editChild(c, e.pane, { agentStatus: "working", statusSequence: [] });
+  // The screen shows the turn running, so it cannot override the busy state; the wait runs its full 60 s.
+  editChild(c, e.pane, { agentStatus: "working", statusSequence: [], screens: [simAgentScreen("esc to interrupt")] });
   const before = c.s.calls().filter(a => a[1] === "send-text").length;
   error(await c.run(["prompt", "--pane", e.pane, "--prompt-file", c.promptFile("try later")]), 4, "working");
   expect(c.s.calls().filter(a => a[1] === "send-text")).toHaveLength(before);
-}, 30_000);
+}, 120_000);
 test("[REQ-424, REQ-435] TEST-2717 a done child accepts a prompt and landing waits for working, never already-done", async () => {
   const c = await space(), e = c.seed({ agentStatus: "done" });
   const r = await c.run(["prompt", "--pane", e.pane, "--prompt-file", c.promptFile("report")]);

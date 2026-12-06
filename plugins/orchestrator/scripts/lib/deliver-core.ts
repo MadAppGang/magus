@@ -1,5 +1,7 @@
-// The decisions of the prompt delivery (ticket-window.ts's second stage), with
-// no IO and no clock: when Claude Code in a pane counts as ready for the prompt,
+// The decisions of the prompt delivery (ticket-window.ts's second stage, and
+// child-pane.ts's wait for a child at rest), with no IO and no clock: when
+// Claude Code in a pane counts as ready for the prompt, whether its input box
+// holds the whole typed line,
 // when a progress line is due, where a pane's delivery files live, and what
 // `--cancel-deliver` answers from a stage's final record.
 //
@@ -8,6 +10,12 @@
 // come. The agent state the multiplexer reports is the gate instead: at rest
 // (idle or done) for READY_SETTLE_MS with no other state seen in between, and
 // Claude Code's input box among the last lines of the screen.
+//
+// A detector can stay on "working" after Claude Code has finished, so the
+// screen may override it, and only it: an agent reported working for
+// OVERRIDE_WORKING_MS whose screen tail has shown an empty input box and no
+// "esc to interrupt" line on OVERRIDE_READS reads spanning OVERRIDE_SPAN_MS is
+// ready too. "blocked" (a question or a permission dialog) is never ready.
 
 import { join } from "node:path";
 
@@ -27,21 +35,39 @@ export const CANCEL_WAIT_MS = 45_000;
 /** How many trailing screen lines the input box is looked for in. */
 export const INPUT_TAIL_LINES = 12;
 
+/** A screen override needs the agent reported working for at least this long, */
+export const OVERRIDE_WORKING_MS = 10_000;
+/** and at least this many consecutive reads showing an idle input box, */
+export const OVERRIDE_READS = 3;
+/** spanning at least this long. */
+export const OVERRIDE_SPAN_MS = 5_000;
+
 /** The glyph Claude Code draws at the start of its input box. */
 const INPUT_GLYPH = "❯";
+/** The hint Claude Code shows while a turn runs. */
+const BUSY_HINT = /esc to interrupt/i;
 
 // --- readiness ----------------------------------------------------------------------
 
-/** One agent-state sample, from io.agentWait(pane, ["idle","done"], READY_POLL_MS). */
-export type RestSample = "at-rest" | "working" | "no-agent" | "no-answer";
+/**
+ * One agent-state sample, from io.agentWait(pane, ["idle","done"], poll) and,
+ * when that timed out, the status the multiplexer reports. "not-at-rest" is a
+ * status other than working or blocked: starting, unknown, or none given.
+ */
+export type RestSample = "at-rest" | "working" | "blocked" | "not-at-rest" | "no-agent" | "no-answer";
 
-/** The sample an agentWait outcome stands for. A gone pane never reaches here: the caller stops on it. */
-export function restSampleOf(outcome: "reached" | "timeout" | "no-agent" | "failed"): RestSample {
+/**
+ * The sample an agentWait outcome stands for. A gone pane never reaches here:
+ * the caller stops on it. `status` is the status reported after a timeout;
+ * a timeout read without one counts as working.
+ */
+export function restSampleOf(outcome: "reached" | "timeout" | "no-agent" | "failed", status?: string | null): RestSample {
   switch (outcome) {
     case "reached":
       return "at-rest";
     case "timeout":
-      return "working";
+      if (status === undefined || status === "working") return "working";
+      return status === "blocked" ? "blocked" : "not-at-rest";
     case "no-agent":
       return "no-agent";
     case "failed":
@@ -49,35 +75,124 @@ export function restSampleOf(outcome: "reached" | "timeout" | "no-agent" | "fail
   }
 }
 
-export type ReadyState = { restSince: number | null };
+/**
+ * `restSince`: since when the agent has been at rest. `workingSince`: since when
+ * it has been reported working. `quietSince` and `quietReads`: the run of
+ * consecutive reads, while working, whose screen showed an idle input box.
+ */
+export type ReadyState = { restSince: number | null; workingSince?: number | null; quietSince?: number | null; quietReads?: number };
 export type ReadyObservation = { at: number; rest: RestSample; screen: string | null; screenError: string | null };
-export type ReadyVerdict = { state: ReadyState; ready: boolean; waiting: string };
+/** `via`: what made it ready, the agent's own state or the screen overriding a stuck "working"; null while not ready. */
+export type ReadyVerdict = { state: ReadyState; ready: boolean; waiting: string; via: "agent" | "screen" | null };
 
-const NOT_AT_REST: Readonly<Record<Exclude<RestSample, "at-rest">, string>> = {
-  working: "Claude Code is working",
+const NOT_AT_REST: Readonly<Record<Exclude<RestSample, "at-rest" | "working">, string>> = {
+  blocked: "Claude Code is waiting on a question or a permission",
+  "not-at-rest": "Claude Code is not at rest yet",
   "no-agent": "no agent in the pane yet",
   "no-answer": "no answer on whether Claude Code is at rest",
 };
 
+const CLEARED: ReadyState = { restSince: null, workingSince: null, quietSince: null, quietReads: 0 };
+
 /**
  * at-rest starts restSince (or keeps it); any other sample clears it. Ready when
  * restSince is at least `settleMs` old and the screen shows the input box.
+ * While working, ready instead once the agent has been working for
+ * OVERRIDE_WORKING_MS and at least the last OVERRIDE_READS reads, spanning
+ * OVERRIDE_SPAN_MS, all showed an idle input box (`idleInputShown`).
  * `waiting` says why not: the agent state first, then the screen, then the settle.
  */
 export function readinessStep(state: ReadyState, obs: ReadyObservation, settleMs: number = READY_SETTLE_MS): ReadyVerdict {
-  if (obs.rest !== "at-rest") return { state: { restSince: null }, ready: false, waiting: NOT_AT_REST[obs.rest] };
-  const next: ReadyState = { restSince: state.restSince ?? obs.at };
-  if (obs.screen === null) return { state: next, ready: false, waiting: `screen unreadable: ${obs.screenError ?? "no answer"}` };
-  if (!inputBoxShown(obs.screen)) return { state: next, ready: false, waiting: "no input box on screen yet" };
-  if (obs.at - (next.restSince ?? obs.at) < settleMs) return { state: next, ready: false, waiting: "Claude Code at rest, settling" };
-  return { state: next, ready: true, waiting: "" };
+  if (obs.rest === "working") {
+    const workingSince = state.workingSince ?? obs.at;
+    const quiet = obs.screen !== null && idleInputShown(obs.screen);
+    const quietSince = quiet ? (state.quietSince ?? obs.at) : null;
+    const quietReads = quiet ? (state.quietReads ?? 0) + 1 : 0;
+    const next: ReadyState = { restSince: null, workingSince, quietSince, quietReads };
+    const overridden =
+      quietSince !== null && obs.at - workingSince >= OVERRIDE_WORKING_MS && quietReads >= OVERRIDE_READS && obs.at - quietSince >= OVERRIDE_SPAN_MS;
+    if (overridden) return { state: next, ready: true, waiting: "", via: "screen" };
+    return { state: next, ready: false, waiting: "Claude Code is working", via: null };
+  }
+  if (obs.rest !== "at-rest") return { state: CLEARED, ready: false, waiting: NOT_AT_REST[obs.rest], via: null };
+  const next: ReadyState = { ...CLEARED, restSince: state.restSince ?? obs.at };
+  if (obs.screen === null) return { state: next, ready: false, waiting: `screen unreadable: ${obs.screenError ?? "no answer"}`, via: null };
+  if (!inputBoxShown(obs.screen)) return { state: next, ready: false, waiting: "no input box on screen yet", via: null };
+  if (obs.at - (next.restSince ?? obs.at) < settleMs) return { state: next, ready: false, waiting: "Claude Code at rest, settling", via: null };
+  return { state: next, ready: true, waiting: "", via: "agent" };
+}
+
+/** The last INPUT_TAIL_LINES lines of the screen, trailing blank lines left out. */
+function screenTail(screen: string): string[] {
+  const lines = screen.split("\n");
+  while (lines.length > 0 && lines[lines.length - 1]!.trim() === "") lines.pop();
+  return lines.slice(-INPUT_TAIL_LINES);
 }
 
 /** A line among the last INPUT_TAIL_LINES (trailing blank lines left out) whose trimmed start is `❯`. */
 export function inputBoxShown(screen: string): boolean {
+  return screenTail(screen).some(line => line.trimStart().startsWith(INPUT_GLYPH));
+}
+
+/**
+ * Claude Code at rest as its screen shows it: among the last INPUT_TAIL_LINES,
+ * the last `❯` line has nothing after the glyph, and no line says "esc to
+ * interrupt".
+ */
+export function idleInputShown(screen: string): boolean {
+  const tail = screenTail(screen);
+  if (tail.some(line => BUSY_HINT.test(line))) return false;
+  const input = tail.filter(line => line.trimStart().startsWith(INPUT_GLYPH)).pop();
+  return input !== undefined && input.trimStart().slice(INPUT_GLYPH.length).replace(/[\s ]+/g, "") === "";
+}
+
+// --- screen evidence of a typed line ----------------------------------------------
+
+/** How many characters from each end of a typed line count as evidence of it on screen. */
+export const EVIDENCE_CHARS = 40;
+
+/** Whitespace and box-drawing characters, which Claude Code's wrapping and frame put between a line's characters. */
+const LAYOUT_CHARS = /[\s ─-╿]+/g;
+
+/** The index of the last line whose trimmed start is `❯`, or -1. */
+function lastInputLine(lines: readonly string[]): number {
+  for (let i = lines.length - 1; i >= 0; i--) if (lines[i]!.trimStart().startsWith(INPUT_GLYPH)) return i;
+  return -1;
+}
+
+export type InputHold = "whole" | "partial" | "none";
+
+/**
+ * How much of `line` Claude Code's input box shows: both its first and its last
+ * EVIDENCE_CHARS characters ("whole"), one of them ("partial"), or neither
+ * ("none", also when the screen has no input box). The box is everything from
+ * the last `❯` line down; a long line wraps inside it, so both sides are
+ * compared with whitespace and box-drawing characters removed.
+ */
+export function inputHolds(screen: string, line: string): InputHold {
   const lines = screen.split("\n");
-  while (lines.length > 0 && lines[lines.length - 1]!.trim() === "") lines.pop();
-  return lines.slice(-INPUT_TAIL_LINES).some(line => line.trimStart().startsWith(INPUT_GLYPH));
+  const at = lastInputLine(lines);
+  if (at < 0) return "none";
+  const box = lines.slice(at).join("\n").trimStart().slice(INPUT_GLYPH.length).replace(LAYOUT_CHARS, "");
+  const head = line.slice(0, EVIDENCE_CHARS).replace(LAYOUT_CHARS, "");
+  const tail = line.slice(-EVIDENCE_CHARS).replace(LAYOUT_CHARS, "");
+  const hasHead = box.includes(head);
+  const hasTail = box.includes(tail);
+  if (hasHead && hasTail) return "whole";
+  return hasHead || hasTail ? "partial" : "none";
+}
+
+/** The screen above Claude Code's input box: every line before the last `❯` line; the whole screen when it has none. */
+export function aboveInput(screen: string): string {
+  const lines = screen.split("\n");
+  const at = lastInputLine(lines);
+  return at < 0 ? screen : lines.slice(0, at).join("\n");
+}
+
+/** How many times `head` appears above the input box; 0 for an empty head. */
+export function headCountAboveInput(screen: string, head: string): number {
+  if (head === "") return 0;
+  return aboveInput(screen).split(head).length - 1;
 }
 
 // --- progress -----------------------------------------------------------------------

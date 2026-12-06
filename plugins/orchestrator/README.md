@@ -161,7 +161,7 @@ bun scripts/child-pane.ts <command> …
 | `open --name <slug> --colour <c> [--dir <main checkout>] [--ticket '<id>'] [--ticket-url <url>] [--model M] [--effort E] [--launch <cmd>] [--past-limit] [--no-wait]` | Checks the checkout, opens a pane, lays out the window or tab and types the child's launch line. Takes the checkout's start lock, held until Claude Code is up |
 | `wait --pane <p> [--until up\|detected\|idle\|working\|blocked\|done \| --pattern <text> …] [--timeout-ms N]` | Waits for an agent state or for text on the screen. At most 110 s per call. `done` is herdr's only |
 | `prompt --pane <p> --prompt-file <path\|->` | Delivers a one-line prompt under the same rules as a ticket start. The file must sit outside every checkout. A prompt over 600 characters is written once, to a file of its own, `prompts/<child name>.<epoch ms>.brief.txt` (with a `-<n>` suffix after the time if that name is taken), and only its head (the text before the first " — ") is typed, with the brief's path. A prompt with no such head, or with a head too long to type, is refused with exit 1 and nothing typed. A prompt file in the prompts directory is deleted once the prompt is sent; if that fails, the result still reports the delivery, and `promptFileKept` names the file and why |
-| `send --pane <p> [--text <t> \| --text-file <path\|->] [--key <name>]` | Types into a running agent, or sends one key |
+| `send --pane <p> [--text <t> \| --text-file <path\|->] [--key <name>]` | Types into a running agent, or sends one key. Text over 600 characters is refused with exit 1 and nothing typed; no brief is written, since `send` is for keys and short answers |
 | `trust --pane <p>` | Types a plain `claude`, to accept the trust dialog |
 | `retype --pane <p>` | Types the child's launch line again |
 | `read --pane <p> [--lines N]` | Prints the screen as text |
@@ -177,15 +177,19 @@ terminal id, or tmux's pane id with the pid of the pane's own process. The witne
 again before every input, because both multiplexers address input by pane id alone and reuse
 ids after a restart. Under tmux, the agent in a pane is Claude Code in the foreground with a
 session file tied to that pane by process; until Claude Code writes that file, the child's
-status is `starting`.
+status is `starting`. The agent is the child when its session id is the child record's current
+or a previous one, or, whatever id it reports, when the pane's Claude Code process is the
+record's own (its pid and start time); only then is it `other-agent`. The child's
+SessionStart hook moves the record to a new id the same process starts under (a `/clear`, any
+other start), and to a new process once the recorded one no longer runs.
 
 | Exit | Meaning |
 |---|---|
 | `0` | Done, including an `open` or `close` whose layout was refused or failed with nothing stranded |
-| `1` | Bad input, a multiplexer error, the registry could not be read or written, a shell never ready, a claim expired, a registry of children opened under the other multiplexer, `wait --until done` under tmux, `prompt`: a prompt over 600 characters with no `<command> — ` head, or a head too long to type. From `prompt`, an error that says `nothing was typed` left the pane untouched; any other may come after the prompt was typed |
+| `1` | Bad input, a multiplexer error, the registry could not be read or written, a shell never ready, a claim expired, a registry of children opened under the other multiplexer, `wait --until done` under tmux, `prompt`: a prompt over 600 characters with no `<command> — ` head, or a head too long to type; `send`: text over 600 characters. From `prompt` and `send`, an error that says `nothing was typed` left the pane untouched; any other from `prompt` may come after the prompt was typed |
 | `2` | `open`: the checkout is off its default branch |
 | `3` | `open`: the worktree exists, or a live child already has that name |
-| `4` | `wait`, `prompt`: timeout. From `wait --until up`, `status: "unbound"` means Claude Code is up but has not bound the child's claim; `unboundMs` says for how long, counted only while it is named, past `starting` and not `blocked`. From 45 s, the error adds a hint: a slow start may still bind, and the likely cause is that Claude Code does not load the orchestrator plugin, whose SessionStart hook does the binding, in the directory the child runs in (its worktree for the default launch) |
+| `4` | `wait`, `prompt`: timeout. From `wait --until up`, `status: "unbound"` means Claude Code is up but has not bound the child's claim; `unboundMs` says for how long, counted only while it is named, past `starting` and not `blocked`. `bind` says what the store shows: `claimFile` (whether the claim file exists), `claimAgeMs` (its age, null without one), `record` (whether a record exists for the claim) and `attempt` (the SessionStart hook's last breadcrumb for the claim, `{ sessionId, result, reason, at }`, or null). The error says the same in words: the hook's reason when it left a breadcrumb (`no-claim-env`, `claim-unreadable`, `claim-missing`, `record-exists`, `bad-session-id`, `owner-live`), else that the hook has not run for the claim. From 45 s without a breadcrumb, the error says the session-record hook never ran for the claim and asks whether the orchestrator plugin is loaded in the directory the child runs in (its worktree for the default launch); a slow start may still bind |
 | `5` | The pane is gone, or its witness changed; no further input was sent |
 | `6` | A lock stayed busy for 120 s (`status: "checkout-busy"` for the checkout's); nothing was created |
 | `7` | `wait --until up`, `prompt`: the checkout is untrusted |
@@ -194,7 +198,7 @@ status is `starting`.
 | `10` | This session runs in neither tmux nor herdr, its own pane is unknown (`TMUX_PANE` or `HERDR_PANE_ID`), or `ORCHESTRATOR_MULTIPLEXER` forces the outer of two nested multiplexers |
 | `11` | Not a child pane of this manager |
 | `12` | `open`: 10 children are open and `--past-limit` was not given |
-| `13` | The pane's state does not allow it; `status` says which: `not-up`, `blocked`, `working`, `other-agent`, `unbound`, `busy` or `bound`. `prompt` gives `unbound` after 60 s, with the same plugin hint when the agent was unbound for 45 s of them |
+| `13` | The pane's state does not allow it; `status` says which: `not-up`, `blocked`, `working`, `other-agent`, `unbound`, `busy` or `bound`. `prompt` gives `unbound` after 60 s, with the same `bind` facts and error as `wait --until up` |
 | `14` | The layout left a pane outside the herdr tab; `layout.error` names the command that puts it back |
 | `15` | `layout`: refused for panes the orchestrator did not open |
 
@@ -280,7 +284,7 @@ the launcher's second stage waits for Claude Code to come up and types the promp
 | `--session <name>` | The tmux session to open the window in. tmux only |
 | `--model <id>`, `--effort <level>` | Passed to Claude Code |
 | `--launch <command>` | Your own launch command, as above |
-| `--print-line` | Check the checkout, write the child's claim, and print the child line as JSON `{dir, branch, name, colour, line, claim}`, where `line` is `cd '<checkout>' && git pull --ff-only && <launch>`. Opens nothing, takes no lock, needs no multiplexer. Not combinable with `--prompt`, `--session`, `--no-wait` or `--dry-run` |
+| `--print-line` | Check the checkout, write the child's claim, and print the child line as JSON `{dir, branch, name, colour, line, claim}`, where `line` is `cd '<checkout>' && git pull --ff-only && { magus sync, when magus is installed } && <launch>`. Opens nothing, takes no lock, needs no multiplexer. Not combinable with `--prompt`, `--session`, `--no-wait` or `--dry-run` |
 | `--no-wait` | Return without waiting for a busy lock |
 | `--dry-run` | Print what it would do, including the commands, without opening anything or writing a claim (the line shows `ORCHESTRATOR_CLAIM='l-dry-run'`) |
 
@@ -326,23 +330,31 @@ restart: `l-<id>` for a launched manager or child, `t-<hash>` for a product's tr
 every write goes to a temporary file that is renamed over the old one, so a reader always
 sees a whole file.
 
-`SENT` means Claude Code took the prompt (herdr reports the agent working; under tmux the
-screen shows it). The other prompt outcomes:
+`SENT` means Claude Code took the prompt: after Enter, the prompt's first 40 characters show on
+screen above the input box, under tmux and herdr alike. A changed screen, or herdr reporting
+the agent working, is not enough on its own. Enter is pressed only once the input box holds
+both the first and the last 40 characters of the typed line. Every typed prompt is at most
+600 characters: a longer one is written whole to `prompts/delivery-<pane key>.<epoch ms>.brief.txt`
+and only its head (the text before the first " — ") is typed with the brief's path, logged as a
+`BRIEF:` line. The other prompt outcomes:
 
-- `SENT (retyped once: the first copy was dropped)`: the first copy never reached the screen, so it was typed once more.
-- `SENT (unconfirmed)`: the prompt is on screen but Claude Code was not seen starting on it; look at the pane before acting.
-- `TIMEOUT … when the prompt was due`: Claude Code was up but working and did not come to rest within 30 s, so nothing was typed. Check the pane and send the prompt again.
-- `NOT_SENT`: the retyped copy did not land either, and it is never typed a third time; send the prompt by hand.
+- `SENT (retyped once: the first copy was dropped)`: none of the first copy reached the input box, so it was typed once more.
+- `TIMEOUT … when the prompt was due`: Claude Code was up but not ready again within 30 s, so nothing was typed. Check the pane and send the prompt again.
+- `NOT_SENT`: nothing was submitted, and it is never typed again; send the prompt by hand. The reason says which: the input box did not hold the whole prompt (it was cleared and Enter was never pressed), the prompt is over the 600-character limit with no head short enough to type ("nothing was typed"), or after Enter its head never showed above the input box.
 - `FAILED`: tmux or herdr gave no usable answer for 30 s in a row, a send failed on a pane that is still there, or the stage stopped on an error. Nothing more is typed and the prompt file is kept; read the pane, then send the prompt again.
 - `DUPLICATE`: another delivery with a prompt for that pane was running, so this one typed nothing (exit 9).
 - `CANCELLED`: `--cancel-deliver` stopped the stage before anything was typed (exit 10).
 
 A stage is ready to type once herdr (or, under tmux, the session file tied to the pane) has
 reported Claude Code at rest for 2 s without a break and the screen shows its `❯` input box.
-The screen does not have to stay still, so a status band or a status line with a clock does
-not hold the prompt back. Reads and pane checks that get no usable answer are retried; after
-the prompt was typed, a screen that still cannot be read ends as `SENT (unconfirmed)` and is
-never typed into again.
+A session reported working for 10 s is ready all the same when three reads spanning 5 s show an
+empty `❯` line and no "esc to interrupt": the screen overrides a status that did not end, and
+then only the screen decides whether the prompt landed. A blocked session is never ready, nor
+an idle one with no input box. `child-pane.ts` applies the same rule before it delivers. The
+colour acknowledgement is waited for only on the first delivery into a new pane. The screen
+does not have to stay still, so a status band or a status line with a clock does not hold the
+prompt back. Reads and pane checks that get no usable answer are retried; after the prompt was
+typed, a screen that still cannot be read ends as `NOT_SENT` and is never typed into again.
 
 **Sending a waiting prompt by hand.** Run
 `bun scripts/ticket-window.ts --cancel-deliver <pane>`. It asks the pane's stage to stop

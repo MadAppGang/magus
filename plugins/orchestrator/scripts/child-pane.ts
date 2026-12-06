@@ -39,7 +39,13 @@
 // ms>.brief.txt (named in the answer as "brief"), and only its head, the text
 // before its first " — ", is typed with the brief's path: Claude Code takes long
 // typed input as a paste and runs no slash command from it. A later delivery
-// never replaces a brief the child has not read yet.
+// never replaces a brief the child has not read yet. `send --text` and
+// `--text-file` refuse text over 600 characters, typing nothing and writing no
+// brief: they are for keys and short answers.
+//
+// The occupant of a child pane is the child when the agent's session id is its
+// record's current or a previous one, or when the pane's Claude Code process is
+// the record's own (pid and start time), whatever id it reports.
 //
 // Output: one JSON document on stdout (plain text for a successful `read`); a
 // failure is { "error": "<sentence>", … }.
@@ -48,13 +54,16 @@
 //   0   done (for open and close, also when the layout was refused or failed with nothing stranded)
 //   1   bad input, a multiplexer error, the registry could not be read or written, a shell never ready,
 //       a claim expired, a registry of the other multiplexer, `wait --until done` under tmux,
-//       prompt: a prompt over 600 characters with no "<command> — " head, or a head too long to type.
+//       prompt: a prompt over 600 characters with no "<command> — " head, or a head too long to type;
+//       send: text over 600 characters ("nothing was typed").
 //       A prompt error that says "nothing was typed" left the pane untouched; any other may follow typing
 //   2   open: the checkout is off its default branch
 //   3   open: the worktree exists, or a live child already has that name
 //   4   wait, prompt: timeout. wait --until up: status "unbound" when Claude Code is up but has not
-//       bound the claim; after BIND_SUSPECT_MS of that the error adds a hint naming the orchestrator
-//       plugin as the likely cause, and the wait may still be repeated
+//       bound the claim, with "bind": { claimFile, claimAgeMs, record, attempt } and an error that
+//       says the same: the session-record hook's reason from its attempt breadcrumb, or that the
+//       hook has not run for the claim; after BIND_SUSPECT_MS without a breadcrumb the error names
+//       the orchestrator plugin as the likely cause, and the wait may still be repeated
 //   5   the pane is gone, or its witness changed; no further input was sent
 //   6   a lock stayed busy for 120 s (status "checkout-busy" for the checkout's); nothing was created
 //   7   wait --until up, prompt: the checkout is untrusted
@@ -64,7 +73,8 @@
 //       forced ORCHESTRATOR_MULTIPLEXER names the outer multiplexer
 //   11  not a child pane of this manager
 //   12  open: 10 children are open and --past-limit was not given
-//   13  the pane's state does not allow it; "status" says which (prompt's "unbound" also names the plugin)
+//   13  the pane's state does not allow it; "status" says which (prompt's "unbound" carries the same
+//       "bind" facts and error as wait's)
 //   14  the layout left a pane outside the tab; layout.error names the command that puts it back
 //   15  layout: refused for panes the orchestrator did not open
 //   16  prompt: another delivery for that pane is running (outcome "duplicate"); nothing was typed
@@ -74,12 +84,27 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync 
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type Multiplexer, NOT_IN_A_MULTIPLEXER, resolveHerdrBin } from "../hooks/lib/mux-core.ts";
-import { MAX_ENDED, type ChildPaneCommand, type Occupant, type PaneEntry, type PanesFile, type UnboundClock, BIND_SUSPECT_MS, BRIEF_ATTEMPTS, childRunDir, tickUnbound, briefPathFor, claimBriefPath, familyOf, inlinePrompt, occupantOf, parseChildPaneArgs, parsePanesFile, reconcile, serializePanesFile } from "./lib/child-pane-core.ts";
+import { MAX_ENDED, type ChildPaneCommand, type Occupant, type PaneEntry, type PanesFile, type UnboundClock, BIND_SUSPECT_MS, BRIEF_ATTEMPTS, INLINE_PROMPT_LIMIT, childRunDir, tickUnbound, briefPathFor, claimBriefPath, familyOf, inlinePrompt, occupantOf, parseChildPaneArgs, parsePanesFile, reconcile, serializePanesFile } from "./lib/child-pane-core.ts";
 import { herdrRunner } from "./lib/herdr-cli.ts";
 import { type AgentSeen, type Family, type LayoutOutcome, type PaneIO, paneIO } from "./lib/mux/io.ts";
 import { sessionMuxNow } from "./lib/mux/session.ts";
 import type { LivePanes } from "./lib/pane-layout.ts";
-import { type StoreContext, aliasKey, claimPath, claudeConfigDirOf, handLockTo, identityPath, ownPid, pidAlive, readIdentity, writableKey, writeAtomic } from "./lib/record-store.ts";
+import { type ReadyState, type RestSample, readinessStep } from "./lib/deliver-core.ts";
+import {
+  type StoreContext,
+  aliasKey,
+  claimPath,
+  claudeConfigDirOf,
+  handLockTo,
+  identityPath,
+  incarnationLive,
+  ownPid,
+  pidAlive,
+  readClaimAttempt,
+  readIdentity,
+  writableKey,
+  writeAtomic,
+} from "./lib/record-store.ts";
 import { lockIsStale, lockPathFor, mainCheckoutFromCommonDir, promptStillInInput, screenShowsTrustError, stateDir } from "./lib/window.ts";
 
 const EXIT_ERROR = 1;
@@ -108,6 +133,7 @@ const SHELL_POLL_MS = 250;
 const SHELL_SETTLE_MS = 1_500;
 const BIND_WAIT_MS = 60_000;
 const WORKING_WAIT_MS = 60_000;
+const REST_POLL_MS = 500;
 const DELIVER_TIMEOUT_MS = 240_000;
 const SEND_PAUSE_MS = 2_000;
 const FAILURES_TO_GIVE_UP = 3;
@@ -366,25 +392,67 @@ function occupantIn(s: Session, entry: PaneEntry, seen: AgentSeen): Occupant {
   // An agent the multiplexer sees but cannot name has not bound this claim as far as anyone can tell.
   if (seen.session === null) return "unbound";
   const alias = aliasKey(s.ctx, seen.session);
-  return occupantOf(seen.session, readIdentity(s.ctx, entry.claim), alias !== null && alias !== entry.claim);
+  const record = readIdentity(s.ctx, entry.claim);
+  // A session id the record does not name is still the child when the record's own live process runs in the pane.
+  const sameProcess = (): boolean =>
+    record !== null && record.pid !== null && record.procStart !== null && incarnationLive(record.pid, record.procStart) && s.io.hosts(entry.pane, record.pid) === true;
+  return occupantOf(seen.session, record, alias !== null && alias !== entry.claim, sameProcess);
+}
+
+/** What the store shows about a claim that has not bound: the `bind` field of an unbound answer. */
+interface BindFacts {
+  claimFile: boolean;
+  /** How old the claim file is; null when there is none. */
+  claimAgeMs: number | null;
+  record: boolean;
+  /** The SessionStart hook's breadcrumb for this claim; null when the hook never left one. */
+  attempt: { sessionId: string; result: string; reason: string; at: number } | null;
+}
+
+function bindFacts(s: Session, entry: PaneEntry): BindFacts {
+  let claimAgeMs: number | null = null;
+  try {
+    claimAgeMs = Math.max(0, Date.now() - statSync(claimPath(s.ctx, entry.claim)).mtimeMs);
+  } catch {
+    // No claim file: claimAgeMs stays null.
+  }
+  let record = false;
+  try {
+    record = statSync(identityPath(s.ctx, entry.claim)).isFile();
+  } catch {
+    // No record.
+  }
+  return { claimFile: claimAgeMs !== null, claimAgeMs, record, attempt: readClaimAttempt(s.ctx, entry.claim) };
 }
 
 /**
- * Why the agent in the pane has not bound this child's claim. The child's
- * SessionStart hook binds it, and that hook runs only where Claude Code loads
- * the orchestrator plugin. The plugin is named, as a hint only, once the
- * unbound clock has run for BIND_SUSPECT_MS: anything less is a slow start as
- * far as anyone can tell, and even then the child may still bind.
+ * Why the agent in the pane has not bound this child's claim, and what the
+ * store shows about it. The child's SessionStart hook binds it and leaves a
+ * breadcrumb of each attempt, and that hook runs only where Claude Code loads
+ * the orchestrator plugin. A breadcrumb gives the hook's own reason. Without
+ * one the plugin is named, as a hint only, once the unbound clock has run for
+ * BIND_SUSPECT_MS: anything less is a slow start as far as anyone can tell, and
+ * even then the child may still bind.
  */
-function notBound(entry: PaneEntry, unboundForMs: number): string {
+function notBound(s: Session, entry: PaneEntry, unboundForMs: number): { message: string; bind: BindFacts } {
+  const bind = bindFacts(s, entry);
   const lead = `the agent in ${entry.pane} has not bound this child's claim`;
-  if (unboundForMs < BIND_SUSPECT_MS) return lead;
+  const claim = bind.claimAgeMs === null ? "the claim file is missing" : `the claim file is ${Math.round(bind.claimAgeMs / 1_000)} s old`;
+  const facts = `${claim}, and ${bind.record ? "a record exists for it" : "no record exists for it"}`;
+  if (bind.attempt !== null) {
+    const how = bind.attempt.result === "bound" ? `bound it (${bind.attempt.reason})` : `did not bind it: ${bind.attempt.reason}`;
+    return { message: `${lead}; ${facts}; the session-record hook ran for session ${bind.attempt.sessionId} and ${how}`, bind };
+  }
+  if (unboundForMs < BIND_SUSPECT_MS) return { message: `${lead}; ${facts}; the session-record hook has not run for this claim yet`, bind };
   const runDir = childRunDir(entry);
   const where = runDir === null ? `the directory the launch command starts it in (the checkout is ${entry.dir})` : runDir;
-  return (
-    `${lead} after ${Math.round(unboundForMs / 1_000)} s up. It may still bind; if it never does, the likely cause is that Claude Code there ` +
-    `does not load the orchestrator plugin, whose SessionStart hook binds the claim: \`claude plugin list\` in ${where} shows whether it is installed there`
-  );
+  return {
+    message:
+      `${lead} after ${Math.round(unboundForMs / 1_000)} s up; ${facts}; the session-record hook never ran for this claim ` +
+      `(is the orchestrator plugin loaded in ${where}?). It may still bind; if it never does, the likely cause is that Claude Code there ` +
+      `does not load the orchestrator plugin, whose SessionStart hook binds the claim: \`claude plugin list\` in ${where} shows whether it is installed there`,
+    bind,
+  };
 }
 
 /** How long the unbound clock has run at `now`; 0 when it is stopped. */
@@ -457,7 +525,11 @@ function waitForShell(s: Session, pane: string): boolean {
   }
 }
 
-/** The launcher's stage 2 argv for `entry`, typing `prompt` (none: only wait until Claude Code is up). */
+/**
+ * The launcher's stage 2 argv for `entry`, typing `prompt` (none: only wait
+ * until Claude Code is up). `lock` is set only at start-up; a prompt comes after
+ * it, so it does not wait for the colour acknowledgement.
+ */
 function deliverArgv(s: Session, entry: PaneEntry, prompt: string, lock?: string): string[] {
   return [
     process.execPath,
@@ -474,6 +546,7 @@ function deliverArgv(s: Session, entry: PaneEntry, prompt: string, lock?: string
     entry.claim,
     "--expect-witness",
     entry.terminal,
+    ...(prompt === "" ? [] : ["--past-start"]),
   ];
 }
 
@@ -680,7 +753,8 @@ function waitForAgent(s: Session, entry: PaneEntry, until: "up" | "detected", ti
       // Still a timeout: a slow child may yet bind, so nothing here stops it.
       if (until === "up" && upUnbound) {
         const unboundMs = unboundFor(clock, Date.now());
-        out.view = { ...out.view, error: notBound(entry, unboundMs), status: "unbound", unboundMs };
+        const why = notBound(s, entry, unboundMs);
+        out.view = { ...out.view, error: why.message, status: "unbound", unboundMs, bind: why.bind };
       }
       return out;
     }
@@ -782,19 +856,43 @@ function awaitRest(s: Session, entry: PaneEntry): void {
     clock = tickUnbound(clock, bindLook(seen, occupant), now);
     if (now >= bindBy) {
       const unboundMs = unboundFor(clock, now);
-      throw new CliExit(EXIT_STATE, notBound(entry, unboundMs), { pane, status: "unbound", unboundMs });
+      const why = notBound(s, entry, unboundMs);
+      throw new CliExit(EXIT_STATE, why.message, { pane, status: "unbound", unboundMs, bind: why.bind });
     }
     Bun.sleepSync(1_000);
     seen = agentOrNone(s, pane);
   }
-  if (seen.status === "idle" || seen.status === "done") return;
-  // A child starting up is working on its own /color line.
-  const rested = s.io.agentWait(pane, ["idle", "done"], WORKING_WAIT_MS);
-  if (rested === "reached") return;
-  if (rested === "gone") throw new CliExit(EXIT_GONE, `${pane} is gone`, { pane });
-  if (rested === "no-agent") throw stateRefusal(pane, "not-up", `no agent runs in ${pane}`);
-  if (rested === "failed") throw new CliExit(EXIT_ERROR, `${s.mux} gave no usable answer while waiting on ${pane}`, { pane });
-  throw new CliExit(EXIT_TIMEOUT, `${pane} is still working`, { pane, status: "working" });
+  // Ready by deliver-core's rule, the one the delivery itself applies: at rest
+  // for the settle time with the input box shown, or a "working" that the
+  // screen overrides. A child starting up is working on its own /color line.
+  const restBy = Date.now() + WORKING_WAIT_MS;
+  let ready: ReadyState = { restSince: null };
+  for (;;) {
+    const status = seen.status;
+    if (status === "blocked") throw stateRefusal(pane, "blocked", `${pane} is waiting on a question or a permission`);
+    const rest: RestSample = status === "idle" || status === "done" ? "at-rest" : status === "working" ? "working" : "not-at-rest";
+    const screen = s.io.read(pane, { lines: SCREEN_LINES, source: "recent" });
+    if (!screen.ok && screen.gone) throw new CliExit(EXIT_GONE, `${pane} is gone`, { pane });
+    const verdict = readinessStep(ready, { at: Date.now(), rest, screen: screen.ok ? screen.text.trim() : null, screenError: screen.ok ? null : screen.error });
+    ready = verdict.state;
+    if (verdict.ready) return;
+    if (Date.now() >= restBy) {
+      throw new CliExit(EXIT_TIMEOUT, rest === "working" ? `${pane} is still working` : `${pane} is not ready: ${verdict.waiting}`, { pane, status: status ?? "unknown" });
+    }
+    if (rest === "working") {
+      // The pause between samples is a short wait for rest, so a multiplexer that stops answering is reported as before.
+      const rested = s.io.agentWait(pane, ["idle", "done"], REST_POLL_MS);
+      if (rested === "gone") throw new CliExit(EXIT_GONE, `${pane} is gone`, { pane });
+      if (rested === "no-agent") throw stateRefusal(pane, "not-up", `no agent runs in ${pane}`);
+      if (rested === "failed") throw new CliExit(EXIT_ERROR, `${s.mux} gave no usable answer while waiting on ${pane}`, { pane });
+    } else {
+      Bun.sleepSync(REST_POLL_MS);
+    }
+    seen = agentOrNone(s, pane);
+    // An agent that left while settling is the delivery's to judge: it applies this same rule and
+    // reports what the pane shows (a trust refusal, a closed pane) without typing into it.
+    if (seen.kind === "none") return;
+  }
 }
 
 /** The delivery's exit codes. "duplicate" (another delivery holds the pane) and "cancelled" typed nothing. */
@@ -917,6 +1015,10 @@ function send(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "send" }>): Outc
   // A newline inside would submit what stands before it.
   if (text !== undefined && /[\r\n]/.test(text)) throw new CliExit(EXIT_ERROR, "the text must be one line", { pane });
   if (text === "") throw new CliExit(EXIT_ERROR, "the text is empty", { pane });
+  // Longer typed input reaches Claude Code as a paste; a prompt that long goes through `prompt`, which can move it to a brief.
+  if (text !== undefined && text.length > INLINE_PROMPT_LIMIT) {
+    throw new CliExit(EXIT_ERROR, `the text is ${text.length} characters, over the ${INLINE_PROMPT_LIMIT} a typed line may have; send a prompt with \`prompt\`; ${NOTHING_TYPED}`, { pane });
+  }
   const seen = agentOrNone(s, pane);
   if (occupantIn(s, entry, seen) === "other-agent") throw otherAgent(pane);
   // With no agent the text would reach a shell and run as a command.

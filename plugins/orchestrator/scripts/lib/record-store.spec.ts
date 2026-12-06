@@ -166,7 +166,7 @@ describe("store ownership and bind routes [R1.4, R3.4; record-store contract]", 
     s.alias("resume01", MANAGER);
     const before = readFileSync(idPath(s), "utf8");
     const refused = bindSession(s.ctx, input(s, { sessionId: "resume01", claimId: CHILD, self: null }));
-    expect(refused).toEqual({ ok: false, reason: "live-owner", key: MANAGER, sessionId: SELF, pid: process.pid });
+    expect(refused).toEqual({ ok: false, reason: "live-owner", key: MANAGER, sessionId: SELF, pid: process.pid, why: "owner-live" });
     expect(readFileSync(idPath(s), "utf8")).toBe(before);
     expect(existsSync(idPath(s, CHILD))).toBe(false);
     const resumed = bindSession(s.ctx, input(s, { sessionId: "resume01", self }));
@@ -182,13 +182,13 @@ describe("store ownership and bind routes [R1.4, R3.4; record-store contract]", 
     s.progress(progress({ tasks: taskRows(), rev: 3, updatedAt: NOW - 10 }));
     const bytes = readFileSync(progPath(s), "utf8");
     const noClear = bindSession(s.ctx, input(s, { sessionId: "clear001", self: { pid: process.pid, procStart: i.procStart } }));
-    expect(noClear).toEqual({ ok: false, reason: "unbound" });
+    expect(noClear).toEqual({ ok: false, reason: "unbound", why: "no-claim-env" });
     const rotated = bindSession(s.ctx, input(s, { sessionId: "clear001", allowClear: true, self: { pid: process.pid, procStart: i.procStart } }));
     expect(rotated).toMatchObject({ ok: true, key: MANAGER, route: "clear", identity: { sessionId: "clear001", previousIds: [SELF] } });
     expect(readIdentity(s.ctx, CHILD)?.parent).toBe(MANAGER);
     expect(readFileSync(progPath(s), "utf8")).toBe(bytes);
     const noMatch = bindSession(s.ctx, input(s, { sessionId: "clear002", allowClear: true, self: { pid: process.pid, procStart: LATER_START } }));
-    expect(noMatch).toEqual({ ok: false, reason: "unbound" });
+    expect(noMatch).toEqual({ ok: false, reason: "unbound", why: "no-claim-env" });
   });
 
   test("[REQ-4, REQ-8, REQ-16] TEST-605 writable ownership distinguishes unknown incarnation from a known competing process", () => {

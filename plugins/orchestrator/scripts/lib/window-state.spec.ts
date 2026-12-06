@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseArgs, envPrefix, buildLaunch, buildChildLine } from "./window";
+import { parseArgs, envPrefix, buildLaunch, buildLaunchLine, buildChildLine } from "./window";
 import { MANAGER, CHILD, ROOT } from "../../tests/testdata";
 
 const required = ["--name", "api-review", "--colour", "blue"];
@@ -15,7 +15,8 @@ describe("launch identity prefixes [R3.4; §4.4]", () => {
     expect(envPrefix([])).toBe("");
     expect(buildLaunch({ ...spec, env, launch: "wt" })).toBe(prefix + "wt api-review blue");
     const child = buildChildLine({ ...spec, env, launch: "wt", dir: ROOT + "/other checkout" });
-    expect(child).toBe("cd '" + ROOT + "/other checkout' && git pull --ff-only && " + prefix + "wt api-review blue");
+    expect(child).toBe("cd '" + ROOT + "/other checkout' && " + buildLaunchLine({ ...spec, env, launch: "wt" }));
+    expect(child.endsWith(" && " + prefix + "wt api-review blue")).toBe(true);
   });
 
   test("[REQ-16; §4.4] TEST-501 a launched manager's inherited claim is never parsed as its custom launch", () => {

@@ -381,14 +381,25 @@ export type Occupant = "child" | "none" | "other-agent" | "unbound";
 
 /**
  * "none" with no agent session. With a record bound to the claim: "child" when
- * the session is the record's current or a previous id, else "other-agent".
- * With no record: "other-agent" when the store knows that session under another
- * key, else "unbound" (a Claude Code that has not bound this claim yet, or one
- * started by hand).
+ * the session is the record's current or a previous id, or, for any other id,
+ * when `sameProcess()` says the pane's Claude Code process is the record's own
+ * (pid and procStart): the child under a session id its record has not caught
+ * up with. Else "other-agent". With no record: "other-agent" when the store
+ * knows that session under another key, else "unbound" (a Claude Code that has
+ * not bound this claim yet, or one started by hand). `sameProcess` is asked
+ * only for an id the record does not name.
  */
-export function occupantOf(agentSession: string | null, record: { sessionId: string; previousIds: string[] } | null, knownElsewhere: boolean): Occupant {
+export function occupantOf(
+  agentSession: string | null,
+  record: { sessionId: string; previousIds: string[] } | null,
+  knownElsewhere: boolean,
+  sameProcess: () => boolean = () => false,
+): Occupant {
   if (agentSession === null) return "none";
-  if (record !== null) return agentSession === record.sessionId || record.previousIds.includes(agentSession) ? "child" : "other-agent";
+  if (record !== null) {
+    if (agentSession === record.sessionId || record.previousIds.includes(agentSession)) return "child";
+    return sameProcess() ? "child" : "other-agent";
+  }
   return knownElsewhere ? "other-agent" : "unbound";
 }
 

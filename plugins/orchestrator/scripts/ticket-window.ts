@@ -44,7 +44,8 @@
 //                 writes no claim (the line shows ORCHESTRATOR_CLAIM='l-dry-run')
 //   --print-line  run the checkout checks, write the child's claim and print, as JSON, the line
 //                 that starts a child session in another pane: cd '<dir>' && git pull --ff-only
-//                 && <launch>, with the claim id. Opens nothing, takes no lock, needs no multiplexer
+//                 && { magus sync, where magus is installed } && <launch>, with the claim id.
+//                 Opens nothing, takes no lock, needs no multiplexer
 //
 // The multiplexer: ORCHESTRATOR_MULTIPLEXER=tmux|herdr decides when set. Else
 // the ticket opens where this session runs (herdr when HERDR_ENV=1 and
@@ -70,14 +71,16 @@
 // TIMEOUT, GONE, UNTRUSTED or FAILED. The second stage records one outcome per start in
 // ticket-window.log in the same directory:
 //
-//   SENT                          the prompt landed: Claude Code took it
+//   SENT                          the prompt landed: its head shows above the input box
 //   SENT (needed a second Enter)  it landed after one more Enter
-//   SENT (retyped once: …)        the first copy was dropped; a second copy was typed
-//   SENT (unconfirmed)            it is on screen, but Claude Code was not seen starting on it
-//   NOT_SENT                      the retyped copy did not land either; never typed a third time
+//   SENT (retyped once: …)        none of the first copy reached the input box; a second copy was typed
+//   NOT_SENT                      the input box did not hold the whole prompt (cleared, Enter never
+//                                 pressed), the prompt is over the 600-character inline limit even
+//                                 with its brief moved to a file, or the screen never showed it taken;
+//                                 never typed again
 //   READY                         Claude Code is up; there was no prompt to type
 //   TIMEOUT, GONE, UNTRUSTED      Claude Code never came up in the pane, or GONE: the pane closed
-//   TIMEOUT (… when the prompt was due)  Claude Code was up but not at rest within 30 s; not typed
+//   TIMEOUT (… when the prompt was due)  Claude Code was up but not ready again within 30 s; not typed
 //   FAILED                       the multiplexer gave no usable answer for 30 s, a send failed on a
 //                                 pane still there, or the stage stopped on an error; nothing more is typed
 //   DUPLICATE                    another delivery with a prompt for the same pane is running; not typed
@@ -91,15 +94,22 @@
 // command defined as a shell function in the user's rc file works too.
 //
 // Internal: --deliver-to <pane> --mux tmux|herdr --prompt <text> [--lock <dir>]
-// [--trust-after <text>] [--expect-witness <w>] runs the second stage. A
-// refusal to start counts only after the last occurrence of --trust-after on
-// screen. With --expect-witness, the pane must still show that witness (herdr's
-// terminal id, or tmux `<pane_id>:<pane_pid>`) before every input, and an agent
-// must still run in it before the prompt and its Enter; otherwise nothing more
-// is sent. The prompt is typed only into an agent at rest (idle or done). A
-// stage with a prompt holds the pane's delivery lock (<state dir>/deliveries/)
-// and keeps a record there of whether it typed. Its exit codes: 0 sent or ready,
-// 1 FAILED, 4 TIMEOUT, 5 GONE, 7 UNTRUSTED, 8 NOT_SENT, 9 DUPLICATE, 10 CANCELLED.
+// [--trust-after <text>] [--expect-witness <w>] [--past-start] runs the second
+// stage. A refusal to start counts only after the last occurrence of
+// --trust-after on screen. With --expect-witness, the pane must still show that
+// witness (herdr's terminal id, or tmux `<pane_id>:<pane_pid>`) before every
+// input, and an agent must still run in it before the prompt and its Enter;
+// otherwise nothing more is sent. --past-start: the session is past its
+// start-up, so the colour acknowledgement is not waited for. The prompt is
+// typed only into an agent that is ready: at rest (idle or done) for 2 s with
+// its input box shown, or reported working for 10 s while three reads over 5 s
+// show an empty input box and no "esc to interrupt"; blocked never. A prompt
+// over 600 characters is written whole to <state dir>/prompts/delivery-<pane
+// key>.<epoch ms>.brief.txt and only its head (the text before " — ") is typed
+// with the brief's path. A stage with a prompt holds the pane's delivery lock
+// (<state dir>/deliveries/) and keeps a record there of whether it typed. Its
+// exit codes: 0 sent or ready, 1 FAILED, 4 TIMEOUT, 5 GONE, 7 UNTRUSTED,
+// 8 NOT_SENT, 9 DUPLICATE, 10 CANCELLED.
 //
 //   bun ticket-window.ts --cancel-deliver <pane>
 //
@@ -112,24 +122,28 @@
 //   1  bad input
 
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Multiplexer } from "../hooks/lib/mux-core.ts";
 import { HERDR_TIMEOUT_MS } from "./lib/herdr-cli.ts";
 import { chooseStartMux } from "./lib/mux-choice.ts";
-import { type PaneIO, type Result, TMUX_TIMEOUT_MS, herdr, herdrJson, paneIO, promptHead } from "./lib/mux/io.ts";
+import { BRIEF_ATTEMPTS, INLINE_PROMPT_LIMIT, briefPathFor, claimBriefPath, inlinePrompt } from "./lib/child-pane-core.ts";
+import { type PaneIO, type Result, TMUX_TIMEOUT_MS, herdr, herdrJson, paneIO } from "./lib/mux/io.ts";
 import { resolveMux } from "./lib/mux/session.ts";
 import {
   CANCEL_WAIT_MS,
   CHECK_RETRY_MS,
   type DeliveryPhase,
+  type InputHold,
   POST_TYPE_READ_RETRY_MS,
   type ProgressClock,
   type ReadyState,
   RETRY_PAUSE_MS,
   cancelAnswer,
+  deliveryKey,
   deliveryPaths,
+  inputHolds,
   lockInfoPid,
   notRunningAnswer,
   parseCancelMarker,
@@ -200,9 +214,9 @@ const DELIVER_DEADLINE_MS = 15 * 60_000;
 const SHELL_READY_DEADLINE_MS = 15_000;
 /** How long one readiness check waits for the agent to be at rest. */
 const READY_POLL_MS = 500;
-/** How long a prompt waits for a session that is working to come to rest before it is typed. */
+/** How long a prompt waits for a session that is working to be ready again before it is typed. */
 const AT_REST_BEFORE_TYPING_MS = 30_000;
-/** One poll of that wait; a cancel is checked between polls. */
+/** One poll of that wait. */
 const AT_REST_POLL_MS = 1_000;
 /** How many lines of screen and scrollback stage 2 reads. */
 const SCREEN_LINES = 200;
@@ -290,19 +304,21 @@ switch (parsed.args.mode) {
 
 // Waits for the Claude Code that the typed line starts in the pane, then types
 // the prompt and submits it. Text and Enter in one send reads as an
-// unsubmitted paste, so Enter goes alone after 2 s. A pane is ready once the
-// multiplexer has seen Claude Code at rest in it for 2 s without a break and
-// the screen shows its input box: herdr's detector says idle or done; under
-// tmux, a session file tied to the pane says idle, so a Claude Code still
-// booting or at the trust dialog is never typed into. The screen never has to
-// stay still, so a status band or a clock in a status line cannot hold the
-// prompt back. A `claude -w` that refuses an untrusted checkout exits at once;
-// that is logged as UNTRUSTED and the lock is released straight away.
+// unsubmitted paste, so Enter goes alone after 2 s, and only once the input box
+// shows both the first and the last 40 characters of the typed line. A pane is
+// ready by deliver-core's rule: the multiplexer has seen Claude Code at rest in
+// it for 2 s without a break and the screen shows its input box (herdr's
+// detector says idle or done; under tmux, a session file tied to the pane says
+// idle, so a Claude Code still booting or at the trust dialog is never typed
+// into), or a "working" that does not end is overridden by the screen. The
+// screen never has to stay still, so a status band or a clock in a status line
+// cannot hold the prompt back. A `claude -w` that refuses an untrusted checkout
+// exits at once; that is logged as UNTRUSTED and the lock is released straight away.
 //
 // A read or a pane check that gets no usable answer is retried: before typing
 // until the pane check has failed for 30 s in a row, after typing for 30 s, and
 // a screen that still cannot be read after typing never leads to a second copy.
-function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness }: DeliverArgs): never {
+function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness, pastStart }: DeliverArgs): never {
   const startedAt = Date.now();
   const io = paneIO(mux);
   const state = resolveStateDir();
@@ -368,6 +384,30 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness }: Deliver
       }
       holdsPane = true;
       record("waiting");
+    }
+
+    // What is typed: the prompt itself within the inline limit; a longer one goes
+    // whole into a brief file, and its head and the brief's path are typed.
+    let line = prompt;
+    if (prompt.length > INLINE_PROMPT_LIMIT) {
+      const name = `delivery-${deliveryKey(pane)}`;
+      const at = Date.now();
+      const tooLong = (why: string): never =>
+        finish(EXIT_NOT_SENT, "NOT_SENT", `${why}; a typed prompt may be at most ${INLINE_PROMPT_LIMIT} characters, so nothing was typed: ${prompt}`);
+      const checked = inlinePrompt(prompt, briefPathFor(state, name, at, BRIEF_ATTEMPTS));
+      if (!checked.ok) return tooLong(checked.error);
+      let briefPath: string | null;
+      try {
+        mkdirSync(join(state, "prompts"), { recursive: true });
+        briefPath = claimBriefPath(state, name, at, (path) => createOnce(path, prompt));
+      } catch (err) {
+        return finish(EXIT_FAILED, "FAILED", `could not write the brief: ${err instanceof Error ? err.message : String(err)}; nothing typed: ${prompt}`);
+      }
+      if (briefPath === null) return finish(EXIT_FAILED, "FAILED", `every brief name for ${pane} was taken; nothing typed: ${prompt}`);
+      const inline = inlinePrompt(prompt, briefPath);
+      if (!inline.ok) return tooLong(inline.error);
+      line = inline.line;
+      log(`${pane} BRIEF: the prompt is ${prompt.length} characters, over ${INLINE_PROMPT_LIMIT}; written whole to ${briefPath}`);
     }
 
     const gone = (why: string): never => finish(EXIT_GONE, "GONE", `${why}; not typed: ${prompt}`);
@@ -447,19 +487,26 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness }: Deliver
       failed(r.error);
     };
 
+    // The readiness evidence, kept from one wait to the next where a wait continues the last.
+    let ready: ReadyState = { restSince: null };
+
     /**
-     * Waits until the agent has been at rest for the settle time with its input
-     * box shown, or until `until`; true when ready. A pane check with no usable
-     * answer is retried until it has failed for CHECK_RETRY_MS in a row; an
-     * unreadable screen only delays readiness. Once an agent has been seen in the
-     * pane, a pane with no agent means Claude Code exited: GONE.
+     * Waits until the agent is ready by deliver-core's rule, or until `until`:
+     * "agent" when it has been at rest for the settle time with its input box
+     * shown, "screen" when the screen overrode a "working" that did not end,
+     * null when `until` passed first. `lastWaiting` then says why. A pane check
+     * with no usable answer is retried until it has failed for CHECK_RETRY_MS in
+     * a row; an unreadable screen only delays readiness. Once an agent has been
+     * seen in the pane, a pane with no agent means Claude Code exited: GONE.
+     * `continues`: the evidence the previous wait gathered still counts.
      */
-    const awaitReady = (until: number, agentSeenBefore: boolean): boolean => {
-      let ready: ReadyState = { restSince: null };
+    let lastWaiting = "";
+    const awaitReady = (until: number, agentSeenBefore: boolean, continues = false, pollMs = READY_POLL_MS): "agent" | "screen" | null => {
+      if (!continues) ready = { restSince: null };
       let agentSeen = agentSeenBefore;
       let checkFailingSince: number | null = null;
       for (;;) {
-        if (Date.now() > until) return false;
+        if (Date.now() > until) return null;
         checkCancel();
         let waiting: string;
         const why = paneCheck(false);
@@ -474,117 +521,137 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness }: Deliver
           if (!r.ok && r.gone) gone(r.error);
           const screen = r.ok ? r.text.trim() : null;
           if (screen !== null && screenShowsTrustError(screen, trustAfter)) untrusted();
-          const outcome = io.agentWait(pane, ["idle", "done"], READY_POLL_MS);
+          const outcome = io.agentWait(pane, ["idle", "done"], pollMs);
           if (outcome === "gone") return gone("the pane closed before Claude Code was ready");
           if (outcome === "no-agent" && agentSeen) return gone("Claude Code no longer runs in the pane");
           if (outcome === "reached" || outcome === "timeout") agentSeen = true;
-          const verdict = readinessStep(ready, { at: Date.now(), rest: restSampleOf(outcome), screen, screenError: r.ok ? null : r.error });
+          // Not at rest: which state it is in decides whether the screen may override it.
+          const seen = outcome === "timeout" ? io.agent(pane) : null;
+          if (seen?.kind === "gone") return gone("the pane closed before Claude Code was ready");
+          const status = seen === null ? undefined : seen.kind === "agent" ? seen.status : null;
+          const verdict = readinessStep(ready, { at: Date.now(), rest: restSampleOf(outcome, status), screen, screenError: r.ok ? null : r.error });
           ready = verdict.state;
-          if (verdict.ready) return true;
+          if (verdict.ready) return verdict.via;
           waiting = verdict.waiting;
         }
+        lastWaiting = waiting;
         progressLine(waiting);
         Bun.sleepSync(500);
       }
     };
 
-    if (!awaitReady(startedAt + DELIVER_DEADLINE_MS, false)) return finish(EXIT_TIMEOUT, "TIMEOUT", `Claude Code never became ready; not typed: ${prompt}`);
+    if (awaitReady(startedAt + DELIVER_DEADLINE_MS, false) === null) return finish(EXIT_TIMEOUT, "TIMEOUT", `Claude Code never became ready; not typed: ${prompt}`);
 
     // Everything the typed line does is finished: the next start in this checkout may go.
     freeCheckoutLock();
     if (!prompt) return finish(0, "READY", "Claude Code is up; no prompt to type");
 
     // The launch types `/color <colour>` into the same TUI right after it starts.
-    // A prompt typed while that runs is dropped with nothing on screen, so wait
-    // for its acknowledgement first (capped, in case none comes), then for the
-    // agent to be at rest again after that turn (capped too: typeOnce still
-    // waits for rest right before the text goes).
-    const colourBy = Date.now() + 30_000;
-    while (Date.now() < colourBy) {
-      checkCancel();
-      const r = io.read(pane, { lines: SCREEN_LINES, source: "recent" });
-      if (!r.ok && r.gone) gone(r.error);
-      if (r.ok && r.text.includes("Session color set")) break;
-      progressLine("waiting for the colour acknowledgement");
-      Bun.sleepSync(500);
+    // A prompt typed while that runs is dropped with nothing on screen, so the
+    // first delivery into a new pane waits for its acknowledgement (capped, in
+    // case none comes), then for the agent to be ready again after that turn
+    // (capped too: typeOnce still waits right before the text goes). A session
+    // past its start-up has long acknowledged it, and the line may have scrolled away.
+    if (pastStart !== true) {
+      const colourBy = Date.now() + 30_000;
+      while (Date.now() < colourBy) {
+        checkCancel();
+        const r = io.read(pane, { lines: SCREEN_LINES, source: "recent" });
+        if (!r.ok && r.gone) gone(r.error);
+        if (r.ok && r.text.includes("Session color set")) break;
+        progressLine("waiting for the colour acknowledgement");
+        Bun.sleepSync(500);
+      }
+      awaitReady(colourBy + 10_000, true);
     }
-    awaitReady(colourBy + 10_000, true);
 
     // A failed send is never retried: whether any of it reached the pane is
     // unknown, so the stage stops as GONE or FAILED and the prompt is kept.
     // A session that started a turn since it was ready (a hook, a message from
-    // another session) would queue the prompt as a message, so it must be at rest
-    // right before the text goes. Returns what `landed` compares against, read
-    // after that wait: a turn that ends during it leaves `done` and a changed
-    // screen behind, and neither may count as the prompt's own turn.
-    const typeOnce = (): { wasDone: boolean; before: string } => {
-      const restBy = Date.now() + AT_REST_BEFORE_TYPING_MS;
-      let rest = io.agentWait(pane, ["idle", "done"], AT_REST_POLL_MS);
-      while (rest !== "reached") {
-        if (rest === "gone") gone("the pane closed before the prompt was typed");
-        if (rest === "no-agent") gone("Claude Code no longer runs in the pane");
-        if (Date.now() >= restBy) {
-          if (rest === "failed") failed(`${mux} gave no usable answer on whether ${pane} is at rest`);
-          finish(EXIT_TIMEOUT, "TIMEOUT", `the session was still working when the prompt was due; not typed: ${prompt}`);
-        }
-        checkCancel();
-        if (rest === "failed") Bun.sleepSync(RETRY_PAUSE_MS);
-        rest = io.agentWait(pane, ["idle", "done"], AT_REST_POLL_MS);
-      }
-      const baseline = { wasDone: io.finishedTurn(pane), before: recentScreen(io, pane) };
+    // another session) would queue the prompt as a message, so it must be ready
+    // again right before the text goes, by the same rule, continuing the evidence
+    // of the last wait. Returns what `landed` compares against, read after that
+    // wait: a turn that ends during it leaves `done` and a changed screen behind,
+    // and neither may count as the prompt's own turn.
+    const typeOnce = (): { wasDone: boolean; before: string; via: "agent" | "screen" } => {
+      const via = awaitReady(Date.now() + AT_REST_BEFORE_TYPING_MS, true, true, AT_REST_POLL_MS);
+      if (via === null) return finish(EXIT_TIMEOUT, "TIMEOUT", `the session was not at rest when the prompt was due (${lastWaiting}); not typed: ${line}`);
+      const baseline = { wasDone: io.finishedTurn(pane), before: recentScreen(io, pane), via };
       requireWitness();
       record("typing");
       checkCancel();
-      const r = io.sendText(pane, prompt);
+      const r = io.sendText(pane, line);
       typed = true;
       record("typed");
       sent(r);
       Bun.sleepSync(2000);
-      requireWitness();
-      sent(io.sendKeys(pane, ["enter"]));
       return baseline;
     };
-    const first = typeOnce();
+    /** How much of the line the input box shows now; null when the screen could not be read. */
+    const holdNow = (): InputHold | null => {
+      const s = screenRetrying();
+      return s.screen === null ? null : inputHolds(s.screen, line);
+    };
+
+    // Enter goes only once the input box shows both ends of the line. A copy
+    // none of which reached the box was dropped, and only that is typed once
+    // more; a part of one, or a screen that cannot be read, is cleared and never
+    // submitted.
+    let first = typeOnce();
+    let hold = holdNow();
+    const retyped = hold === "none";
+    if (retyped) {
+      first = typeOnce();
+      hold = holdNow();
+    }
+    if (hold !== "whole") {
+      if (hold !== "none") {
+        requireWitness();
+        sent(io.clearInput(pane, line.length));
+      }
+      const unread = hold === null ? " (the screen could not be read)" : "";
+      return finish(EXIT_NOT_SENT, "NOT_SENT", `input box does not hold the whole prompt${unread}; not submitted, not typed again: ${line}`);
+    }
+    requireWitness();
+    sent(io.sendKeys(pane, ["enter"]));
 
     // A prompt still in the input box gets one more Enter, never another copy.
     // An unreadable screen gets neither.
     Bun.sleepSync(3000);
     const afterEnter = screenRetrying();
-    const secondEnter = afterEnter.screen !== null && promptStillInInput(afterEnter.screen, prompt);
+    const secondEnter = afterEnter.screen !== null && promptStillInInput(afterEnter.screen, line);
     if (secondEnter) {
       requireWitness();
       sent(io.sendKeys(pane, ["enter"]));
     }
 
-    if (io.landed(pane, prompt, first.before, first.wasDone)) {
-      return secondEnter ? finish(0, "SENT (needed a second Enter)", prompt) : finish(0, "SENT", prompt);
+    // Only the screen proves the prompt was taken. With the agent's own state
+    // overridden by the screen, that state cannot be a sign of anything.
+    if (io.landed(pane, line, first.before, first.wasDone, { screenOnly: first.via === "screen" })) {
+      if (retyped) return finish(0, "SENT (retyped once: the first copy was dropped)", line);
+      return secondEnter ? finish(0, "SENT (needed a second Enter)", line) : finish(0, "SENT", line);
     }
 
-    // A copy that is anywhere on screen may yet be taken, or may sit in a question
-    // the workflow opened; typing again could run it twice, so it is left alone.
-    // Only a copy absent from the screen was dropped, and only that is retyped,
-    // once. A screen that cannot be read is never retyped into.
-    const head = promptHead(prompt);
-    const before = screenRetrying();
-    if (before.screen === null) {
-      return finish(0, "SENT (unconfirmed)", `the screen could not be read after typing: ${before.error}: ${prompt}`);
-    }
-    if (head === "" || before.screen.includes(head)) {
-      return finish(0, "SENT (unconfirmed)", `the prompt is on screen but Claude Code was not seen starting on it: ${prompt}`);
-    }
-    const again = typeOnce();
-    if (io.landed(pane, prompt, again.before, again.wasDone)) {
-      return finish(0, "SENT (retyped once: the first copy was dropped)", prompt);
-    }
-
+    // Typing again could run the prompt twice, so a copy that was submitted is never retyped.
     const last = screenRetrying();
     const reason =
       last.screen === null
-        ? `the screen could not be read after the retype: ${last.error}`
-        : promptStillInInput(last.screen, prompt)
-          ? "the retyped copy is still in the input box"
-          : "Claude Code did not take the retyped copy either";
-    return finish(EXIT_NOT_SENT, "NOT_SENT", `${reason}; not typed again: ${prompt}`);
+        ? `the screen could not be read after Enter (${last.error}), so nothing shows Claude Code took the prompt; read the pane before typing it again`
+        : promptStillInInput(last.screen, line)
+          ? `the prompt is still in the input box after ${secondEnter ? "a second" : "an"} Enter`
+          : "Claude Code was not seen taking the prompt: its head does not show above the input box";
+    return finish(EXIT_NOT_SENT, "NOT_SENT", `${reason}; not typed again: ${line}`);
+  }
+}
+
+/** Writes `text` to `path` only when nothing is there yet; false when the name is taken. */
+function createOnce(path: string, text: string): boolean {
+  try {
+    writeFileSync(path, text, { flag: "wx" });
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw err;
   }
 }
 

@@ -7,8 +7,10 @@
 //   progress/<key>.json      progress: written only by updateProgress (the owner's CLI verbs)
 //   by-session/<sessionId>   the key, one line: an alias that finds a record, never ownership
 //   claims/<launch id>.json  a launch claim: written once by the launcher, deleted only by prune
+//   claims/<launch id>.attempt  the last bind attempt under that claim: the SessionStart hook's breadcrumb
 //
-// Each file has one writer, and no session writes another session's files.
+// Each file has one writer, and no session writes another session's files,
+// except the attempt breadcrumb, which any session started under the claim replaces.
 // Every write goes to `<file>.<pid>.<rand>.tmp` and is renamed over the file,
 // so a reader always sees a whole file. A file that must be created exactly
 // once (a claim's record, a triage key) is published with `linkSync`, which
@@ -96,6 +98,11 @@ export function aliasPath(ctx: StoreContext, sessionId: string): string {
 
 export function claimPath(ctx: StoreContext, launchId: string): string {
   return join(ctx.stateDir, "claims", `${launchId}.json`);
+}
+
+/** `claims/<launch id>.attempt`: what the last SessionStart under this claim did. */
+export function attemptPath(ctx: StoreContext, launchId: string): string {
+  return join(ctx.stateDir, "claims", `${launchId}.attempt`);
 }
 
 // --- files ------------------------------------------------------------------------
@@ -336,6 +343,33 @@ export function readClaim(ctx: StoreContext, launchId: string): OrchestratorClai
   return claim?.key === launchId ? claim : null;
 }
 
+/**
+ * A breadcrumb the SessionStart hook leaves for each bind attempt under a
+ * claim: the session, "bound" or "unbound", and the route it bound by or why
+ * it did not (`BindMiss`).
+ */
+export type ClaimAttempt = { sessionId: string; result: "bound" | "unbound"; reason: string; at: number };
+
+/** Records a bind attempt under `launchId`, replacing the last one. Throws on an invalid id or a failed write. */
+export function writeClaimAttempt(ctx: StoreContext, launchId: string, attempt: ClaimAttempt): void {
+  if (!isFamilyKey(launchId) || !launchId.startsWith("l-")) throw new Error(`invalid launch id ${JSON.stringify(launchId)}`);
+  writeAtomic(attemptPath(ctx, launchId), json(attempt));
+}
+
+/** The last bind attempt under `launchId`, or null when there is none or it does not parse. */
+export function readClaimAttempt(ctx: StoreContext, launchId: string): ClaimAttempt | null {
+  if (!isFamilyKey(launchId) || !launchId.startsWith("l-")) return null;
+  const text = readText(attemptPath(ctx, launchId));
+  if (text === null) return null;
+  try {
+    const o = JSON.parse(text) as Record<string, unknown>;
+    if (typeof o.sessionId !== "string" || (o.result !== "bound" && o.result !== "unbound") || typeof o.reason !== "string" || typeof o.at !== "number") return null;
+    return { sessionId: o.sessionId, result: o.result, reason: o.reason, at: o.at };
+  } catch {
+    return null;
+  }
+}
+
 /** Every identity in the state dir, unparseable files skipped. */
 export function listIdentities(ctx: StoreContext): OrchestratorIdentity[] {
   let names: string[];
@@ -550,10 +584,20 @@ export type BindInput = {
 
 export type BindRoute = "owned" | "resume" | "claim" | "clear" | "new";
 
+/**
+ * Why a session bound nothing. With a claim given, the claim's own reason:
+ * `claim-missing` (no claim file), `claim-unreadable` (a file that does not
+ * parse as this claim), `record-exists` (its record exists and could not be
+ * taken), `owner-live` (its record is held by another live process). Without
+ * one, `no-claim-env`. `bad-session-id` for an id that is not a session id;
+ * `owner-live` too when the session's own record is held by another live process.
+ */
+export type BindMiss = "no-claim-env" | "claim-unreadable" | "claim-missing" | "record-exists" | "bad-session-id" | "owner-live";
+
 export type BindResult =
   | { ok: true; key: string; route: BindRoute; identity: OrchestratorIdentity }
-  | { ok: false; reason: "unbound" }
-  | { ok: false; reason: "live-owner"; key: string; sessionId: string; pid: number | null };
+  | { ok: false; reason: "unbound"; why: BindMiss }
+  | { ok: false; reason: "live-owner"; key: string; sessionId: string; pid: number | null; why: "owner-live" };
 
 function bindFacts(input: BindInput): OrchestratorBindFacts {
   return {
@@ -628,6 +672,14 @@ function newIdentity(key: string, input: BindInput, reg: NonNullable<BindInput["
  *   exist → create it from the claim with `linkSync`, so exactly one session
  *   wins. Its product is the repo of its cwd (`productOf`, as `register`
  *   derives it), not the claim's. The claim file stays; `prune` deletes it.
+ *   When that record exists and carries another session id, the same session
+ *   came back under a new id (a /clear, a restart in the same pane): rebind it,
+ *   the new id becoming `sessionId` and the old one joining `previousIds`, on
+ *   any SessionStart source, provided the record's incarnation is this process,
+ *   or is recorded and no longer runs while this caller knows its own process.
+ *   A nested session that inherited the variable meets a live other process
+ *   and binds nothing; a session racing another for a fresh claim cannot prove
+ *   the winner gone and binds nothing either.
  * - **clear** (when `allowClear`): no alias for this id, and a record whose
  *   recorded incarnation is this process → rebind it.
  * - **new** (`register` only): triage → `t-<hash(product)>`, created, or
@@ -636,26 +688,25 @@ function newIdentity(key: string, input: BindInput, reg: NonNullable<BindInput["
  *   creates it over a progress file left behind, starts with no progress: the
  *   previous triage's blocks, holds, dependencies and tasks are deleted.
  *
- * Throws when a write fails.
+ * When nothing binds, `why` says why (`BindMiss`). Throws when a write fails.
  */
 export function bindSession(ctx: StoreContext, input: BindInput): BindResult {
-  if (!isSessionId(input.sessionId)) return { ok: false, reason: "unbound" };
+  if (!isSessionId(input.sessionId)) return { ok: false, reason: "unbound", why: "bad-session-id" };
 
   const alias = aliasKey(ctx, input.sessionId);
   if (alias !== null) {
     const identity = readIdentity(ctx, alias);
     if (identity !== null) {
       if (mayTakeOver(ctx, identity, input.self)) return rebind(ctx, identity, input, identity.sessionId === input.sessionId ? "owned" : "resume");
-      return { ok: false, reason: "live-owner", key: identity.key, sessionId: identity.sessionId, pid: identity.pid };
+      return { ok: false, reason: "live-owner", key: identity.key, sessionId: identity.sessionId, pid: identity.pid, why: "owner-live" };
     }
   }
 
+  let why: BindMiss = "no-claim-env";
   if (input.claimId !== null) {
-    const claim = readClaim(ctx, input.claimId);
-    if (claim !== null && !existsSync(identityPath(ctx, claim.key))) {
-      const created = create(ctx, recordFromClaim(claim, bindFacts(input), productOf(input.cwd)), input, "claim");
-      if (created !== null) return created;
-    }
+    const claimed = bindClaim(ctx, input, input.claimId);
+    if (claimed.ok) return claimed;
+    why = claimed.why;
   }
 
   if (input.allowClear && alias === null && input.self !== null) {
@@ -664,7 +715,7 @@ export function bindSession(ctx: StoreContext, input: BindInput): BindResult {
   }
 
   const reg = input.register;
-  if (reg === undefined) return { ok: false, reason: "unbound" };
+  if (reg === undefined) return { ok: false, reason: "unbound", why };
 
   const product = reg.product();
   const triage = reg.role === "triage";
@@ -678,11 +729,29 @@ export function bindSession(ctx: StoreContext, input: BindInput): BindResult {
       if (triage) remove(progressPath(ctx, key));
       return created;
     }
-    if (!mayTakeOver(ctx, existing, input.self)) return { ok: false, reason: "live-owner", key, sessionId: existing.sessionId, pid: existing.pid };
+    if (!mayTakeOver(ctx, existing, input.self)) return { ok: false, reason: "live-owner", key, sessionId: existing.sessionId, pid: existing.pid, why: "owner-live" };
     if (triage && existing.sessionId !== input.sessionId) remove(progressPath(ctx, key));
     return rebind(ctx, existing, input, "new");
   }
-  return { ok: false, reason: "unbound" };
+  return { ok: false, reason: "unbound", why: "record-exists" };
+}
+
+/** The claim route of `bindSession`: the record created or rebound, or why neither happened. */
+function bindClaim(ctx: StoreContext, input: BindInput, claimId: string): BindResult | { ok: false; why: BindMiss } {
+  const claim = readClaim(ctx, claimId);
+  if (claim === null) return { ok: false, why: isFamilyKey(claimId) && existsSync(claimPath(ctx, claimId)) ? "claim-unreadable" : "claim-missing" };
+  if (!existsSync(identityPath(ctx, claim.key))) {
+    const created = create(ctx, recordFromClaim(claim, bindFacts(input), productOf(input.cwd)), input, "claim");
+    if (created !== null) return created;
+  }
+  const identity = readIdentity(ctx, claim.key);
+  if (identity === null) return { ok: false, why: "record-exists" };
+  if (isSelf(identity, input.self)) return rebind(ctx, identity, input, identity.sessionId === input.sessionId ? "owned" : "claim");
+  if (identityLive(ctx, identity, input.self?.pid ?? null)) return { ok: false, why: "owner-live" };
+  // Taking the record needs proof that its holder has gone: a recorded incarnation that no longer runs,
+  // seen by a caller that knows its own. Without it, two fresh sessions racing for one claim could both win.
+  if (input.self === null || identity.pid === null || identity.procStart === null) return { ok: false, why: "record-exists" };
+  return rebind(ctx, identity, input, identity.sessionId === input.sessionId ? "owned" : "claim");
 }
 
 /**
@@ -934,6 +1003,12 @@ export function prune(
 
   const claimDir = join(ctx.stateDir, "claims");
   for (const name of listDir(claimDir)) {
+    // A bind breadcrumb goes after as long as a claim, unreported: it says nothing once its claim is gone.
+    if (name.endsWith(".attempt")) {
+      const m = mtimeMs(join(claimDir, name));
+      if (m !== null && opts.now - m > CLAIM_MAX_AGE_MS) drop(join(claimDir, name));
+      continue;
+    }
     if (!name.endsWith(".json")) continue;
     const path = join(claimDir, name);
     const text = readText(path);

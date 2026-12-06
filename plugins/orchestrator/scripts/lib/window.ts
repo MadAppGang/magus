@@ -50,8 +50,8 @@ const VALUE_FLAGS = new Set([
   "trust-after",
   "expect-witness",
 ]);
-const BOOLEAN_FLAGS = new Set(["no-wait", "dry-run", "print-line"]);
-const DELIVER_FLAGS = new Set(["deliver-to", "prompt", "lock", "mux", "trust-after", "expect-witness"]);
+const BOOLEAN_FLAGS = new Set(["no-wait", "dry-run", "print-line", "past-start"]);
+const DELIVER_FLAGS = new Set(["deliver-to", "prompt", "lock", "mux", "trust-after", "expect-witness", "past-start"]);
 /** Flags that only make sense when a window or tab is opened, so never with `--print-line`. */
 const NOT_WITH_PRINT_LINE = ["prompt", "session", "no-wait", "dry-run"] as const;
 
@@ -108,6 +108,8 @@ export interface DeliverArgs {
   trustAfter?: string;
   /** The witness the pane must still show before any input: herdr's terminal id, or tmux `<pane_id>:<pane_pid>`. */
   expectWitness?: string;
+  /** The session is past its start-up, so its colour acknowledgement is not waited for. */
+  pastStart?: true;
 }
 
 export type ParseResult = { ok: true; args: StartArgs | PrintLineArgs | DeliverArgs } | { ok: false; error: string };
@@ -139,11 +141,11 @@ export type ParseResult = { ok: true; args: StartArgs | PrintLineArgs | DeliverA
  * and with `--print-line`.
  *
  * With `--deliver-to <pane>` the result is `DeliverArgs`; only `--prompt`,
- * `--lock`, `--mux`, `--trust-after` and `--expect-witness` may accompany it,
- * and `--mux` is required with a value of exactly `tmux` or `herdr`.
- * `--expect-witness` needs a non-empty value, with either `--mux`. Any of
- * `--lock`, `--mux`, `--trust-after` or `--expect-witness` without
- * `--deliver-to` is an error.
+ * `--lock`, `--mux`, `--trust-after`, `--expect-witness` and the bare
+ * `--past-start` may accompany it, and `--mux` is required with a value of
+ * exactly `tmux` or `herdr`. `--expect-witness` needs a non-empty value, with
+ * either `--mux`. Any of `--lock`, `--mux`, `--trust-after`, `--expect-witness`
+ * or `--past-start` without `--deliver-to` is an error.
  *
  * With `--print-line` the result is `PrintLineArgs`; `--prompt`, `--session`,
  * `--no-wait`, `--dry-run` and `--deliver-to` may not accompany it.
@@ -194,12 +196,14 @@ export function parseArgs(argv: readonly string[], env: Readonly<Record<string, 
         ...(lock ? { lock } : {}),
         ...(trustAfter ? { trustAfter } : {}),
         ...(expectWitness !== undefined ? { expectWitness } : {}),
+        ...(booleans.has("past-start") ? { pastStart: true } : {}),
       },
     };
   }
   for (const key of ["lock", "mux", "trust-after", "expect-witness"]) {
     if (values.has(key)) return { ok: false, error: `--${key} is internal and only valid with --deliver-to` };
   }
+  if (booleans.has("past-start")) return { ok: false, error: "--past-start is internal and only valid with --deliver-to" };
 
   const printLine = booleans.has("print-line");
   if (printLine) {
@@ -413,12 +417,11 @@ function buildBareLaunch(spec: LaunchSpec): string {
  * this throws exactly when that does.
  */
 export function buildLaunchLine(spec: LaunchSpec): string {
-  return (
-    "git pull --ff-only && " +
-    '{ ! command -v magus >/dev/null 2>&1 || magus sync || echo "ticket-window: magus sync failed; continuing without it"; } && ' +
-    buildLaunch(spec)
-  );
+  return `git pull --ff-only && ${MAGUS_SYNC_STEP} && ${buildLaunch(spec)}`;
 }
+
+/** Runs `magus sync` only where `magus` is installed; its failure is reported and does not stop the line. */
+const MAGUS_SYNC_STEP = '{ ! command -v magus >/dev/null 2>&1 || magus sync || echo "ticket-window: magus sync failed; continuing without it"; }';
 
 /** Wraps a value in single quotes for a POSIX shell, writing each `'` as `'\''`. */
 function shellQuote(value: string): string {
@@ -428,10 +431,12 @@ function shellQuote(value: string): string {
 /**
  * Builds the shell line a manager types into a child's pane:
  *
- *   cd '<dir>' && git pull --ff-only && <launch>
+ *   cd '<dir>' && git pull --ff-only && { ! command -v magus >/dev/null 2>&1 || magus sync || echo "…"; } && <launch>
  *
- * `<launch>` is `buildLaunch(spec)`; there is no `magus sync` step. `dir` is
- * single-quoted with every `'` written as `'\''`.
+ * The `magus sync` step is the one the ticket window runs, so the child's
+ * worktree gets the project's plugins: skipped where `magus` is not installed,
+ * reported and passed over when it fails. `<launch>` is `buildLaunch(spec)`.
+ * `dir` is single-quoted with every `'` written as `'\''`.
  *
  * Throws an Error when `dir` is not absolute or contains a newline or NUL, or
  * when `buildLaunch` would throw.
@@ -440,7 +445,7 @@ export function buildChildLine(spec: LaunchSpec & { dir: string }): string {
   if (!spec.dir.startsWith("/")) throw new Error(`checkout path must be absolute: ${quote(spec.dir)}`);
   if (/[\n\0]/.test(spec.dir)) throw new Error(`checkout path contains a newline or NUL: ${quote(spec.dir)}`);
   const launch = buildLaunch(spec);
-  return `cd ${shellQuote(spec.dir)} && git pull --ff-only && ${launch}`;
+  return `cd ${shellQuote(spec.dir)} && git pull --ff-only && ${MAGUS_SYNC_STEP} && ${launch}`;
 }
 
 /**

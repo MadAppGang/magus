@@ -10,8 +10,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type Multiplexer, parseProcessInfo, resolveHerdrBin } from "../../../hooks/lib/mux-core.ts";
+import { type Multiplexer, ancestry, parseProcessInfo, parsePsTable, resolveHerdrBin } from "../../../hooks/lib/mux-core.ts";
 import { type SendKey, alternationRegex, parseAgentInfo, parseSlotRegistry, shellInForeground } from "../child-pane-core.ts";
+import { EVIDENCE_CHARS, headCountAboveInput } from "../deliver-core.ts";
 import { type HerdrResult, type HerdrRunner, type LayoutCommand, type LayoutOutcome, HERDR_TIMEOUT_MS, applyLayout, failureDetail, herdrRunner, readLivePanes, readTabLayout, spawnEnv } from "../herdr-cli.ts";
 import type { LivePanes } from "../pane-layout.ts";
 import { claudeConfigDirOf, incarnationLive } from "../record-store.ts";
@@ -89,6 +90,8 @@ export interface PaneIO {
   agentWait(pane: string, until: readonly WaitStatus[], timeoutMs: number): WaitOutcome;
   /** Whether the pane's own shell is in the foreground; null when that could not be read. */
   shellForeground(pane: string): boolean | null;
+  /** Whether process `pid` runs in the pane: it descends from the pane's own process. Null when that could not be read. */
+  hosts(pane: string, pid: number): boolean | null;
   /**
    * "visible": the screen as shown now. "recent": the last `lines` lines, unwrapped;
    * under herdr, a recent read of a working agent returns the visible screen.
@@ -105,11 +108,21 @@ export interface PaneIO {
   sendText(pane: string, text: string): Result;
   sendKeys(pane: string, keys: readonly KeyName[]): Result;
   /**
+   * Deletes up to `chars` characters from Claude Code's input box, as that
+   * many Backspace presses: what a prompt that must not be submitted leaves.
+   */
+  clearInput(pane: string, chars: number): Result;
+  /**
    * Whether Claude Code took a submitted prompt, waiting up to 15 s. `before`
    * is the screen just before the prompt was typed; `wasDone` is
-   * `finishedTurn` as it was then.
+   * `finishedTurn` as it was then. Never true unless the prompt's head (its
+   * first 40 characters) shows above the input box: in more copies than
+   * `before` had, or, with no new copy, alongside a sign that Claude Code
+   * started on it (herdr: the agent turned working, or done; tmux: the screen
+   * changed and the prompt left the input box). `screenOnly`: only a new copy
+   * counts, for an agent whose reported state was already overridden by the screen.
    */
-  landed(pane: string, prompt: string, before: string, wasDone: boolean): boolean;
+  landed(pane: string, prompt: string, before: string, wasDone: boolean, opts?: { screenOnly?: boolean }): boolean;
   /** Every pane on this multiplexer's server, in any window or tab, with its witness. */
   livePanes(): LiveList;
   /** The window or tab holding `main`. `live` saves a second pane list when the caller has one. */
@@ -170,16 +183,12 @@ export function herdrJson(args: readonly string[]): { ok: boolean; out: string }
 
 /** The part of a prompt looked for on screen: its first 40 characters, up to the first line break. */
 export function promptHead(prompt: string): string {
-  return prompt.slice(0, 40).split("\n")[0] ?? "";
+  return prompt.slice(0, EVIDENCE_CHARS).split("\n")[0] ?? "";
 }
 
-/** The screen without its input box: everything but the last `❯` line. */
-function outsideInput(screen: string): string {
-  const lines = screen.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (lines[i]?.trimStart().startsWith("❯")) return [...lines.slice(0, i), ...lines.slice(i + 1)].join("\n");
-  }
-  return screen;
+/** How many copies of the prompt's head a screen shows above its input box. */
+function headsShown(screen: string, prompt: string): number {
+  return headCountAboveInput(screen, promptHead(prompt));
 }
 
 const HERDR_KEYS: Readonly<Record<KeyName, string>> = {
@@ -281,6 +290,13 @@ function herdrIO(run: HerdrRunner, env: Readonly<Record<string, string | undefin
       const procs = parseProcessInfo(r.stdout.trim() !== "" ? r.stdout : r.stderr, r.exitCode);
       return procs !== null && typeof procs === "object" ? shellInForeground(procs) : null;
     },
+    hosts: (pane, pid) => {
+      const r = run(["pane", "process-info", "--pane", pane]);
+      const procs = parseProcessInfo(r.stdout.trim() !== "" ? r.stdout : r.stderr, r.exitCode);
+      if (procs === null || typeof procs !== "object") return null;
+      const table = psTable();
+      return table === null ? null : ancestry(parsePsTable(table), pid).includes(procs.shellPid);
+    },
     read: (pane, { lines, source }) => {
       if (source === "visible") return readAnswer(paneRead(pane, "visible"), pane);
       const viaAgent = run(["agent", "read", pane, "--source", "recent-unwrapped", "--lines", String(lines)]);
@@ -315,10 +331,38 @@ function herdrIO(run: HerdrRunner, env: Readonly<Record<string, string | undefin
       }
       return { ok: true };
     },
-    // herdr tracks the agent's state: a prompt Claude Code took turns it to
+    clearInput: (pane, chars) => {
+      for (let i = 0; i < chars; i++) {
+        const sent = herdrResult(run(["pane", "send-keys", pane, HERDR_KEYS.backspace]), "pane send-keys");
+        if (!sent.ok) return sent;
+      }
+      return { ok: true };
+    },
+    // The screen decides, as under tmux: the prompt's head must show above the
+    // input box. herdr's state is the sign that a copy already on screen from an
+    // earlier prompt is this one: a prompt Claude Code took turns the agent to
     // working, or to done when the turn is already over. A pane that was already
     // done would satisfy `done` at once, so only `working` proves anything there.
-    landed: (pane, _prompt, _before, wasDone) => agentReaches(pane, wasDone ? ["working"] : ["working", "done"], LANDED_WAIT_MS).ok,
+    // The state wait also paces the screen reads.
+    landed: (pane, prompt, before, wasDone, opts) => {
+      const earlier = headsShown(before, prompt);
+      const by = Date.now() + LANDED_WAIT_MS;
+      let started = false;
+      for (;;) {
+        const pollStarted = Date.now();
+        const reached = agentReaches(pane, wasDone ? ["working"] : ["working", "done"], HERDR_AGENT_POLL_MS);
+        if (reached.errorCode === "pane_not_found") return false;
+        if (reached.ok && opts?.screenOnly !== true) started = true;
+        const r = io.read(pane, { lines: RECENT_LINES, source: "recent" });
+        if (!r.ok && r.gone) return false;
+        if (r.ok) {
+          const shown = headsShown(r.text, prompt);
+          if (shown > earlier || (shown > 0 && started)) return true;
+        }
+        if (Date.now() > by) return false;
+        if (Date.now() - pollStarted < TMUX_POLL_MS) Bun.sleepSync(TMUX_POLL_MS);
+      }
+    },
     livePanes: () => {
       const listed = readLivePanes(run);
       return listed.ok ? { ok: true, panes: listed.live } : { ok: false, error: listed.error };
@@ -632,6 +676,13 @@ function tmuxIO(tmux: TmuxRunner, sessionsDir: string, ps: () => string | null, 
       const r = display(pane, ["#{pane_current_command}"]);
       return r.ok ? isShellCommand(r.values[0] ?? "") : null;
     },
+    hosts: (pane, pid) => {
+      const r = display(pane, ["#{pane_pid}"]);
+      const panePid = r.ok ? Number(r.values[0]) : Number.NaN;
+      if (!Number.isInteger(panePid)) return null;
+      const table = ps();
+      return table === null ? null : ancestry(parsePsTable(table), pid).includes(panePid);
+    },
     read: (pane, { lines, source }) => {
       const r = capture(pane, source, lines);
       return r.ok ? { ok: true, text: r.out } : { ok: false, gone: tmuxSaysGone(r.out), error: `could not read ${pane}: ${r.out || "tmux capture-pane failed"}` };
@@ -666,27 +717,28 @@ function tmuxIO(tmux: TmuxRunner, sessionsDir: string, ps: () => string | null, 
       }
       return { ok: true };
     },
+    // -N repeats the key in one call.
+    clearInput: (pane, chars) => (chars <= 0 ? { ok: true } : tmuxResult(tmux(["send-keys", "-t", pane, "-N", String(chars), "BSpace"]), "send-keys")),
     // tmux cannot tell what Claude Code is doing, so the screen decides. The
-    // prompt landed when its first 40 characters show outside the input box (the
-    // transcript echoes a submitted prompt), or when the screen differs from the
-    // one before typing and the prompt is not in the input box (Claude Code
-    // cleared the box and is working). A dropped prompt leaves the screen as it was.
-    // Only a screen that was read counts: a pane that is gone never took it, and
-    // a read that failed proves nothing either way.
-    landed: (pane, prompt, before) => {
-      const head = promptHead(prompt);
+    // prompt landed when its first 40 characters show above the input box (the
+    // transcript echoes a submitted prompt) in more copies than before typing,
+    // or when they show there, the screen differs from the one before typing and
+    // the prompt is not in the input box (Claude Code cleared the box and is
+    // working). A screen that merely changed is not enough, and a dropped prompt
+    // leaves the screen as it was. Only a screen that was read counts: a pane
+    // that is gone never took it, and a read that failed proves nothing either way.
+    landed: (pane, prompt, before, _wasDone, opts) => {
+      const earlier = headsShown(before, prompt);
       const by = Date.now() + LANDED_WAIT_MS;
       for (;;) {
         const r = capture(pane, "recent", RECENT_LINES);
         if (!r.ok && tmuxSaysGone(r.out)) return false;
-        if (!r.ok) {
-          if (Date.now() > by) return false;
-          Bun.sleepSync(500);
-          continue;
+        if (r.ok) {
+          const screen = r.out;
+          const shown = headsShown(screen, prompt);
+          if (shown > earlier) return true;
+          if (shown > 0 && opts?.screenOnly !== true && screen !== before && !promptStillInInput(screen, prompt)) return true;
         }
-        const screen = r.out;
-        if (head !== "" && outsideInput(screen).includes(head)) return true;
-        if (screen !== before && !promptStillInInput(screen, prompt)) return true;
         if (Date.now() > by) return false;
         Bun.sleepSync(500);
       }

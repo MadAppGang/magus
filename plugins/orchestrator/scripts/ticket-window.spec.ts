@@ -87,7 +87,8 @@ test("deliver logs SENT when the session starts working on the prompt", async ()
   expect(enters(c, e.pane)).toHaveLength(1);
 }, 30_000);
 test("deliver types nothing into a session that started working after it was ready, and stops as TIMEOUT", async () => {
-  const c = await space(), e = c.seed({ agentStatus: 'working' });
+  // The screen shows the turn running, so it cannot override the busy state.
+  const c = await space(), e = c.seed({ agentStatus: 'working', screens: [simAgentScreen('esc to interrupt')] });
   // Readiness samples report rest; the final, longer wait sees the actual busy pane.
   const atRest = JSON.stringify({ id: 'cli:agent:wait', result: { type: 'agent_info', agent: { pane_id: e.pane, agent: 'claude', agent_status: 'idle' } } });
   mutateSim(c, s => { s.responses = [{ argv: ['agent', 'wait', e.pane, '--until', 'idle', '--until', 'done', '--timeout', '500'], times: 100, stdout: atRest }]; });
@@ -162,7 +163,8 @@ test('REQ-12: a second stage on the same pane exits 9 while the first still send
 }, 30000);
 
 test('REQ-11, REQ-14: progress explains a busy pane; cancellation stops it before any input', async () => {
-  const c = await space(), { pane } = c.seed({ agentStatus: 'working' });
+  // The screen shows the turn running, so it cannot override the busy state.
+  const c = await space(), { pane } = c.seed({ agentStatus: 'working', screens: [simAgentScreen('esc to interrupt')] });
   const paths = deliveryPaths(c.s.ctx.stateDir, pane);
   const [stage, reply] = await Promise.all([deliver(c, pane, 'never type this'), (async () => {
     await waitLog(c, pane + ' WAITING', 18000);

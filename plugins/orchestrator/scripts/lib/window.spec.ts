@@ -899,7 +899,7 @@ describe("standalone and child launch lines", () => {
     }
   });
 
-  test("TEST-43 [REQ-31] prepends only cd and git pull to default and custom child launches", () => {
+  test("TEST-43 [REQ-31] prepends cd to the ticket window's git pull and magus sync for default and custom child launches", () => {
     const dir = join(tmpdir(), "orchestrator-window-testdata", "child checkout");
     const specs = [
       { name: "child", colour: "green" as const },
@@ -910,8 +910,8 @@ describe("standalone and child launch lines", () => {
     for (const spec of specs) {
       const line = buildChildLine({ ...spec, dir });
 
-      expect(line).toBe("cd '" + dir + "' && git pull --ff-only && " + buildLaunch(spec));
-      expect(line).not.toContain("magus");
+      expect(line).toBe("cd '" + dir + "' && " + buildLaunchLine(spec));
+      expect(line).toContain("magus sync");
     }
   });
 
@@ -927,7 +927,7 @@ describe("standalone and child launch lines", () => {
 
     for (const { suffix, quoted } of cases) {
       expect(buildChildLine({ ...spec, dir: root + suffix })).toBe(
-        "cd '" + root + quoted + "' && git pull --ff-only && " + buildLaunch(spec),
+        "cd '" + root + quoted + "' && " + buildLaunchLine(spec),
       );
     }
   });

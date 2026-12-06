@@ -4,6 +4,34 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [orchestrator 0.11.0] - 2026-12-06
+
+### Fixed
+
+- **A prompt is typed whole, or reported not sent.** Every typed prompt keeps to the
+  600-character inline limit; a longer one goes to a brief file, and `child-pane send`
+  refuses longer text. Enter is pressed only when the input box holds both ends of the
+  prompt, and `SENT` needs the prompt's start echoed above the box. A changed screen, or
+  herdr reporting "working", is no longer taken as delivery.
+- **A stuck "working" no longer blocks a prompt.** When the agent has reported working
+  for 10 s while three reads over 5 s show an empty input box and no "esc to interrupt",
+  the pane counts as ready. "Blocked" is never overridden. A prompt to a running child no
+  longer waits for the colour acknowledgement.
+- **A long-running child is no longer taken for another agent.** A session that comes
+  back under a new id rebinds its claim once the old process is gone, and the pane's own
+  recorded process counts as the child.
+
+### Added
+
+- **An unbound child says why.** The session-record hook leaves a note for each claim,
+  and `child-pane wait` and `prompt` report the claim, the record and that note. The child
+  launch line runs `magus sync` before Claude Code starts, as the manager's does.
+- **Every session that changes code opens with a dev workflow.** The manager and child
+  skills say so for every way a session is started; a child with no workflow named only
+  manages.
+
+---
+
 ## [claudish 2.18.5] - 2026-12-06
 
 ### Fixed

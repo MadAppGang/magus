@@ -65,6 +65,12 @@ Start the matching workflow with the Skill tool, passing the ticket id, URL and 
 
 These hold from now until the final report, including every phase of the workflow above.
 
+**Every session that changes code opens with a workflow.** Any session you start that will
+change code, by any route (a child pane, `--print-line`, a hand-typed launch, a `/clear` and
+new prompt), has its first prompt open with the workflow: `/dev:fix` for a bug, `/dev:dev`
+for a feature or improvement, `/dev:debug` when the cause is unknown. A session that only
+manages, reads or reports needs none.
+
 1. **One ticket, one branch, one worktree, this session.** A ticket added mid-way gets its
    own commit on the same branch. Never open a second branch or worktree in this repo, and
    never `cd` into another checkout. A ticket may hold a list of related work across
@@ -140,7 +146,8 @@ is moved into a brief file by the script, which types only the part before " —
 that part short. It is `/orchestrator:child <id> <url> — ` and then:
 
 1. The workflow: `dev:fix` for a bug, `dev:dev` for a feature or improvement, `dev:debug`
-   when the cause is unknown.
+   when the cause is unknown. Always name one when the child changes code: a child given
+   none does management only and changes no code.
 2. Exactly which part this child does, and what it must leave alone.
 3. Every setup answer the workflow would ask: depth, automation, workspace, validation.
 4. The exact checks that prove the part is done, and whether it may tag, release or deploy
@@ -248,7 +255,9 @@ because a worktree guard refuses that word in a heredoc.
 | 13 | `not-up`: step 2. `blocked`: `read`, then decide. `unbound`: back to step 2 within its 10 minutes, then `prompt` again; tell the user only as step 2 says. `other-agent`: tell the user |
 | The Bash call timed out | The prompt may already be typed. `read` first, and never `prompt` again blind |
 
-**5. Drive the start.** `child-pane read --pane P` until the workflow runs. Answer setup
+**5. Drive the start.** `child-pane read --pane P` until the workflow runs. A child that
+changes code and shows no workflow running got a prompt without one: send it the workflow,
+never let it edit code without one. Answer setup
 questions and menus from the ticket and the code: `send --pane P --key <one key>`, one per
 call, reading before and after. Keys: `enter`, `escape`, `up`, `down`, `left`, `right`, `tab`,
 `backspace`, `space`, a digit. For text, `send --pane P --text '<text>' --key enter`.

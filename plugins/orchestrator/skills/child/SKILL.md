@@ -55,7 +55,9 @@ report target is missing), ask the manager by SendMessage to resend it in full, 
 
 Start the workflow the prompt names with the Skill tool (`dev:fix`, `dev:dev` or
 `dev:debug`), passing the ticket and the part, and answer its setup questions from the
-prompt. If the prompt names none, ask the manager once.
+prompt. If the prompt names none, you do management only: read, report and answer, and
+change no code. Ask the manager once, by SendMessage, which workflow to run, and wait for it
+before any code change.
 
 ## While working
 

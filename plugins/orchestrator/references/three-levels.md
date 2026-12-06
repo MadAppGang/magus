@@ -236,6 +236,12 @@ bun --env-file=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/ticket-ref.ts" '<ref>' -
 | `green`, `blue` | `dev:dev` |
 | `null` | At the start, triage asks the user once which kind it is, adds a label of that kind (one that already exists in the tracker when it has one), and calls the script again. A manager that meets it asks the user once, starts that workflow, and sends the kind to triage by SendMessage; triage sets the label |
 
+The same rule holds for every session a manager starts that will change code, by any route:
+a child pane, `--print-line`, a hand-typed launch. Its first prompt opens with the workflow,
+`/dev:fix` for a bug, `/dev:dev` for a feature or improvement, `/dev:debug` when the cause is
+unknown. A child whose prompt names none does management only, changes no code, and asks its
+manager once which workflow to run.
+
 `name` is the slug (`abc-123`, `gh-123` for this repo's issue, `<repo>-123` for another
 repo's) and the words, lower-cased and joined, at most 48 characters. It names the window or
 tab, the worktree and the branch. `name` is `null` until `--words` is given; the script exits
@@ -388,15 +394,15 @@ commit lands, so running managers also get it by message and pass it to their ch
 | `ExitWorktree` refuses, counting commits from the old base | Prove nothing is lost with `git log origin/main..HEAD`. Never force it. Ask the user |
 | A child sits stopped at a question for hours | Its manager subscribes with `notify_when_idle` and runs `child-pane.ts list` between steps |
 | A resume wipes the session scratchpad | Keep scripts that must survive, such as the status script, in a durable folder |
-| The launcher logs `SENT (unconfirmed)` or `NOT_SENT` | Read the pane. Unconfirmed: the prompt is on screen; submit or wait, never type it again. `NOT_SENT`: send the prompt by hand, once |
+| The launcher logs `NOT_SENT` | Read the pane, then send the prompt by hand, once. Its reason says why: the input box did not hold the whole prompt (cleared, never submitted), the prompt was over the 600-character limit with no short head (nothing typed), or its head never showed above the input box after Enter |
 | One prompt ran twice in a session | Look at the pane before acting on any `SENT` line. A second copy comes from a second sender: a hand-typed copy while the stage still ran, or a killed stage whose last call still landed. Stop the duplicate turn; next time send by hand only through `--cancel-deliver` |
 | `child-pane.ts` exits 9 | This session is not the live owner of a manager record. Tell the user and stop the child steps |
 | `child-pane.ts` exits 10 | This session's multiplexer pane is unknown, or it runs in neither tmux nor herdr. Children cannot open; tell the user |
 | `child-pane.ts` exits 11 | That pane is not a child of this manager. `child-pane.ts list` names the children |
 | `child-pane.ts` exits 12 | 10 children are open. `--past-limit` only on the user's word |
 | `child-pane.ts` exits 13 | The pane's state does not allow it; `status` says which: `not-up`, `blocked`, `working`, `other-agent`, `unbound`, `busy` or `bound` |
-| `child-pane.ts wait --until up` exits 4, or `prompt` exits 13 `unbound`, and the error names the orchestrator plugin | Claude Code has run in the pane for 45 s without binding the child's claim. The binding is the plugin's SessionStart hook, so a missing plugin is the likely cause, but a slow start can still bind. Keep waiting within the usual budget; only when it runs out still unbound, tell the user and pass on the directory the error names for `claude plugin list` |
-| `child-pane.ts prompt` exits 1 | An error that says `nothing was typed` left the pane untouched: fix what it names and send again. Any other may follow a typed prompt: read the pane first, never resend blind |
+| `child-pane.ts wait --until up` exits 4, or `prompt` exits 13 `unbound` | Claude Code is up in the pane but has not bound the child's claim. `bind` says what the store shows: the claim file and its age, whether a record exists, and the SessionStart hook's last attempt with its reason. With an attempt, act on its reason. Without one past 45 s, the error says the hook never ran and asks whether the orchestrator plugin is loaded there: a missing plugin is the likely cause, but a slow start can still bind. Keep waiting within the usual budget; only when it runs out still unbound, tell the user and pass on the directory the error names for `claude plugin list` |
+| `child-pane.ts prompt` or `send` exits 1 | An error that says `nothing was typed` left the pane untouched: fix what it names and send again (`send` refuses text over 600 characters; a prompt goes through `prompt`). Any other from `prompt` may follow a typed prompt: read the pane first, never resend blind |
 | `child-pane.ts` exits 14 | The layout left a pane outside the herdr tab. `layout.error` names the command that puts it back, and the user runs it |
 | `child-pane.ts` exits 15, or `layout.status` is `refused` | The window or tab holds panes the orchestrator did not open, and nothing was moved. Tell the user once. Never move or close those panes |
 | `child-pane.ts prompt` exits 16 | Another delivery for that pane is running; nothing was typed. Wait for it (`child-pane read`), never send a second copy |

@@ -15,6 +15,10 @@
 // behind and prunes old state, outside this hook's watchdog. One `stat` of the
 // stamp decides; ORCHESTRATOR_CLEANUP=off starts nothing. Last, the brief
 // (scripts/lib/panel-brief.ts) is printed: the legend and the session's own row.
+// Whenever ORCHESTRATOR_CLAIM is set, bound or not, the attempt is left in
+// claims/<launch id>.attempt: { sessionId, result: "bound"|"unbound", reason,
+// at }, the reason being the route it bound by or why it did not, for
+// child-pane.ts to explain a claim that stays unbound.
 //
 // SessionStart (compact): compaction keeps the session id and the process, so
 // nothing is bound, published or cleaned up. A session that owns its record
@@ -30,7 +34,7 @@
 // hookSpecificOutput.additionalContext is the brief; every other path prints
 // nothing. Exits 0 on every path, within a 3 s watchdog: a slow herdr publish
 // that uses the watchdog up leaves the brief out, never the session blocked.
-// Writes only the identity file, never the progress file.
+// Writes only the identity file and the attempt breadcrumb, never the progress file.
 
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -39,6 +43,8 @@ import { herdrIdsOf } from "../scripts/lib/herdr-meta.ts";
 import { clearRecord, publishRecord } from "../scripts/lib/herdr-publish.ts";
 import { recordMuxOf, sessionMuxNow } from "../scripts/lib/mux/session.ts";
 import {
+  type BindResult,
+  type ClaimAttempt,
   type StoreContext,
   aliasPath,
   bindSession,
@@ -48,6 +54,7 @@ import {
   readRecord,
   safeCwd,
   writableKey,
+  writeClaimAttempt,
 } from "../scripts/lib/record-store.ts";
 import { maybeSpawnCleanup } from "../scripts/lib/cleanup-spawn.ts";
 import { hookContext, sessionStartBrief } from "../scripts/lib/panel-brief.ts";
@@ -71,6 +78,15 @@ function briefOf(ctx: StoreContext, key: string): string | null {
   return record === null ? null : hookContext("SessionStart", sessionStartBrief(record, Date.now(), ORCH_STATE));
 }
 
+/** Leaves the bind attempt's breadcrumb for the launcher's diagnostics; a failed write is ignored. */
+function leaveAttempt(ctx: StoreContext, claimId: string, attempt: ClaimAttempt): void {
+  try {
+    writeClaimAttempt(ctx, claimId, attempt);
+  } catch {
+    // The breadcrumb only explains a missing bind; without it the launcher says the hook never ran.
+  }
+}
+
 /** The text to print on stdout, or null for none. */
 function sessionStart(ctx: StoreContext, sessionId: string, payload: HookPayload, env: NodeJS.ProcessEnv): string | null {
   const source = typeof payload.source === "string" ? payload.source : "";
@@ -85,16 +101,23 @@ function sessionStart(ctx: StoreContext, sessionId: string, payload: HookPayload
   const now = Date.now();
   const home = env.HOME || homedir();
   const session = sessionMuxNow(env, { home, stateDir: ctx.stateDir });
-  const bound = bindSession(ctx, {
-    sessionId,
-    claimId,
-    cwd: typeof payload.cwd === "string" && payload.cwd !== "" ? payload.cwd : safeCwd(env, home),
-    herdr: herdrIdsOf(env, session),
-    mux: recordMuxOf(session),
-    now,
-    self: ownPid(ctx.claudeConfigDir),
-    allowClear: source === "clear",
-  });
+  let bound: BindResult;
+  try {
+    bound = bindSession(ctx, {
+      sessionId,
+      claimId,
+      cwd: typeof payload.cwd === "string" && payload.cwd !== "" ? payload.cwd : safeCwd(env, home),
+      herdr: herdrIdsOf(env, session),
+      mux: recordMuxOf(session),
+      now,
+      self: ownPid(ctx.claudeConfigDir),
+      allowClear: source === "clear",
+    });
+  } catch (err) {
+    if (claimId !== null) leaveAttempt(ctx, claimId, { sessionId, result: "unbound", reason: `write-failed: ${err instanceof Error ? err.message : String(err)}`, at: now });
+    throw err;
+  }
+  if (claimId !== null) leaveAttempt(ctx, claimId, { sessionId, result: bound.ok ? "bound" : "unbound", reason: bound.ok ? bound.route : bound.why, at: now });
   if (!bound.ok) return null;
 
   const record = readRecord(ctx, bound.key);
