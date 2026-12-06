@@ -758,6 +758,7 @@ export function paneAgentLine(slot: ClaudishSlot, batch: BatchAgent = { kind: 'n
   const a = slotAgent(slot)
   if (a.requested === null && a.loaded === null) return batch.kind === 'none' ? null : { text: 'Agent: none', mismatch: false }
   if (a.loaded === null && !isTerminal(slot.state)) return { text: `Agent: ${a.requested} (requested)`, mismatch: false }
+  if (a.loaded === null && !a.mismatch) return { text: `Agent: ${a.requested} (requested, not confirmed)`, mismatch: false }
   if (!a.mismatch) return { text: `Agent: ${a.name}`, mismatch: false }
   // The reason only when it is about the agent: any other failure is the header's, as today.
   const why = slot.reason === 'agent_rejected' ? ` · ${slot.detail ? `agent_rejected: ${slot.detail}` : 'agent_rejected'}` : ''

@@ -4,6 +4,21 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [claudish 2.18.5] - 2026-12-06
+
+### Fixed
+
+- **A slot that ended before its first turn no longer shows as an agent mismatch.** claudish
+  reads which agent loaded from the child's transcript, so a slot that failed before Claude
+  Code took its prompt (for example `prompt_not_accepted`) has no agent to read. The Show tab
+  said `Agent: none (requested dev:researcher)` in the warning colour, and the band row said
+  `requested dev:researcher, loaded none`, even when the agent did load. Such a slot (no agent
+  read, no turn, no tool call) now shows `Agent: dev:researcher (requested, not confirmed)`
+  with no warning. `agent_rejected`, a different loaded agent, and a slot that ran but reported
+  no agent still show as a mismatch.
+
+---
+
 ## [orchestrator 0.10.0] - 2026-12-05
 
 ### Added

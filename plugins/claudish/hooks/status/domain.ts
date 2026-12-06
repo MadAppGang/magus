@@ -221,12 +221,18 @@ export function shownRuns(drawn: readonly ClaudishRun[]): { shown: ClaudishRun[]
 /** A slot's agent: what was asked for, what loaded, the name the row is about, and whether they disagree. */
 export type SlotAgent = { requested: string | null; loaded: string | null; name: string | null; mismatch: boolean }
 
-export function slotAgent(slot: Pick<ClaudishSlot, 'state' | 'agentRequested' | 'agent'>): SlotAgent {
+export function slotAgent(
+  slot: Pick<ClaudishSlot, 'state' | 'agentRequested' | 'agent'> & Partial<Pick<ClaudishSlot, 'reason' | 'turnsCompleted' | 'toolCalls'>>,
+): SlotAgent {
   const requested = slot.agentRequested ?? null
   const loaded = slot.agent ?? null
   // claudish fills `agent` only once it has read the child's transcript, seconds into RUNNING.
-  // Until the slot settles, no loaded agent is "not read yet", not a disagreement.
-  const pending = loaded === null && !isTerminal(slot.state)
+  // Until the slot settles, no loaded agent is "not read yet", not a disagreement. A slot that
+  // settled before it took a turn or called a tool never had a transcript agent to read, so it
+  // is unconfirmed, not a disagreement too. An agent_rejected slot did fail on its agent.
+  const neverRead = isTerminal(slot.state) && slot.reason !== 'agent_rejected'
+    && (slot.turnsCompleted ?? 0) === 0 && (slot.toolCalls ?? 0) === 0
+  const pending = loaded === null && (!isTerminal(slot.state) || neverRead)
   const mismatch = requested !== null && loaded !== requested && !pending
   return { requested, loaded, name: loaded ?? requested, mismatch }
 }
