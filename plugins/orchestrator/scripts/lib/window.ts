@@ -19,6 +19,8 @@ const MODEL_RE = /^[a-z0-9][a-z0-9._-]*$/i;
 const EFFORT_RE = /^[a-z]+$/;
 /** A ticket id: `#229`, `229`, `owner/repo#229`, `ABC-7`. */
 const TICKET_RE = /^[A-Za-z0-9#][A-Za-z0-9/#._-]{0,79}$/;
+/** The most tickets `--also-ticket` binds beside `--ticket`. */
+export const MAX_ALSO_TICKETS = 5;
 /** A ticket URL: https, no whitespace, quotes or backslashes. */
 const TICKET_URL_RE = /^https:\/\/[^\s'"\\]{1,400}$/;
 /** A variable the launcher may put in front of the launch command. */
@@ -44,6 +46,7 @@ const VALUE_FLAGS = new Set([
   "mux",
   "ticket",
   "ticket-url",
+  "also-ticket",
   "trust-after",
   "expect-witness",
 ]);
@@ -73,6 +76,8 @@ export interface StartArgs {
   ticket?: string;
   /** The ticket's URL from `--ticket-url`. */
   ticketUrl?: string;
+  /** Further ticket ids for the same branch, from `--also-ticket`, comma-separated there. */
+  alsoTickets?: string[];
   noWait: boolean;
   dryRun: boolean;
 }
@@ -88,6 +93,7 @@ export interface PrintLineArgs {
   launch?: string;
   ticket?: string;
   ticketUrl?: string;
+  alsoTickets?: string[];
 }
 
 /** Arguments for the detached second stage that types the prompt. */
@@ -126,8 +132,11 @@ export type ParseResult = { ok: true; args: StartArgs | PrintLineArgs | DeliverA
  * `--dir` or `--session`, an invalid `--ticket`
  * (`^[A-Za-z0-9#][A-Za-z0-9/#._-]{0,79}$`: `#229`, `229`, `owner/repo#229`,
  * `ABC-7`) or `--ticket-url` (`^https://` and up to 400 characters with no
- * whitespace, quote or backslash). `--ticket` and `--ticket-url` are accepted
- * both when starting a window and with `--print-line`.
+ * whitespace, quote or backslash), or an `--also-ticket` that is given without
+ * `--ticket`, names more than `MAX_ALSO_TICKETS` ids, or holds an id that is
+ * not a valid `--ticket` (its value is ids separated by commas). `--ticket`,
+ * `--ticket-url` and `--also-ticket` are accepted both when starting a window
+ * and with `--print-line`.
  *
  * With `--deliver-to <pane>` the result is `DeliverArgs`; only `--prompt`,
  * `--lock`, `--mux`, `--trust-after` and `--expect-witness` may accompany it,
@@ -226,6 +235,15 @@ export function parseArgs(argv: readonly string[], env: Readonly<Record<string, 
   if (ticketUrl !== undefined && !TICKET_URL_RE.test(ticketUrl)) {
     return { ok: false, error: `invalid ticket URL ${quote(ticketUrl)}: https://, no spaces, quotes or backslashes` };
   }
+  const alsoValue = values.get("also-ticket");
+  let alsoTickets: string[] | undefined;
+  if (alsoValue !== undefined) {
+    if (ticket === undefined) return { ok: false, error: "--also-ticket needs --ticket" };
+    alsoTickets = alsoValue.split(",").map((t) => t.trim());
+    const bad = alsoTickets.find((t) => !TICKET_RE.test(t));
+    if (bad !== undefined) return { ok: false, error: `invalid ticket ${quote(bad)} in --also-ticket` };
+    if (alsoTickets.length > MAX_ALSO_TICKETS) return { ok: false, error: `--also-ticket names more than ${MAX_ALSO_TICKETS} tickets` };
+  }
 
   const launchFlag = values.get("launch");
   const launchEnv = env.ORCHESTRATOR_LAUNCH;
@@ -247,6 +265,7 @@ export function parseArgs(argv: readonly string[], env: Readonly<Record<string, 
     if (launch !== undefined) lineArgs.launch = launch;
     if (ticket !== undefined) lineArgs.ticket = ticket;
     if (ticketUrl !== undefined) lineArgs.ticketUrl = ticketUrl;
+    if (alsoTickets !== undefined) lineArgs.alsoTickets = alsoTickets;
     return { ok: true, args: lineArgs };
   }
 
@@ -266,6 +285,7 @@ export function parseArgs(argv: readonly string[], env: Readonly<Record<string, 
   if (launch !== undefined) args.launch = launch;
   if (ticket !== undefined) args.ticket = ticket;
   if (ticketUrl !== undefined) args.ticketUrl = ticketUrl;
+  if (alsoTickets !== undefined) args.alsoTickets = alsoTickets;
   return { ok: true, args };
 }
 

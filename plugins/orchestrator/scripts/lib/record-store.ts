@@ -600,6 +600,7 @@ function newIdentity(key: string, input: BindInput, reg: NonNullable<BindInput["
     role: reg.role,
     name: reg.name,
     ticket: reg.ticket,
+    alsoTickets: [],
     parent: null,
     product,
     cwd: input.cwd,

@@ -46,7 +46,7 @@ async function main(): Promise<string | null> {
   if (record === null) return null;
 
   const { decide, ownTicketOf } = await import("../scripts/lib/guard-core.ts");
-  const decision = decide({ role: record.role, own: ownTicketOf(record.ticket), toolName, toolInput: payload.tool_input });
+  const decision = decide({ role: record.role, own: ownTicketOf(record.ticket, record.alsoTickets), toolName, toolInput: payload.tool_input });
   if (decision.kind !== "deny") return null;
   return JSON.stringify({
     hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: decision.reason },

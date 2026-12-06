@@ -64,6 +64,10 @@ The tracker, its four actions and the script below are specified in the "Tracker
    `--ticket` and `--ticket-url` go into the launch claim, so the new session starts as this
    ticket's manager in your family and the status band lists it at once. Single-quote both.
 
+   When the user gives one session two or three tickets for one branch, start it on the first
+   and add `--also-ticket '<id>,<id>'` with the others (up to 5), and name them in the prompt
+   too. The claim records them, so the manager may comment on each of them.
+
    Inside tmux it opens a window in the current session; inside herdr, a tab in the current
    workspace that does not take focus. Either way it sits at the main checkout of the current
    repo; pass `--dir <main checkout>` when the ticket's repo is another one. `--session` is

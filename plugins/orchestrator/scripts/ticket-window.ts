@@ -22,9 +22,10 @@
 // Usage:
 //   bun ticket-window.ts --name <slug> --colour <colour> [--prompt <text>]
 //       [--dir <main checkout>] [--session <tmux session>] [--ticket <id>] [--ticket-url <url>]
+//       [--also-ticket <id>[,<id>…]]
 //       [--model <id>] [--effort <level>] [--launch <command>] [--no-wait] [--dry-run]
 //   bun ticket-window.ts --print-line --name <slug> --colour <colour>
-//       [--dir <main checkout>] [--ticket <id>] [--ticket-url <url>]
+//       [--dir <main checkout>] [--ticket <id>] [--ticket-url <url>] [--also-ticket <id>[,<id>…]]
 //       [--model <id>] [--effort <level>] [--launch <command>]
 //
 //   --name        lower-case letters, digits, . _ -; starts with a letter or digit; at most 48 characters
@@ -33,7 +34,9 @@
 //                 an unquoted # starts a shell comment); a bare number becomes owner/repo#N from
 //                 the checkout's origin
 //   --ticket-url  the ticket's https URL
-//   --prompt      typed into Claude Code once it is up, by a detached second stage
+//   --also-ticket further tickets a manager works on the same branch, up to 5, comma-separated, each
+//                 in the --ticket form; recorded in the claim, so the manager may comment on them too
+//   --prompt     typed into Claude Code once it is up, by a detached second stage
 //   --dir         a repo's main checkout; defaults to the main checkout of the current directory
 //   --session     tmux only: session for the new window; defaults to the current one; created when missing
 //   --no-wait     exit 6 at once when another start in the same checkout holds the lock
@@ -729,6 +732,7 @@ function writeLaunchClaim(args: StartArgs | PrintLineArgs, role: OrchestratorCla
   const parentIdentity = parent !== null ? readIdentity(ctx, parent) : null;
   const product = parentIdentity?.product ?? ownMainCheckout() ?? lineDir;
   let ticket: OrchestratorClaim["ticket"] = null;
+  let alsoTickets: OrchestratorClaim["alsoTickets"] = [];
   if (role === "child" && parentIdentity?.role === "manager" && parentIdentity.ticket !== null) {
     const inherited = childTicket(args.ticket ?? null, parentIdentity.ticket);
     if (!inherited.ok) fail(inherited.error);
@@ -737,8 +741,10 @@ function writeLaunchClaim(args: StartArgs | PrintLineArgs, role: OrchestratorCla
     const origin = run(["git", "remote", "get-url", "origin"], lineDir);
     const originRepo = origin.ok ? repoFromRemoteUrl(origin.out) : null;
     ticket = { id: normaliseTicketId(args.ticket, originRepo), url: args.ticketUrl ?? null };
+    // A child never writes to the tracker, so only a manager keeps the further tickets.
+    if (role === "manager") alsoTickets = (args.alsoTickets ?? []).map((id) => ({ id: normaliseTicketId(id, originRepo), url: null }));
   }
-  const claim: OrchestratorClaim = { schema: 1, key, role, name: args.name, ticket, parent, product, createdAt: Date.now() };
+  const claim: OrchestratorClaim = { schema: 1, key, role, name: args.name, ticket, alsoTickets, parent, product, createdAt: Date.now() };
   try {
     writeClaim(ctx, claim);
   } catch (err) {

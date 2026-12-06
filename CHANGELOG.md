@@ -4,6 +4,24 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [orchestrator 0.10.0] - 2026-12-05
+
+### Added
+
+- **One manager can work two or three tickets on one branch.** The launcher takes
+  `--also-ticket <id>[,<id>…]` (up to 5, beside `--ticket`). The launch records them, and
+  the manager may set state, comment and attach links on each of them, as on its own
+  ticket. Only the launcher, which triage runs, binds them; a child keeps none.
+
+### Changed
+
+- **Copying the launcher is no longer refused.** `diff`, `cmp` and checksums of it pass like
+  `cat`. `cp` and `mv` pass when the copy keeps a name the guard recognises (the destination
+  names the launcher or `child-pane.ts`, or ends with `/`). A copy under another name is
+  still refused, because it could run later unseen.
+
+---
+
 ## [terminal 5.9.2] - 2026-12-06
 
 ### Fixed

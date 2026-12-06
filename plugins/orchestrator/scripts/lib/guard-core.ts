@@ -53,12 +53,17 @@ import type { OrchestratorRole, OrchestratorTicket } from "./state-core.ts";
 import { parseTicketRef } from "./ticket.ts";
 import { parseArgs } from "./window.ts";
 
-/** The ticket a session owns, in the form calls are compared against. */
+/**
+ * The ticket a session owns, in the form calls are compared against. `also`
+ * holds the further tickets its launcher bound to it for the same branch: a
+ * call on any of them counts as own. A refusal that says what the session may
+ * do names all of them; other reasons name the first.
+ */
 export type OwnTicket =
   /** `repo` is lower-cased `owner/name`, or null when the ticket names none. */
-  | { tracker: "github"; repo: string | null; number: number; label: string }
+  | { tracker: "github"; repo: string | null; number: number; label: string; also?: readonly OwnTicket[] }
   /** `key` is upper-cased, e.g. `ABC-7`. */
-  | { tracker: "key"; key: string; label: string };
+  | { tracker: "key"; key: string; label: string; also?: readonly OwnTicket[] };
 
 export type GuardInput = {
   /** The owned record's role; null when the session owns no record. */
@@ -88,7 +93,19 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * GitHub issue URL with the same number, else none. Any other parseable id is
  * a key. Null for no ticket or an id that does not parse.
  */
-export function ownTicketOf(ticket: OrchestratorTicket | null): OwnTicket | null {
+export function ownTicketOf(ticket: OrchestratorTicket | null, alsoTickets: readonly OrchestratorTicket[] = []): OwnTicket | null {
+  const own = oneTicketOf(ticket);
+  if (own === null) return null;
+  const also = alsoTickets.map(oneTicketOf).filter((t): t is OwnTicket => t !== null);
+  return also.length === 0 ? own : { ...own, also };
+}
+
+/** Every ticket `own` stands for: itself, then its `also` tickets. */
+function ownTickets(own: OwnTicket): readonly OwnTicket[] {
+  return [own, ...(own.also ?? [])];
+}
+
+function oneTicketOf(ticket: OrchestratorTicket | null): OwnTicket | null {
   if (ticket === null) return null;
   const ref = parseTicketRef(ticket.id, null);
   if (ref === null) return null;
@@ -104,11 +121,13 @@ export function ownTicketOf(ticket: OrchestratorTicket | null): OwnTicket | null
   return { tracker: "key", key, label: key };
 }
 
-/** True when `target` is the own ticket: same key (case-insensitive), or same GitHub repo and number. */
+/** True when `target` is one of the own tickets: same key (case-insensitive), or same GitHub repo and number. */
 export function isOwn(own: OwnTicket | null, target: GuardTarget): boolean {
   if (own === null) return false;
-  if (own.tracker === "key") return target.tracker === "key" && target.key.toUpperCase() === own.key;
-  return target.tracker === "github" && own.repo !== null && target.repo !== null && target.repo.toLowerCase() === own.repo && target.number === own.number;
+  return ownTickets(own).some((t) => {
+    if (t.tracker === "key") return target.tracker === "key" && target.key.toUpperCase() === t.key;
+    return target.tracker === "github" && t.repo !== null && target.repo !== null && target.repo.toLowerCase() === t.repo && target.number === t.number;
+  });
 }
 
 // --- reasons ------------------------------------------------------------------------------
@@ -125,7 +144,9 @@ function rScope(own: OwnTicket | null, ending?: string): string {
   const may =
     own === null
       ? "This session has no ticket recorded: run /orchestrator:manager with the ticket id and URL."
-      : `This session may set ${own.label}'s state and assignee, comment on it, and attach links or files: progress goes in a comment.`;
+      : own.also === undefined || own.also.length === 0
+        ? `This session may set ${own.label}'s state and assignee, comment on it, and attach links or files: progress goes in a comment.`
+        : `This session may set the state and assignee of ${ownTickets(own).map((t) => t.label).join(", ")}, comment on them, and attach links or files: progress goes in a comment.`;
   const text =
     "Only triage creates tickets or changes them (title, description, labels, splitting, merging, links, another ticket). " +
     `${may} Send the change to triage by SendMessage, with what you read or ran.`;
@@ -223,7 +244,15 @@ const CLOSE_REASONS = new Set(["completed", "not planned"]);
 const API_GET_FLAGS = new Set(["--method", "--header", "--jq", "--template", "--include", "--paginate", "--slurp", "--hostname", "--silent", "--verbose", "--cache", "--preview"]);
 
 /** Commands that only read or record a word they are given: naming gh or the launcher in them runs neither. */
-const MENTION_COMMANDS = new Set(["cat", "head", "tail", "wc", "ls", "stat", "file", "grep", "egrep", "fgrep", "rg", "echo", "printf", "less"]);
+const MENTION_COMMANDS = new Set(["cat", "head", "tail", "wc", "ls", "stat", "file", "grep", "egrep", "fgrep", "rg", "echo", "printf", "less", "diff", "cmp", "shasum", "sha256sum", "md5", "md5sum"]);
+/**
+ * Commands that copy or move a file. Naming the launcher in one runs nothing,
+ * but a copy under another name would run later unseen, so the destination
+ * must keep a name this guard recognises (`keepsGuardedName`).
+ */
+const COPY_COMMANDS = new Set(["cp", "mv"]);
+/** The only flags a copy may carry: none renames, names a target directory or runs anything. */
+const COPY_FLAGS = new Set(["-p", "-f", "-n", "-i", "-v"]);
 /**
  * `git` subcommands that only record or show text, written right after `git`
  * (so no global `-c`, `-C`, `--exec-path`, `-p`/`--paginate` before them).
@@ -257,24 +286,26 @@ const PROGRAM_VAR_RE = /PAGER|EDITOR|VISUAL|BROWSER|^BASH_ENV$|^ENV$|^PROMPT_COM
 type GhOwnership = { own: true } | { own: false; ending: string };
 
 /**
- * Whether a `gh` write segment targets the own ticket. It must name the repo
- * with `-R`/`--repo` equal to the ticket's, it must have at least one ref, and
- * every ref must be the own number in the own repo. A `gh` write with no `-R`
- * is never own: gh resolves the repo from the checkout or `GH_REPO`, which the
- * guard cannot see.
+ * Whether a `gh` write segment targets an own ticket. It must name the repo
+ * with `-R`/`--repo`, one repo only, that of an own GitHub ticket; it must have
+ * at least one ref; and every ref must be an own ticket's number in that repo.
+ * A `gh` write with no `-R` is never own: gh resolves the repo from the
+ * checkout or `GH_REPO`, which the guard cannot see.
  */
 function ghOwnership(own: OwnTicket | null, seg: GhSegment): GhOwnership {
   if (own === null) return { own: false, ending: "" };
-  if (own.tracker !== "github") return { own: false, ending: refused(`a GitHub issue, while this session's ticket is ${own.label}`) };
+  const github = ownTickets(own).filter((t): t is Extract<OwnTicket, { tracker: "github" }> => t.tracker === "github" && t.repo !== null);
+  if (github.length === 0) return { own: false, ending: refused(`a GitHub issue, while this session's ticket is ${own.label}`) };
   const repos = (seg.flags.get("--repo") ?? []).map((r) => r.toLowerCase());
-  if (repos.length === 0 || own.repo === null || repos.some((r) => r !== own.repo)) {
+  const repo = repos[0];
+  if (repo === undefined || repos.some((r) => r !== repo) || !github.some((t) => t.repo === repo)) {
     return { own: false, ending: passRepo(own) };
   }
   if (seg.refs.length === 0) return { own: false, ending: refused("a gh issue write that names no issue") };
   for (const text of seg.refs) {
-    const ref = parseTicketRef(text, own.repo);
-    const repo = ref?.repo?.toLowerCase() ?? null;
-    if (ref === null || ref.tracker !== "github" || ref.number !== own.number || repo !== own.repo) {
+    const ref = parseTicketRef(text, repo);
+    const refRepo = ref?.repo?.toLowerCase() ?? null;
+    if (ref === null || ref.tracker !== "github" || !github.some((t) => t.number === ref.number && t.repo === refRepo)) {
       return { own: false, ending: refused(text) };
     }
   }
@@ -306,7 +337,7 @@ function wordsReach(words: ReadonlySet<string>, segments: readonly { tokens: rea
   let gh = false;
   let tracker = false;
   for (const w of words) {
-    if (w.includes("ticket-window") || basename(w) === CHILD_PANE) return true;
+    if (namesGuardedScript(w)) return true;
     if (basename(w) === "gh") gh = true;
     if (TRACKER_WORDS.has(w)) tracker = true;
   }
@@ -365,7 +396,32 @@ function isMention(tokens: readonly ShellToken[], at: number, wrapped: boolean):
   if (word === "git") return GIT_MENTION_SUBCOMMANDS.has(args[0] ?? "") && !args.some((a) => runsProgramFlag(a, true));
   if (word === "sed") return args[0] === "-n" && SED_PRINT_RE.test(args[1] ?? "") && !args.slice(2).some((a) => a.startsWith("-"));
   if (word === "bun") return args[0] === "test" && !args.some((a) => a.startsWith("-") && isRuntimeCodeFlag(a));
+  if (COPY_COMMANDS.has(word)) return keepsGuardedName(args);
   return MENTION_COMMANDS.has(word) && !args.some((a) => runsProgramFlag(a, false));
+}
+
+/** A word this guard recognises as the launcher or child-pane.ts, wherever it later appears. */
+function namesGuardedScript(word: string): boolean {
+  return word.includes("ticket-window") || basename(word) === CHILD_PANE;
+}
+
+/**
+ * `cp`/`mv` arguments whose copy keeps a guarded name: only `COPY_FLAGS`, at
+ * least one source, and a destination that is itself a guarded name, or a
+ * directory written with a trailing `/` (each source keeps its own name there).
+ * A destination like `/tmp/x.ts` would let the copy run later under a name
+ * nothing here matches, so it is refused.
+ */
+function keepsGuardedName(args: readonly string[]): boolean {
+  const paths: string[] = [];
+  for (const a of args) {
+    if (a.startsWith("-")) {
+      if (!COPY_FLAGS.has(a)) return false;
+    } else paths.push(a);
+  }
+  if (paths.length < 2) return false;
+  const dest = paths[paths.length - 1] as string;
+  return namesGuardedScript(dest) || dest.endsWith("/");
 }
 
 /** `gh api` as a read: GET only, no field, input or method-override header, one endpoint. */

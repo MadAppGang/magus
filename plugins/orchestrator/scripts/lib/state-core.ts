@@ -33,6 +33,8 @@ export type OrchestratorIdentity = {
   /** Claim name or `register --name`; a fallback address only. */
   name: string | null;
   ticket: OrchestratorTicket | null;
+  /** Further tickets the launcher gave this session to work on the same branch; empty for most. */
+  alsoTickets: OrchestratorTicket[];
   /** The parent's family key, never a session id. */
   parent: string | null;
   /** Main checkout of the family's triage. */
@@ -101,6 +103,8 @@ export type OrchestratorClaim = {
   role: "manager" | "child";
   name: string;
   ticket: OrchestratorTicket | null;
+  /** Further tickets for the same branch (`--also-ticket`); empty for most. */
+  alsoTickets: OrchestratorTicket[];
   /** The launcher's own family key, or null when it owns no record. */
   parent: string | null;
   product: string;
@@ -193,6 +197,12 @@ function ticketOf(value: unknown): OrchestratorTicket | null {
   return { id: t.id, url: stringOrNull(t.url) };
 }
 
+/** The tickets of a list field: each entry that parses as a ticket, the rest dropped; [] when it is not a list. */
+function ticketsOf(value: unknown): OrchestratorTicket[] {
+  if (!Array.isArray(value)) return [];
+  return value.map(ticketOf).filter((t): t is OrchestratorTicket => t !== null);
+}
+
 function muxOf(value: unknown): OrchestratorMux | null {
   if (typeof value !== "object" || value === null) return null;
   const m = value as Obj;
@@ -232,6 +242,7 @@ export function parseIdentity(text: string): OrchestratorIdentity | null {
     role: o.role,
     name: stringOrNull(o.name),
     ticket: ticketOf(o.ticket),
+    alsoTickets: ticketsOf(o.alsoTickets),
     parent: typeof o.parent === "string" && isFamilyKey(o.parent) ? o.parent : null,
     product: o.product,
     cwd: o.cwd,
@@ -367,6 +378,7 @@ export function parseClaim(text: string): OrchestratorClaim | null {
     role: o.role,
     name: o.name,
     ticket: ticketOf(o.ticket),
+    alsoTickets: ticketsOf(o.alsoTickets),
     parent: typeof o.parent === "string" ? o.parent : null,
     product: o.product,
     createdAt: o.createdAt,
@@ -480,6 +492,7 @@ export function recordFromClaim(claim: OrchestratorClaim, bind: OrchestratorBind
     role: claim.role,
     name: claim.name,
     ticket: claim.ticket,
+    alsoTickets: claim.alsoTickets,
     parent: claim.parent,
     product,
     cwd: bind.cwd,

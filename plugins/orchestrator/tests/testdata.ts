@@ -19,7 +19,7 @@ export const TICKET = { id: "example/product#7", url: "https://github.com/exampl
 export function identity(patch: Partial<OrchestratorIdentity> = {}): OrchestratorIdentity {
   return {
     schema: 1, key: MANAGER, sessionId: SELF, previousIds: [], role: "manager",
-    name: "api-manager", ticket: { ...TICKET }, parent: TRIAGE,
+    name: "api-manager", ticket: { ...TICKET }, alsoTickets: [], parent: TRIAGE,
     product: PRODUCT, cwd: PRODUCT, pid: 701, procStart: START, herdr: null, mux: null,
     createdAt: NOW - 60_000, updatedAt: NOW - 1000, ...patch,
   };
@@ -39,7 +39,7 @@ export function record(patch: Partial<OrchestratorRecord> = {}): OrchestratorRec
 export function claim(patch: Partial<OrchestratorClaim> = {}): OrchestratorClaim {
   return {
     schema: 1, key: MANAGER, role: "manager", name: "api-manager",
-    ticket: { ...TICKET }, parent: TRIAGE, product: PRODUCT,
+    ticket: { ...TICKET }, alsoTickets: [], parent: TRIAGE, product: PRODUCT,
     createdAt: NOW - 1000, ...patch,
   };
 }

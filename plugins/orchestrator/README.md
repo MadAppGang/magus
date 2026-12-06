@@ -275,6 +275,7 @@ the launcher's second stage waits for Claude Code to come up and types the promp
 | `--name <name>`, `--colour <colour>` | The window, worktree and branch name, and its colour. Required |
 | `--prompt "<text>"` | The prompt typed once Claude Code is up |
 | `--ticket '<id>'`, `--ticket-url '<url>'` | The ticket the new session works, recorded in its claim. Single-quote them: an unquoted `#123` starts a shell comment. A bare number becomes `owner/repo#N` from the checkout's origin. A child started by a manager carries the manager's own ticket, whichever repo it runs in; a `--ticket` naming another ticket is refused |
+| `--also-ticket '<id>,<id>'` | Further tickets a manager works on the same branch, up to 5, each in the `--ticket` form. Recorded in the claim, so the manager may comment on them as on its own ticket. Needs `--ticket`; a child keeps none |
 | `--dir <checkout>` | Start at another repo's main checkout instead of the current one |
 | `--session <name>` | The tmux session to open the window in. tmux only |
 | `--model <id>`, `--effort <level>` | Passed to Claude Code |
@@ -457,7 +458,7 @@ own record:
 
 | Session | Refused | Allowed |
 |---|---|---|
-| **Manager** | `/orchestrator:start-ticket`; the launcher in ticket mode; creating, deleting or transferring a ticket; editing a title or description; every label change; any write to another ticket; any `gh issue` write without `-R <owner/repo>`, or with `GH_REPO` set | On its own ticket: state, assignee, comments, and attached links or files. The launcher with `--print-line` or `--dry-run`, and `child-pane.ts`, to start a child |
+| **Manager** | `/orchestrator:start-ticket`; the launcher in ticket mode; creating, deleting or transferring a ticket; editing a title or description; every label change; any write to another ticket; any `gh issue` write without `-R <owner/repo>`, or with `GH_REPO` set | On its own ticket, and on each ticket its launch bound with `--also-ticket`: state, assignee, comments, and attached links or files. The launcher with `--print-line` or `--dry-run`, and `child-pane.ts`, to start a child |
 | **Child** | Every tracker write, comments included, every launcher call, and `child-pane.ts` | Reads |
 | **Triage**, or a session with no record | Nothing | Everything |
 
@@ -490,9 +491,12 @@ as commands; one fed to a shell is. When such a heredoc is the only place the li
 shell, `source` or `.`, `bun` or `node`, a path such as `./x.sh`, or a name the line writes
 as a file, so `cat > x.sh <<'EOF' … EOF` followed by `bash x.sh` in the same call is
 refused. A command that only mentions `gh` or the launcher
-passes: `grep`, `rg`, `cat`, `less`, `echo`, `sed -n <range>p`, `bun test`,
-`git add|commit|status|diff|log|show` with no flag that runs a pager, a diff driver or a
-configuration value, and `orch-state`. Every other command is not touched.
+passes: `grep`, `rg`, `cat`, `less`, `echo`, `diff`, `cmp`, a checksum, `sed -n <range>p`,
+`bun test`, `git add|commit|status|diff|log|show` with no flag that runs a pager, a diff
+driver or a configuration value, and `orch-state`. `cp` and `mv` pass only when the copy
+keeps a name the guard knows (its destination names the launcher or `child-pane.ts`, or is a
+directory written with a trailing `/`), and with no flag but `-p`, `-f`, `-n`, `-i` or `-v`:
+a copy under another name could run later unseen. Every other command is not touched.
 
 Tracker MCP servers are recognised by name: every write of a Linear, Jira, YouTrack,
 Shortcut, ClickUp or Asana server, and the issue, label, project and milestone writes of a
