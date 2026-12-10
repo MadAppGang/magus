@@ -4,6 +4,39 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [magus 8.1.1] - 2026-12-10
+
+### Fixed
+
+- **magus makes its own marketplaces visible to Claude Code again when an older settings
+  entry hid them.** An `extraKnownMarketplaces` entry in USER settings for `magus`,
+  `magus-marketing` or `magus-alpha` whose source differs from the one Claude Code
+  registered makes Claude Code hide that marketplace. Every install then failed "not found in marketplace", and so did
+  `claude plugin marketplace update`. Earlier docs told users to add such an entry.
+- `magus sync` (and `profile`, `models`), the TUI at startup, a failed install, an update
+  that fails while Claude Code's own marketplace list leaves the marketplace out or while
+  USER settings declare a magus marketplace that is not registered, and a repair now
+  remove such an entry. Any other failed update is reported as Claude Code gave it, with
+  nothing changed. Each removal keeps a backup copy and prints
+  one line in the CLI; a removal that fails leaves the file as it was and names the copy. An
+  install or update whose marketplace stays hidden reports Claude Code's error with the
+  reason added, and retries nothing. Before every repair, magus checks that Claude Code's
+  own marketplace list shows the marketplace and its local copy is on disk; when not, or
+  when that list cannot be read, it uninstalls nothing. A repair whose reinstall then fails
+  leaves every marketplace registration as it was. magus registers the marketplace through `claude plugin marketplace add` if it is
+  missing, then refreshes the local copy, so an interrupted install works in the same run.
+  A second run changes nothing. A matching entry stays, because Claude Code writes that one
+  itself. Project settings are left alone: a mismatched entry there does not hide the
+  marketplace.
+- Until an entry is removed, the Plugins tab marks the marketplace "Hidden" and names the
+  entry as the cause, when Claude Code's own marketplace list does not show it. For a
+  marketplace magus does not own it refuses installs, updates and repairs; plugins already
+  installed from it stay listed and can be uninstalled.
+- The docs no longer claim a "prerunner" strips these entries, and no longer tell users to
+  add one by hand.
+
+---
+
 ## [orchestrator 0.11.0] - 2026-12-06
 
 ### Fixed

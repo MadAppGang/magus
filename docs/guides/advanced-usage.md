@@ -182,30 +182,24 @@ cat /path/to/claude-code/plugins/dev/agents/your-agent.md
 
 ## Project-Specific Marketplace
 
-### Overview
+### Do not declare the magus marketplace by hand
 
-Include marketplace configuration directly in project settings instead of adding it globally.
+Claude Code settings accept an `extraKnownMarketplaces` key, but do not add one
+for magus. When an entry in your user settings (`~/.claude/settings.json`)
+names a different `source` than the one Claude Code registered — even another
+URL for the same repository — Claude Code hides the marketplace, and every
+magus plugin fails with "not found in marketplace".
 
-### When to Use
+Register the marketplace once per machine instead:
 
-- 🔐 Projects with restricted marketplace access
-- 🏢 Enterprise environments with custom marketplaces
-- 🎯 Projects requiring specific marketplace versions
+```
+/plugin marketplace add MadAppGang/magus
+```
 
-### Configuration
-
-Add marketplace to `.claude/settings.json`:
+Then enable plugins in the project's `.claude/settings.json`:
 
 ```json
 {
-  "extraKnownMarketplaces": {
-    "magus": {
-      "source": {
-        "source": "github",
-        "repo": "MadAppGang/magus"
-      }
-    }
-  },
   "enabledPlugins": {
     "dev@magus": true,
     "code-search@magus": true
@@ -213,20 +207,9 @@ Add marketplace to `.claude/settings.json`:
 }
 ```
 
-### Trust Requirements
-
-**Important:** This approach requires each developer to trust the project folder.
-
-**Why this is not recommended:**
-- ❌ Requires manual trust action per developer
-- ❌ More complex than global marketplace approach
-- ❌ Can cause confusion for team members
-- ❌ Trust dialogs can be overlooked
-
-**Recommended approach instead:**
-- ✅ Add marketplace globally (one-time per developer)
-- ✅ Enable plugins in project settings
-- ✅ Simpler, clearer, fewer steps
+Registering it writes a matching entry into your user settings; that one is
+correct, so leave it. If an older, mismatched entry is still there, `magus sync`
+removes it and keeps a copy of the settings file.
 
 ---
 
