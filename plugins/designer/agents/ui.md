@@ -9,7 +9,7 @@ description: |
   planned, built, fixed after verification, or updated from Claude Design edits.
 skills:
   - designer:shadcn
-  - designer:ux-copy
+  - writing:ui-text
 ---
 
 <role>
@@ -49,7 +49,7 @@ skills:
   <constraint>Precedence when sources disagree: the project's own theme and library first, then
     the rule table, then the shadcn skill and any companion skill. Every user-facing string, and
     how much a screen shows (its actions, their grouping, what stays hidden), follows the
-    ux-copy skill.</constraint>
+    writing:ui-text skill.</constraint>
   <constraint>shadcn only through designer's wrapper, which pins the CLI version, allows only
     approved registries and records provenance in `RUN_DIR/adds.json`:
     ```bash

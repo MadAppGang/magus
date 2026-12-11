@@ -243,6 +243,16 @@ Skills for the Claude Code session meroku's "Fix with AI" opens at a project roo
 
 ---
 
+#### Writing - UI Text, Prose and Storytelling
+
+**Plugin:** `writing` | **Category:** Utility
+
+- `writing:ui-text` words buttons, titles, errors and empty states, reviews screen copy, and decides how much a screen shows. designer's `ui` agent preloads it.
+- `writing:writing` drafts and edits prose, routing each task to one of 30 craft guides from seven writing books.
+- `writing:storytelling` creates or scores a story or persuasive message through eight framework playbooks (StoryBrand, Pitch Anything, Contagious and others). The playbooks stay hidden from the skill list; start one with `/writing:<name>`.
+
+---
+
 #### Language Servers That Stop When Idle (in go and bunjs)
 
 **Plugins:** `go` (gopls), `bunjs` (typescript-language-server) | **Category:** Development Tools | **Needs:** bun, and `gopls` or `typescript-language-server` on PATH
@@ -294,7 +304,7 @@ if you need them:
 
 | Marketplace | Contains |
 |---|---|
-| `MadAppGang/magus` | Core development plugins — dev, code-search, terminal, designer, browser-use, aside, meroku, and more |
+| `MadAppGang/magus` | Core development plugins — dev, code-search, terminal, designer, browser-use, aside, meroku, writing, and more |
 | `MadAppGang/magus-marketing` | AI image generation and editing, video editing |
 | `MadAppGang/magus-alpha` | Experimental plugins with evolving interfaces — none published yet |
 

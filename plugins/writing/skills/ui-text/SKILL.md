@@ -1,6 +1,6 @@
 ---
-name: ux-copy
-description: Writes and reviews UI copy and decides how much a screen shows. Use when wording buttons, titles, errors or empty states, or when the user mentions microcopy, labels or UX copy.
+name: ui-text
+description: "Writes and reviews the words on a screen and decides how much it shows. Use when wording buttons, titles, errors or empty states, or when the user mentions microcopy, labels or UX copy."
 ---
 
 # UX copy

@@ -800,7 +800,7 @@
       "name": "designer",
       "source": "./plugins/designer",
       "description": "Storybook-first UI design: designer:ui composes screens from shadcn library components with a story per state, designer:verify checks every iteration against one rule table, and designer:review measures a screen against its reference before a live-resolved vision model judges it.",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -823,6 +823,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "1.2.0",
+          "date": "2026-12-11",
+          "kinds": [
+            "Changed"
+          ],
+          "summary": "The UX copy skill moved to the writing plugin as writing:ui-text"
+        },
         {
           "version": "1.1.0",
           "date": "2026-12-02",
@@ -855,14 +863,6 @@
             "Fixed"
           ],
           "summary": "The review-services skill treats a slot in state SHAPE_MISMATCH like FAILED and EMPTY: it\u2026"
-        },
-        {
-          "version": "0.13.0",
-          "date": "2026-11-19",
-          "kinds": [
-            "Changed"
-          ],
-          "summary": "Review and UI analysis pass each external vision model the live catalog's frontend_ui effort"
         }
       ]
     },
@@ -1131,6 +1131,37 @@
             "Changed"
           ],
           "summary": "The skills cover meroku 6.2.0's KMS signing keys"
+        }
+      ]
+    },
+    {
+      "name": "writing",
+      "source": "./plugins/writing",
+      "description": "Writing craft in three skills: ui-text words a screen and decides how much it shows, writing drafts and edits prose from seven craft books, and storytelling builds or scores a persuasive story through eight framework playbooks.",
+      "version": "1.0.0",
+      "author": {
+        "name": "Jack Rudenko",
+        "email": "i@madappgang.com",
+        "company": "MadAppGang"
+      },
+      "category": "utility",
+      "keywords": [
+        "writing",
+        "ux-copy",
+        "microcopy",
+        "editing",
+        "storytelling",
+        "copywriting"
+      ],
+      "strict": true,
+      "releases": [
+        {
+          "version": "1.0.0",
+          "date": "2026-12-11",
+          "kinds": [
+            "Added"
+          ],
+          "summary": "A new writing plugin gathers the writing skills in one place"
         }
       ]
     }

@@ -7,11 +7,11 @@ Storybook-first UI design: designer:ui composes screens from shadcn library comp
 
 | | |
 |---|---|
-| Version | `1.1.0` |
+| Version | `1.2.0` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 3 |
 | Subagents | 3 |
-| Skills | 3 |
+| Skills | 2 |
 | MCP server | yes |
 | Hooks | yes |
 
@@ -33,7 +33,6 @@ Prefer to do it by hand? [Installing Magus](../../guides/install.md) has the man
 ## When to reach for it
 
 - Use when a UI change needs approval, or when the user mentions side by side — `proof-of-work`
-- Use when wording buttons, titles, errors or empty states, or when the user mentions microcopy, labels or UX copy — `ux-copy`
 
 ## Commands
 
@@ -65,7 +64,6 @@ Dispatched with the Agent tool, each in its own context window.
 | | Skill | What it covers |
 |---|---|---|
 | ● | `designer:shadcn` — [13 more docs](./designer-shadcn.md) | Adds, searches, styles and composes shadcn/ui components and registry items with the pinned shadcn CLI. |
-| ● | `designer:ux-copy` — [4 more docs](./designer-ux-copy.md) | Writes and reviews UI copy and decides how much a screen shows. Use when wording buttons, titles, errors or empty states, or when the user mentions microcopy, labels or UX copy. |
 | ○ | `designer:proof-of-work` | Builds a page pairing the frozen design with the running app, per screen. Use when a UI change needs approval, or when the user mentions side by side. |
 
 ## MCP server

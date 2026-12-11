@@ -4,6 +4,35 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [writing 1.0.0] - 2026-12-11
+
+### Added
+
+- **A new `writing` plugin gathers the writing skills in one place.** `writing:ui-text`
+  words buttons, titles, errors and empty states and decides how much a screen shows; it
+  moved here from designer, where it was `designer:ux-copy`. `writing:writing` drafts and
+  edits prose through 30 craft guides from seven writing books, loading only the guide a
+  task needs. `writing:storytelling` creates or scores a story or persuasive message
+  through eight framework playbooks.
+- The eight playbooks (`storybrand`, `marketing-made-simple`, `contagious`,
+  `pitch-anything`, `anatomy-of-story`, `science-of-storytelling`, `storyworthy`,
+  `storytelling-foundations`) are hidden from the skill list. `storytelling` reads them by
+  path; a person can start one with `/writing:<name>`.
+- Bench UXC-1 run 4 measured `ui-text` in its new place: in a blind comparison over 31 copy
+  tasks (3 trials), Claude and GPT judges preferred copy written with it in 67% of judgements.
+
+---
+
+## [designer 1.2.0] - 2026-12-11
+
+### Changed
+
+- **The UX copy skill moved to the `writing` plugin as `writing:ui-text`.** designer now
+  depends on `writing`, and the `designer:ui` agent preloads `writing:ui-text` in place of
+  `designer:ux-copy`. `/designer:ux-copy` no longer exists; use `/writing:ui-text`.
+
+---
+
 ## [magus 8.1.1] - 2026-12-10
 
 ### Fixed
