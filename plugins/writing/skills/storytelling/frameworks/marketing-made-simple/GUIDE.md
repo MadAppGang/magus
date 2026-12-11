@@ -1,10 +1,6 @@
----
-name: marketing-made-simple
-description: "Turns a clear message into a sales funnel with Marketing Made Simple. Use for lead generators, email sequences, one-liners and landing-page wireframes."
-disable-model-invocation: true
----
-
 # Marketing Made Simple — build the funnel
+
+> **When to use:** Turns a clear message into a sales funnel with Marketing Made Simple. Use for lead generators, email sequences, one-liners and landing-page wireframes. Part of the storytelling skill; the router reads this guide, then `playbook.md`.
 
 **Core idea:** marketing should be easy and *work* — it starts with a **sales funnel**, not ads (ads support the funnel). Brand relationships move through three stages that **can't be rushed**:
 - **Curiosity** — "can this help me survive/thrive?" A snap judgment; pass it by leading with a survival benefit. Customers are curious about *their* problem, not about you.
@@ -22,4 +18,4 @@ Map each funnel piece to a stage: one-liner (Problem → Product-as-solution →
 ## To EVALUATE
 Check the funnel covers all three stages, has a curiosity hook, real enlightenment content, a clear ask, ~8-touch cadence, and consistent repeated language. Flag missing stages, asking for the sale too early/never, "invisible" copy, and ad-spend without a funnel.
 
-**Full detail, the checklist, examples, anti-patterns:** read `references/playbook.md`.
+**Full detail, the checklist, examples, anti-patterns:** read `playbook.md` beside this file.

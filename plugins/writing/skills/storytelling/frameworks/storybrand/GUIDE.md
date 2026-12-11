@@ -1,10 +1,6 @@
----
-name: storybrand
-description: "Clarifies a brand message with Donald Miller's StoryBrand (SB7): the customer is the hero, the brand the guide. Use for websites, taglines and value propositions."
-disable-model-invocation: true
----
-
 # StoryBrand (SB7) — clarify the message
+
+> **When to use:** Clarifies a brand message with Donald Miller's StoryBrand (SB7): the customer is the hero, the brand the guide. Use for websites, taglines and value propositions. Part of the storytelling skill; the router reads this guide, then `playbook.md`.
 
 **Core idea:** people don't buy the best product; they buy the one they can understand the fastest. Stop telling your company's story — invite the customer into theirs, as the **hero**, with your brand as the **guide**. Mantra: *"If you confuse, you'll lose"* and *"don't be clever; be clear."*
 
@@ -19,4 +15,4 @@ Fill the 8 BrandScript modules from the user's offer (ask for the offer, the cus
 ## To EVALUATE
 Score the copy on: customer-as-hero (not brand-as-hero), a clear single desire, the internal problem named, empathy+authority, a plan, an obvious repeated CTA, named stakes, a specific success vision, and grunt-test clarity. Flag brand-as-hero, feature-dumping, vague desire, buried/absent CTA, and cleverness over clarity.
 
-**Full detail, examples, anti-patterns, the BrandScript template, the campaign roadmap, and the "what's new in 2.0" notes:** read `references/playbook.md`.
+**Full detail, examples, anti-patterns, the BrandScript template, the campaign roadmap, and the "what's new in 2.0" notes:** read `playbook.md` beside this file.

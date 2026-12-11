@@ -1,10 +1,6 @@
----
-name: storytelling-foundations
-description: "Maps the craft and science of storytelling: structures, engagement, emotion, anti-patterns and a scorecard. Use for general questions on what makes a story work."
-disable-model-invocation: true
----
-
 # Storytelling Foundations — the universal map
+
+> **When to use:** Maps the craft and science of storytelling: structures, engagement, emotion, anti-patterns and a scorecard. Use for general questions on what makes a story work. Part of the storytelling skill; the router reads this guide, then `playbook.md`.
 
 **Core idea:** almost every framework is the same skeleton — *status quo → disruption → escalating struggle → crisis/low → resolution, changed* — viewed at different resolutions. This is the cross-source reference behind the book-specific skills.
 
@@ -19,4 +15,4 @@ Use the generation procedure: audience + desired change → controlling idea →
 ## To EVALUATE
 Use the 10-point scorecard: clarity, character/empathy, conflict/stakes, causality, emotion, specificity, curiosity, ending, fit, authenticity. Flag the universal anti-patterns (author/brand as hero, "and then," passive protagonist, no stakes, info-dump, deus ex machina, flat arc, vague detail).
 
-**Full detail (≈11k words), all frameworks, the science, templates, the scorecard, the source list:** read `references/playbook.md`.
+**Full detail (≈11k words), all frameworks, the science, templates, the scorecard, the source list:** read `playbook.md` beside this file.

@@ -1,10 +1,6 @@
----
-name: contagious
-description: "Makes a message or product more likely to spread with Jonah Berger's STEPPS framework. Use for word of mouth, shareable hooks and referral ideas."
-disable-model-invocation: true
----
-
 # Contagious (STEPPS) — make it spread
+
+> **When to use:** Makes a message or product more likely to spread with Jonah Berger's STEPPS framework. Use for word of mouth, shareable hooks and referral ideas. Part of the storytelling skill; the router reads this guide, then `playbook.md`.
 
 **Core idea:** word of mouth beats advertising, and virality is **engineered, not luck** — built into the message via six independent levers (use the ones with the most upside, not all six):
 
@@ -24,4 +20,4 @@ Run the content through STEPPS and amplify the highest-leverage levers: give sha
 ## To EVALUATE
 Score the content on each STEPPS lever; the most common miss is **Emotion** (it evokes contentment/sadness or pure positivity instead of high arousal) and **Stories** (great story, brand not integral → no valuable virality). Flag "just post it" thinking, feature-focus, and invisible/unshareable design.
 
-**Full detail, mechanisms, examples, the STEPPS checklist, anti-patterns:** read `references/playbook.md`.
+**Full detail, mechanisms, examples, the STEPPS checklist, anti-patterns:** read `playbook.md` beside this file.

@@ -3,15 +3,15 @@
 
 # writing
 
-Writing craft in three skills: ui-text words a screen and decides how much it shows, writing drafts and edits prose from seven craft books, and storytelling builds or scores a persuasive story through eight framework playbooks.
+Writing craft in three skills: ux words a screen and decides how much it shows, writing drafts and edits prose from seven craft books, and storytelling builds or scores a persuasive story through eight framework playbooks.
 
 | | |
 |---|---|
-| Version | `1.0.0` |
+| Version | `1.1.0` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 0 |
 | Subagents | 0 |
-| Skills | 11 |
+| Skills | 3 |
 | MCP server | no |
 | Hooks | no |
 
@@ -32,35 +32,15 @@ Prefer to do it by hand? [Installing Magus](../../guides/install.md) has the man
 
 ## When to reach for it
 
-- Use for fiction, screenplays and outlines, or a story with no plot — `anatomy-of-story`
-- Use for word of mouth, shareable hooks and referral ideas — `contagious`
-- Use for lead generators, email sequences, one-liners and landing-page wireframes — `marketing-made-simple`
-- Use for investor, sales or board pitches and tough negotiations — `pitch-anything`
-- Use for character-driven fiction and founder stories — `science-of-storytelling`
-- Use for websites, taglines and value propositions — `storybrand`
+- Use when wording buttons, titles, errors or empty states, or when the user mentions microcopy, labels or UX copy — `ux`
 
 ## Skills
 
-| | How you get it |
+| Skill | What it covers |
 |---|---|
-| ● | Claude can reach for it on its own |
-| ○ | You invoke it by name |
-
-[Why a skill lands in one row or another](../../guides/skill-visibility.md)
-
-| | Skill | What it covers |
-|---|---|---|
-| ● | `writing:storytelling` — [5 more docs](./writing-storytelling.md) | Creates or scores a story or persuasive message through eight framework playbooks. |
-| ● | `writing:ui-text` — [4 more docs](./writing-ui-text.md) | Writes and reviews the words on a screen and decides how much it shows. Use when wording buttons, titles, errors or empty states, or when the user mentions microcopy, labels or UX copy. |
-| ● | `writing:writing` — [63 more docs](./writing-writing.md) | Drafts and edits prose with 30 craft guides from seven writing books, loading only what the task needs. |
-| ○ | `writing:anatomy-of-story` | Builds or fixes a plot and its characters with John Truby's 22-step method. Use for fiction, screenplays and outlines, or a story with no plot. |
-| ○ | `writing:contagious` | Makes a message or product more likely to spread with Jonah Berger's STEPPS framework. Use for word of mouth, shareable hooks and referral ideas. |
-| ○ | `writing:marketing-made-simple` | Turns a clear message into a sales funnel with Marketing Made Simple. Use for lead generators, email sequences, one-liners and landing-page wireframes. |
-| ○ | `writing:pitch-anything` | Wins a live pitch with Oren Klaff's frame control and STRONG method. Use for investor, sales or board pitches and tough negotiations. |
-| ○ | `writing:science-of-storytelling` | Creates a flawed, living character and a true-feeling story with Will Storr's sacred-flaw method. Use for character-driven fiction and founder stories. |
-| ○ | `writing:storybrand` | Clarifies a brand message with Donald Miller's StoryBrand (SB7): the customer is the hero, the brand the guide. Use for websites, taglines and value propositions. |
-| ○ | `writing:storytelling-foundations` | Maps the craft and science of storytelling: structures, engagement, emotion, anti-patterns and a scorecard. Use for general questions on what makes a story work. |
-| ○ | `writing:storyworthy` | Finds and tells a true personal story with Matthew Dicks's method: the five-second moment and the Dinner Test. Use for talks, toasts, About pages and essays. |
+| `writing:storytelling` — [21 more docs](./writing-storytelling.md) | Creates or scores a story or persuasive message through eight framework playbooks. |
+| `writing:ux` — [4 more docs](./writing-ux.md) | Writes and reviews the words on a screen and decides how much it shows. Use when wording buttons, titles, errors or empty states, or when the user mentions microcopy, labels or UX copy. |
+| `writing:writing` — [63 more docs](./writing-writing.md) | Drafts and edits prose with 30 craft guides from seven writing books, loading only what the task needs. |
 
 ## Source
 

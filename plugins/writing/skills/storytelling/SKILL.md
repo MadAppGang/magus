@@ -5,7 +5,7 @@ description: "Creates or scores a story or persuasive message through eight fram
 
 # Storytelling — the master router
 
-You coordinate eight storytelling frameworks (each a sibling skill with a full playbook). Your job: **diagnose the case, route to the right framework, and run either the CREATE or the EVALUATE workflow** — adapting, not forcing one template onto every problem. The frameworks agree on the fundamentals (a flawed/wanting protagonist or customer-as-hero, real stakes, causality, change, clarity, earned emotion); they differ in *emphasis*, so you pick by use-case.
+You coordinate eight storytelling frameworks (each a guide plus a full playbook under `frameworks/`). Your job: **diagnose the case, route to the right framework, and run either the CREATE or the EVALUATE workflow** — adapting, not forcing one template onto every problem. The frameworks agree on the fundamentals (a flawed/wanting protagonist or customer-as-hero, real stakes, causality, change, clarity, earned emotion); they differ in *emphasis*, so you pick by use-case.
 
 ## Step 0 — Diagnose (always do this first)
 Answer three questions, asking the user only if you truly can't infer them:
@@ -15,7 +15,7 @@ Answer three questions, asking the user only if you truly can't infer them:
 
 ## Step 1 — Route to the right framework
 
-| If the case is… | Lead with this skill | Why it wins here |
+| If the case is… | Lead with this framework | Why it wins here |
 |---|---|---|
 | Brand/marketing **message**, website, tagline, one-liner, value prop, sales/email copy | **storybrand** | Clarity; customer-as-hero; the grunt test |
 | Building the **funnel/campaign** around a message (lead gen, email cadence, landing page) | **marketing-made-simple** | Curiosity→Enlightenment→Commitment; ~8 touchpoints |
@@ -28,7 +28,7 @@ Answer three questions, asking the user only if you truly can't infer them:
 
 **Multiple may apply.** Pick one as the spine and borrow devices from the others (e.g., a founder keynote = `storyworthy` spine + `pitch-anything` framing + a `contagious` hook). When unsure between two, say which you're choosing and why.
 
-**How to actually apply a framework:** always load that framework's full playbook before you draft or judge — don't work from the one-line summary above. The eight framework skills are bundled alongside this one in the same plugin, under its `skills/` directory. Read the playbook at `skills/<skill-name>/references/playbook.md` inside the plugin. To get an absolute path reliably, the plugin root is exposed as `$CLAUDE_PLUGIN_ROOT` (run `echo "$CLAUDE_PLUGIN_ROOT"` in bash if you're unsure), so read `$CLAUDE_PLUGIN_ROOT/skills/<skill-name>/references/playbook.md`; equivalently it sits next to this skill at `../<skill-name>/references/playbook.md`. The framework skills are hidden from the model's skill list, so reach them only through these playbook paths; a person can still start one with `/writing:<skill-name>`. Always layer in the shared `references/core-principles.md` bundled in *this* skill.
+**How to actually apply a framework:** always load that framework's full playbook before you draft or judge — don't work from the one-line summary above. Each framework lives inside this skill at `frameworks/<name>/`: `GUIDE.md` is its method in brief and `playbook.md` its full detail. Read both from this skill's directory (for an absolute path, `$CLAUDE_PLUGIN_ROOT/skills/storytelling/frameworks/<name>/playbook.md`). The frameworks are not skills of their own: this router is the only way in. Always layer in the shared `references/core-principles.md` bundled in *this* skill.
 
 ## Step 2 — Run the workflow
 
@@ -43,7 +43,7 @@ Answer three questions, asking the user only if you truly can't infer them:
 - **Open a curiosity gap early; pay it off late.** **Show, don't tell**, with specific sensory detail.
 - **Engineer the emotional arc** (a real low before the high) and **earn** the emotion; nail the **peak and the ending**.
 - **Clarity beats cleverness** — "if you confuse, you lose." Be **authentic**, not needy or hype.
-- Full synthesis + the cross-source map: `references/core-principles.md` (and the `storytelling-foundations` skill).
+- Full synthesis + the cross-source map: `references/core-principles.md` (and `frameworks/storytelling-foundations/`).
 
 ## Reliability note
 Some popular "science of story" claims are overstated — the oxytocin→trust mechanism is contested, "stories are 22× more memorable" is apocryphal (use the 63%-vs-5% recall finding), and the single-passage literary-fiction→empathy effect didn't replicate. The craft guidance is robust and convergent; treat dramatic individual statistics as illustrative. Details in `references/core-principles.md` §14.
@@ -54,4 +54,4 @@ Some popular "science of story" claims are overstated — the oxytocin→trust m
 - `references/evaluate-workflow.md` — the EVALUATE loop (incl. the fixes/rewrite/recommendations branch).
 - `references/scorecard.md` — the 12-dimension unified rubric.
 - `references/validated-examples.md` — real before→after rewrites with outcomes and the levers that drove them.
-- The eight framework skills (siblings): `storybrand`, `marketing-made-simple`, `contagious`, `pitch-anything`, `anatomy-of-story`, `science-of-storytelling`, `storyworthy`, `storytelling-foundations`.
+- The eight frameworks, under `frameworks/`: `storybrand`, `marketing-made-simple`, `contagious`, `pitch-anything`, `anatomy-of-story`, `science-of-storytelling`, `storyworthy`, `storytelling-foundations`.

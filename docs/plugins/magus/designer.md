@@ -7,7 +7,7 @@ Storybook-first UI design: designer:ui composes screens from shadcn library comp
 
 | | |
 |---|---|
-| Version | `1.2.0` |
+| Version | `1.2.1` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 3 |
 | Subagents | 3 |

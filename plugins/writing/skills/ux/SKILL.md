@@ -1,5 +1,5 @@
 ---
-name: ui-text
+name: ux
 description: "Writes and reviews the words on a screen and decides how much it shows. Use when wording buttons, titles, errors or empty states, or when the user mentions microcopy, labels or UX copy."
 ---
 

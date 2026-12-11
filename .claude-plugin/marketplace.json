@@ -800,7 +800,7 @@
       "name": "designer",
       "source": "./plugins/designer",
       "description": "Storybook-first UI design: designer:ui composes screens from shadcn library components with a story per state, designer:verify checks every iteration against one rule table, and designer:review measures a screen against its reference before a live-resolved vision model judges it.",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -823,6 +823,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "1.2.1",
+          "date": "2026-12-11",
+          "kinds": [
+            "Changed"
+          ],
+          "summary": "The designer:ui agent preloads writing:ux, the new name of the UX copy skill"
+        },
         {
           "version": "1.2.0",
           "date": "2026-12-11",
@@ -855,14 +863,6 @@
             "Changed"
           ],
           "summary": "designer:ui and designer:review get every tool of their session, MCP tools included"
-        },
-        {
-          "version": "0.13.1",
-          "date": "2026-11-21",
-          "kinds": [
-            "Fixed"
-          ],
-          "summary": "The review-services skill treats a slot in state SHAPE_MISMATCH like FAILED and EMPTY: it\u2026"
         }
       ]
     },
@@ -1137,8 +1137,8 @@
     {
       "name": "writing",
       "source": "./plugins/writing",
-      "description": "Writing craft in three skills: ui-text words a screen and decides how much it shows, writing drafts and edits prose from seven craft books, and storytelling builds or scores a persuasive story through eight framework playbooks.",
-      "version": "1.0.0",
+      "description": "Writing craft in three skills: ux words a screen and decides how much it shows, writing drafts and edits prose from seven craft books, and storytelling builds or scores a persuasive story through eight framework playbooks.",
+      "version": "1.1.0",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -1155,6 +1155,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "1.1.0",
+          "date": "2026-12-11",
+          "kinds": [
+            "Changed"
+          ],
+          "summary": "writing:ui-text is renamed writing:ux"
+        },
         {
           "version": "1.0.0",
           "date": "2026-12-11",

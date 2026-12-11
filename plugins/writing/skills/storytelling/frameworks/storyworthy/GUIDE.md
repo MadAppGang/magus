@@ -1,10 +1,6 @@
----
-name: storyworthy
-description: "Finds and tells a true personal story with Matthew Dicks's method: the five-second moment and the Dinner Test. Use for talks, toasts, About pages and essays."
-disable-model-invocation: true
----
-
 # Storyworthy (Dicks) — true personal storytelling
+
+> **When to use:** Finds and tells a true personal story with Matthew Dicks's method: the five-second moment and the Dinner Test. Use for talks, toasts, About pages and essays. Part of the storytelling skill; the router reads this guide, then `playbook.md`.
 
 **Core idea:** tell **true stories from your own life** that show **change over time** ("I was once this, but now I am this") and pass the **Dinner Test** (sound like you'd tell a friend at dinner — never "performancy"). A story isn't an anecdote/"romp"; it turns on one **five-second moment** of transformation, and everything else serves it.
 
@@ -23,4 +19,4 @@ Find the five-second moment of change (test: remove the "big" event — is there
 ## To EVALUATE
 Check: is there real change over time and a clear five-second moment? does it start with the opposite? are there stakes and a surprise? does it pass the Dinner Test (authentic, not performancy)? Flag anecdotes with no change, chasing the "big" event over the small moment, no stakes, and "performancy" delivery.
 
-**Full detail, all techniques, the stakes devices, examples, anti-patterns:** read `references/playbook.md`.
+**Full detail, all techniques, the stakes devices, examples, anti-patterns:** read `playbook.md` beside this file.

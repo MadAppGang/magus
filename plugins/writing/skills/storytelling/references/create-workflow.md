@@ -3,7 +3,7 @@
 A single loop; pick the *method/framework* by use-case (see the routing table in SKILL.md), but the spine is the same.
 
 1. **Intake.** Capture (ask only for what's missing): the **audience**; the **single change** you want in them (believe / feel / do); the **medium + length**; **constraints** (tone, brand, facts that must be true); and any **raw material** (the offer, real events, product facts).
-2. **Diagnose & route.** Name the **arena** (fiction/film · business/brand · marketing funnel · virality · live pitch · personal/true) and the **goal**. Choose the primary framework skill (and any secondary). Read that skill's `references/playbook.md` for its method.
+2. **Diagnose & route.** Name the **arena** (fiction/film · business/brand · marketing funnel · virality · live pitch · personal/true) and the **goal**. Choose the primary framework (and any secondary). Read its `frameworks/<name>/GUIDE.md`, then `frameworks/<name>/playbook.md`, for its method.
 3. **Controlling idea / point.** Write the one sentence the piece exists to land.
 4. **Cast the hero.** Fiction → the protagonist (give a want + a deeper need, and a flaw). Business/marketing/pitch → the **customer/audience is the hero**, you're the guide. True/personal → *you*, told as the humble underdog.
 5. **Define want/need + obstacle + stakes** using the chosen method (Sacred Flaw / 22-step weakness-need / BrandScript problem / five-second moment).

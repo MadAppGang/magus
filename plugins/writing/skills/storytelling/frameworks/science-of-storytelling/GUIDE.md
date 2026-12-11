@@ -1,10 +1,6 @@
----
-name: science-of-storytelling
-description: "Creates a flawed, living character and a true-feeling story with Will Storr's sacred-flaw method. Use for character-driven fiction and founder stories."
-disable-model-invocation: true
----
-
 # The Science of Storytelling (Storr) — the flawed self
+
+> **When to use:** Creates a flawed, living character and a true-feeling story with Will Storr's sacred-flaw method. Use for character-driven fiction and founder stories. Part of the storytelling skill; the router reads this guide, then `playbook.md`.
 
 **Core idea:** the brain is a control-seeking storyteller living in a flawed "model" of reality. A story is **a flawed person forced to confront who they are**; its spine is the **dramatic question — "Who is this person, really? / Who am I?"** Keep that question alive in every scene and the audience is gripped. Plot grows from **character flaw**, not formula.
 
@@ -22,4 +18,4 @@ Run the Sacred Flaw Approach: name the belief the character has made *sacred*; w
 ## To EVALUATE
 Check: a precise, identity-deep flaw (not a quirk); the dramatic question alive throughout; want vs. need split; specificity over abstraction; a real change. Flag perfect/quirk-only characters, no dramatic question, stated-not-shown motive, and vague flaws.
 
-**Full detail, the chapters, the Sacred Flaw Approach, examples, reliability notes:** read `references/playbook.md`.
+**Full detail, the chapters, the Sacred Flaw Approach, examples, reliability notes:** read `playbook.md` beside this file.

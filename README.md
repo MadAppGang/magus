@@ -243,13 +243,13 @@ Skills for the Claude Code session meroku's "Fix with AI" opens at a project roo
 
 ---
 
-#### Writing - UI Text, Prose and Storytelling
+#### Writing - UX Writing, Prose and Storytelling
 
 **Plugin:** `writing` | **Category:** Utility
 
-- `writing:ui-text` words buttons, titles, errors and empty states, reviews screen copy, and decides how much a screen shows. designer's `ui` agent preloads it.
+- `writing:ux` words buttons, titles, errors and empty states, reviews screen copy, and decides how much a screen shows. designer's `ui` agent preloads it.
 - `writing:writing` drafts and edits prose, routing each task to one of 30 craft guides from seven writing books.
-- `writing:storytelling` creates or scores a story or persuasive message through eight framework playbooks (StoryBrand, Pitch Anything, Contagious and others). The playbooks stay hidden from the skill list; start one with `/writing:<name>`.
+- `writing:storytelling` creates or scores a story or persuasive message through eight framework playbooks (StoryBrand, Pitch Anything, Contagious and others), which it holds inside and picks from itself.
 
 ---
 

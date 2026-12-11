@@ -6,11 +6,67 @@ Creates or scores a story or persuasive message through eight framework playbook
 
 Part of [`writing`](./writing.md).
 
-**5 reference documents, about 221 lines.**
+**21 reference documents, about 2,376 lines.**
 
 The skill itself does not contain them. It reads your question and names the one or two
 worth opening — which is the point, because loading everything below to answer one
 question would cost more than the answer is worth.
+
+## Frameworks · anatomy of story
+
+| Document | Covers | Lines |
+|---|---|---|
+| [`GUIDE.md`](https://github.com/MadAppGang/magus/blob/main/plugins/writing/skills/storytelling/frameworks/anatomy-of-story/GUIDE.md) | The Anatomy of Story (Truby) — build the plot from character | 22 |
+| [`playbook.md`](https://github.com/MadAppGang/magus/blob/main/plugins/writing/skills/storytelling/frameworks/anatomy-of-story/playbook.md) | The Anatomy of Story — Playbook & Extraction | 202 |
+
+## Frameworks · contagious
+
+| Document | Covers | Lines |
+|---|---|---|
+| [`GUIDE.md`](https://github.com/MadAppGang/magus/blob/main/plugins/writing/skills/storytelling/frameworks/contagious/GUIDE.md) | Contagious (STEPPS) — make it spread | 24 |
+| [`playbook.md`](https://github.com/MadAppGang/magus/blob/main/plugins/writing/skills/storytelling/frameworks/contagious/playbook.md) | Contagious — Playbook & Extraction | 114 |
+
+## Frameworks · marketing made simple
+
+| Document | Covers | Lines |
+|---|---|---|
+| [`GUIDE.md`](https://github.com/MadAppGang/magus/blob/main/plugins/writing/skills/storytelling/frameworks/marketing-made-simple/GUIDE.md) | Marketing Made Simple — build the funnel | 22 |
+| [`playbook.md`](https://github.com/MadAppGang/magus/blob/main/plugins/writing/skills/storytelling/frameworks/marketing-made-simple/playbook.md) | Marketing Made Simple — Playbook & Extraction | 118 |
+
+## Frameworks · pitch anything
+
+| Document | Covers | Lines |
+|---|---|---|
+| [`GUIDE.md`](https://github.com/MadAppGang/magus/blob/main/plugins/writing/skills/storytelling/frameworks/pitch-anything/GUIDE.md) | Pitch Anything (STRONG) — win the room | 21 |
+| [`playbook.md`](https://github.com/MadAppGang/magus/blob/main/plugins/writing/skills/storytelling/frameworks/pitch-anything/playbook.md) | Pitch Anything — Playbook & Extraction | 113 |
+
+## Frameworks · science of storytelling
+
+| Document | Covers | Lines |
+|---|---|---|
+| [`GUIDE.md`](https://github.com/MadAppGang/magus/blob/main/plugins/writing/skills/storytelling/frameworks/science-of-storytelling/GUIDE.md) | The Science of Storytelling (Storr) — the flawed self | 22 |
+| [`playbook.md`](https://github.com/MadAppGang/magus/blob/main/plugins/writing/skills/storytelling/frameworks/science-of-storytelling/playbook.md) | The Science of Storytelling — Playbook & Extraction | 284 |
+
+## Frameworks · storybrand
+
+| Document | Covers | Lines |
+|---|---|---|
+| [`GUIDE.md`](https://github.com/MadAppGang/magus/blob/main/plugins/writing/skills/storytelling/frameworks/storybrand/GUIDE.md) | StoryBrand (SB7) — clarify the message | 19 |
+| [`playbook.md`](https://github.com/MadAppGang/magus/blob/main/plugins/writing/skills/storytelling/frameworks/storybrand/playbook.md) | Building a StoryBrand 2.0 — Playbook & Extraction | 179 |
+
+## Frameworks · storytelling foundations
+
+| Document | Covers | Lines |
+|---|---|---|
+| [`GUIDE.md`](https://github.com/MadAppGang/magus/blob/main/plugins/writing/skills/storytelling/frameworks/storytelling-foundations/GUIDE.md) | Storytelling Foundations — the universal map | 19 |
+| [`playbook.md`](https://github.com/MadAppGang/magus/blob/main/plugins/writing/skills/storytelling/frameworks/storytelling-foundations/playbook.md) | The Complete Storytelling Knowledge Base | 814 |
+
+## Frameworks · storyworthy
+
+| Document | Covers | Lines |
+|---|---|---|
+| [`GUIDE.md`](https://github.com/MadAppGang/magus/blob/main/plugins/writing/skills/storytelling/frameworks/storyworthy/GUIDE.md) | Storyworthy (Dicks) — true personal storytelling | 23 |
+| [`playbook.md`](https://github.com/MadAppGang/magus/blob/main/plugins/writing/skills/storytelling/frameworks/storyworthy/playbook.md) | Storyworthy — Playbook & Extraction | 159 |
 
 ## Overviews
 

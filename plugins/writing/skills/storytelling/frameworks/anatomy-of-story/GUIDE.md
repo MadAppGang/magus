@@ -1,10 +1,6 @@
----
-name: anatomy-of-story
-description: "Builds or fixes a plot and its characters with John Truby's 22-step method. Use for fiction, screenplays and outlines, or a story with no plot."
-disable-model-invocation: true
----
-
 # The Anatomy of Story (Truby) — build the plot from character
+
+> **When to use:** Builds or fixes a plot and its characters with John Truby's 22-step method. Use for fiction, screenplays and outlines, or a story with no plot. Part of the storytelling skill; the router reads this guide, then `playbook.md`.
 
 **Core idea:** reject formula (esp. rigid three-act). A story is an **organic** living body grown from one seed — build from the inside out: **premise → designing principle → seven key steps → character web → moral argument → world → symbol → the 22-step plot → scene weave → dialogue.**
 
@@ -22,4 +18,4 @@ Dig out the premise's designing principle; set the self-revelation (end) first; 
 ## To EVALUATE
 Check: plot grows from character (not bolted on); a moral *and* psychological need; opponent competes for the same goal; reveals that build/accelerate; one apparent defeat; a clear self-revelation + moral decision. Flag formula/episodic structure, a passive protagonist, a cartoon opponent, and "and then" beats.
 
-**Full detail, the 22-step table, character web, moral argument, examples, anti-patterns:** read `references/playbook.md`.
+**Full detail, the 22-step table, character web, moral argument, examples, anti-patterns:** read `playbook.md` beside this file.

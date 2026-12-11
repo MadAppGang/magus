@@ -4,6 +4,30 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [writing 1.1.0] - 2026-12-11
+
+### Changed
+
+- **`writing:ui-text` is renamed `writing:ux`.** It reads as "UX writing", the name of the
+  discipline, and is short to type. The skill text is unchanged. Start it with
+  `/writing:ux`; `/writing:ui-text` no longer exists.
+- **The eight storytelling playbooks are no longer skills.** They live inside the
+  storytelling skill at `frameworks/<name>/` (`GUIDE.md` and `playbook.md`), and
+  `writing:storytelling` is the only way to reach them. `/writing:storybrand` and the other
+  seven framework commands are gone.
+- Bench UXC-1 run 5 measured `writing:ux`: judges preferred copy written with it in 63% of
+  186 judgements, and `writing:writing` and `writing:storytelling` took no copy task.
+
+---
+
+## [designer 1.2.1] - 2026-12-11
+
+### Changed
+
+- **The `designer:ui` agent preloads `writing:ux`,** the new name of the UX copy skill.
+
+---
+
 ## [writing 1.0.0] - 2026-12-11
 
 ### Added
