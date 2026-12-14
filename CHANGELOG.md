@@ -4,6 +4,36 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [magus 8.2.0] - 2026-12-14
+
+### Fixed
+
+- **Two `magus sync` runs in one folder no longer work at the same time.** Before, both
+  refreshed the same marketplace copy at once, so one printed `1 failed`, and both installed
+  the same plugins. Now one run works and the other waits, printing
+  `waiting for another magus sync in this folder (pid N)`. When the first run ends, the
+  second finds nothing left to do. Two runs in different folders still work in parallel;
+  they take turns only on a marketplace they share. A run that was killed blocks nobody:
+  the next run sees that its process is gone and carries on.
+- **A lock left by a dead process goes to exactly one caller.** Two callers that found the
+  same abandoned lock could both take it and both write. This also fixes a test that
+  failed once in the 8.1.1 release run.
+- `magus sync` now also sets up the other worktrees one at a time, and skips a worktree
+  that another run is syncing.
+
+### Added
+
+- **A sync right after a clean sync answers at once.** For 10 minutes after a run that
+  left everything up to date, another run in the same folder prints
+  `up to date (checked N s ago)` and uses no network, as long as the profile, the
+  marketplace copies and the installed versions are unchanged. A run that fails, or
+  leaves anything undone, is never remembered this way. A profile that uses a company
+  marketplace always does the full sync, because a teammate's new publish cannot be
+  seen without asking.
+- **`magus sync --force`** does every step again, whatever the last run found.
+
+---
+
 ## [writing 1.1.0] - 2026-12-11
 
 ### Changed
