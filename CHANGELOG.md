@@ -4,6 +4,28 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [magus 8.2.1] - 2026-12-21
+
+### Fixed
+
+- **magus starts on a machine that has Bun and no Node.js.** Before, `magus` stopped at
+  once with `env: 'node': No such file or directory`, even after a successful
+  `bun install -g magus-cli`. The `magus` command now runs under Node.js when Node.js
+  is installed, and under Bun when only Bun is. A machine with Node.js keeps the runtime
+  it used before.
+- **With neither runtime installed, magus says what to install.** It names Bun and
+  Node.js and exits 1, where before it printed the raw `env` error.
+- **On a Bun-only machine, a project's `.env` no longer reaches the launcher.** Bun
+  would otherwise load it before magus chose between its prebuilt program and the
+  source, and a `.env` that is a 1Password pipe could hang the start.
+
+### Changed
+
+- **magus needs Bun 1.3.3 or later when it runs on Bun.** The `engines` field said
+  1.0.0, but running from source already needed a flag that Bun added in 1.3.3.
+
+---
+
 ## [magus 8.2.0] - 2026-12-14
 
 ### Fixed
