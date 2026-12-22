@@ -4,6 +4,18 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [magus 8.2.2] - 2026-12-22
+
+### Fixed
+
+- **magus no longer crashes in a small terminal.** When a dialog was larger than the
+  terminal, such as the profile question in a 40x10 window or a terminal that reports
+  no size at all, magus crashed on its first screen with `Segmentation fault` on Linux
+  and stopped responding on macOS. A dialog larger than the terminal now starts at the
+  top-left corner and is cut off at the right and bottom edges.
+
+---
+
 ## [magus 8.2.1] - 2026-12-21
 
 ### Fixed
