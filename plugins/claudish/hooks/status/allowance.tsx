@@ -1,6 +1,6 @@
 // The allowance row and its forecast panel as trees: pure builders. The row is the segments
 // allowance-row.ts laid out, one space, then the row's button, drawn by the band's own `button` so
-// it reads as every other `[ Show ]`; the panel is the lines forecast.ts laid out under a header
+// it reads as every other `[ Show ]`; the panel is the lines forecast.ts gives under a header
 // with Hide. They read no state, write none, and call only the actions they were given, from onPress.
 //
 // The row is always the band's top row and begins with the rate cell; its button's key is
@@ -29,7 +29,7 @@ export const FORECAST_HIDE_KEY = 'hide-forecast'
 /**
  * The forecast panel: a header row (its title, then Hide at the right edge, drawn as the Show
  * panel's Hide: Claude Code's own close mark is one cell and hard to hit), a rule, then the lines
- * forecast.ts laid out, each one truncating Text.
+ * forecast.ts gives, each one truncating Text.
  */
 export function forecastTree(els: Els, title: string, lines: readonly PaneLine[], columns: number, hide: () => void): RenderElement {
   const { Box, Text } = els

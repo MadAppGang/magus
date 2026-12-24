@@ -2,43 +2,37 @@
 // per meaning, a solid half (the hue, with whichever of white or ink reads better on it) and a
 // quiet half (the hue tinted toward the page). Theme keys carry no tints of blue, teal or violet,
 // so the badges and the value text use these raw colours, light or dark by Claude Code's own theme
-// first, as the Magus status line orders it (paletteFor). The rest of the band keeps theme keys. The allowance row and its forecast
-// panel draw only from `allowance` (AllowanceColors).
+// first, as the Magus status line orders it (paletteFor). The rest of the band keeps theme keys. The allowance row and the
+// forecast panel's own words draw only from `allowance` (AllowanceColors).
 
 export type Hue = 'run' | 'ask' | 'done' | 'fail' | 'format' | 'stopped' | 'model' | 'tools' | 'loops' | 'cost'
 export type Ink = { fg: string; bg: string }
 /** solid and quiet: a badge's two halves; text: the hue alone, for coloured text with no fill;
- *  tokensIn / tokensOut: the tokens badge's two halves, two greens (black text on light, white on dark). */
+ *  tokensIn / tokensOut: the tokens badge's two halves, two greens (black text on light, white on dark);
+ *  appearance: which of the two this is, for claudish's own drawing of the forecast panel. */
 export type Palette = {
   solid: Readonly<Record<Hue, Ink>>; quiet: Readonly<Record<Hue, Ink>>; text: Readonly<Record<Hue, string>>
   tokensIn: Ink; tokensOut: Ink
   timeline: TimelineColors
   allowance: AllowanceColors
+  appearance: Appearance
 }
 
 /**
- * The allowance row's and the forecast panel's colours (allowance-row.ts, forecast.ts), raw, as
- * the 2026-10-27 allowance band design chose them. profiles: one vivid hue per account number,
- * clear of the meaning colours (green, amber, red); under / over: the pace gauge's heat, two to
- * four steps below and above safe pace; track: a mini meter's unlit cells; rule: the ruler's line;
- * chipInk: the text on a filled chip. page is only the base the tints mix toward: the row paints
- * no background of its own. tintGauge / tintBadge: how far an unlit gauge cell and a badge's quiet
- * half travel toward the page. tintFaded: how far a predicted cell of the forecast panel's relay
- * strip travels toward the page: the design (forecast-panel.ts) draws those faint (SGR 2) on a
- * grey fog; the mod paints no fog, so the faint half-step toward the page is all that marks them.
+ * The colours of the allowance row and of the forecast panel's own words (allowance-row.ts,
+ * forecast.ts), raw, as claudish's panel has them, so an account is one colour on the band and in the
+ * panel beside it. profiles: one per account number, the first the most distinct; text on one is in
+ * the ink that reads better on it (inkOn); under / over: the pace gauge's heat, two to four steps
+ * below and above safe pace; track: a mini meter's unlit cells; rule: the ruler's line. page is only
+ * the base the tints mix toward: the row paints no background of its own. tintGauge / tintBadge: how
+ * far an unlit gauge cell and a badge's quiet half travel toward the page.
  */
 export type AllowanceColors = {
-  profiles: readonly [string, string, string, string]
+  profiles: readonly string[]
   ok: string; warn: string; bad: string
   under: readonly [string, string, string]; over: readonly [string, string, string]
-  text: string; dim: string; track: string; rule: string; chipInk: string; page: string
-  tintGauge: number; tintBadge: number; tintFaded: number
-  /**
-   * The NEXT SWITCH card's account badge: the name on the solid profile colour, then its windows on
-   * two steps of that colour toward the page (the first window, then the rest), written in `text`
-   * (the profile colour on its own mid tint reads under 3:1).
-   */
-  tintSegment: readonly [first: number, rest: number]
+  text: string; dim: string; track: string; rule: string; page: string
+  tintGauge: number; tintBadge: number
 }
 
 /**
@@ -145,22 +139,28 @@ function allowanceColors(base: Omit<AllowanceColors, 'rule'>): AllowanceColors {
 }
 
 export const ALLOWANCE_DARK: AllowanceColors = allowanceColors({
-  profiles: ['#B07CFF', '#4D9DFF', '#22D3EE', '#F472B6'],
+  profiles: [
+    '#B07CFF', '#80F906', '#F98006', '#06E4F9', '#F90657', '#F4D7DA', '#808080', '#F9D006', '#0694F9', '#EDF4D7',
+    '#39C697', '#DD88AB', '#CDE1FE', '#DF20AF', '#FCCC9C', '#EC8C79', '#F92F06', '#C69739', '#CCB0E8', '#B3B3B3',
+  ],
   ok: '#22E06B', warn: '#FFB454', bad: '#FF4D5E',
   under: ['#FFD166', '#FFB454', '#FF9A3C'], over: ['#FACC15', '#FB923C', '#FF4D5E'],
-  text: '#D8DAE5', dim: '#9AA0BC', track: '#3A3D4E', chipInk: '#0B0B12', page: TIMELINE_DARK.page,
-  tintGauge: 0.72, tintBadge: 0.72, tintFaded: 0.5, tintSegment: [0.6, 0.8],
+  text: '#D8DAE5', dim: '#9AA0BC', track: '#3A3D4E', page: TIMELINE_DARK.page,
+  tintGauge: 0.72, tintBadge: 0.72,
 })
 export const ALLOWANCE_LIGHT: AllowanceColors = allowanceColors({
-  profiles: ['#7C3AED', '#2563EB', '#0891B2', '#DB2777'],
+  profiles: [
+    '#7C3AED', '#8CF91F', '#F97A1F', '#1D633A', '#1FD5F9', '#701010', '#E29CBF', '#9C9116', '#34B288', '#0685E0',
+    '#E00661', '#705010', '#8C8C8C', '#631D57', '#1D3A63', '#FBDE51', '#03727C', '#F91FE7', '#9F8FEF', '#E01806',
+  ],
   ok: '#16A34A', warn: '#B45309', bad: '#B91C1C',
   under: ['#A16207', '#B45309', '#C2410C'], over: ['#CA8A04', '#EA580C', '#B91C1C'],
-  text: '#0B0B12', dim: '#4B5068', track: '#D4D6E0', chipInk: '#FFFFFF', page: TIMELINE_LIGHT.page,
-  tintGauge: 0.78, tintBadge: 0.84, tintFaded: 0.5, tintSegment: [0.55, 0.84],
+  text: '#0B0B12', dim: '#4B5068', track: '#D4D6E0', page: TIMELINE_LIGHT.page,
+  tintGauge: 0.78, tintBadge: 0.84,
 })
 
 /** White or ink, whichever reads better on the fill: madbench's badgeInk. */
-function inkOn(fill: string): string {
+export function inkOn(fill: string): string {
   return contrast(SNOW, fill) >= contrast(INK, fill) ? SNOW : INK
 }
 
@@ -176,6 +176,7 @@ function build(hues: Readonly<Record<Hue, string>>, light: boolean): Palette {
   return {
     solid, quiet, text: hues, ...(light ? TOKENS_LIGHT : TOKENS_DARK),
     timeline: light ? TIMELINE_LIGHT : TIMELINE_DARK, allowance: light ? ALLOWANCE_LIGHT : ALLOWANCE_DARK,
+    appearance: light ? 'light' : 'dark',
   }
 }
 

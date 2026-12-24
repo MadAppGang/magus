@@ -8,7 +8,7 @@ import { atom, memberOf, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
 import { CLAUDISH_TOOL, makeClaudishSource, type McpCall } from './claudish-source'
-import { isCodexSession, makeAllowanceSource } from './allowance-source'
+import { isCodexSession, makeAllowanceSource, panelColumns } from './allowance-source'
 import { capped, claimVia, rejected, toAccepted, type Host, type PressUi, type Store } from './host'
 import { CLIENT_SURFACES, FORECAST_PANE_ID, FORECAST_PANE_TITLE, SHOW_PANE_ID, feedKey, isTerminal, viewedElsewhere } from './domain'
 import { activeTab, bandModel, childSize, paneAgentRows, paneFit, paneModel, showTabs, wrapTabs } from './layout'
@@ -22,7 +22,7 @@ import * as controls from './controls'
 import { bandTree, type TimelineLook } from './band'
 import { allowanceRow } from './allowance-row'
 import { allowanceRowTree, forecastTree } from './allowance'
-import { panelLines } from './forecast'
+import { forecastPanelLines } from './forecast'
 import { DARK_PALETTE, TMUX_THEME_FORMAT, paletteFor, themeNameAppearance, tmuxClientAppearance, type Appearance, type Palette } from './palette'
 import { panelTree, type ModeSwitch } from './pane'
 
@@ -260,14 +260,14 @@ async function herdrThemeNote($: EngineInterface, gate: ThemeGate): Promise<void
 }
 
 /**
- * Whether this session runs on claudish's Codex pool (isCodexSession). False where the read is
- * refused: the allowance row stays off rather than failing the hook that asked.
+ * The model spec claudish launched this session on; '' in a plain Claude Code session, and where the
+ * read is refused: the allowance row then stays off rather than failing the hook that asked.
  */
-async function readCodex($: EngineInterface): Promise<boolean> {
+async function readActiveModel($: EngineInterface): Promise<string> {
   try {
-    return isCodexSession(await $.env.get('CLAUDISH_ACTIVE_MODEL_NAME'))
+    return (await $.env.get('CLAUDISH_ACTIVE_MODEL_NAME')) ?? ''
   } catch {
-    return false
+    return ''
   }
 }
 
@@ -326,17 +326,17 @@ export const register: Register = (on, options) => {
       themeSource = read.source
     },
   }
-  // Whether this session runs on claudish's Codex pool (isCodexSession): the allowance row, its poll
-  // and the forecast panel exist only then. Null until read: at session.start, or by the first band
-  // or panel draw after a reload, which fires no session.start. The environment does not change
-  // under a running process, so it is read once per load.
-  let codex: boolean | null = null
-  let codexAsked = false
+  // The model spec this session runs on. The allowance row, its poll and the forecast panel exist only
+  // where it is on claudish's Codex pool (isCodexSession), and claudish draws the panel for it. Null
+  // until read: at session.start, or by the first band or panel draw after a reload, which fires no
+  // session.start. The environment does not change under a running process, so it is read once per load.
+  let activeModel: string | null = null
+  let modelAsked = false
   let forecastPutAway = false // off the pool, the forecast panel is closed once per load
 
   on('session.start', async ($, e, next) => {
     theme.asked = true // read just below, awaited
-    codex = await readCodex($)
+    activeModel = await readActiveModel($)
     host = bindHost($)
     // Claude Code draws the band (and may draw a pane) before this event: those draws met no host,
     // returned before reading any state, and so subscribed to nothing; and nothing else draws the
@@ -350,7 +350,7 @@ export const register: Register = (on, options) => {
     void wake.recover(bound).then(() => wake.flushDetached(bound), () => wake.flushDetached(bound)) // inflight → delivered | pending, then deliver what is due
     poll.ensureLoop(bound) // restarts only if state holds something to watch
     void replay.adopt(bound).catch(err => bound.debug(`claudish Show replay adopt failed: ${err instanceof Error ? err.message : String(err)}`)) // what a reload left open: the watcher closes it if the panel is gone
-    if (codex) allowancePoll.start(bound) // the allowance report's own loop; a no-op while one is live
+    if (isCodexSession(activeModel)) allowancePoll.start(bound) // the allowance report's own loop; a no-op while one is live
     return next(e)
   })
 
@@ -425,16 +425,16 @@ export const register: Register = (on, options) => {
     }
     // The allowance row takes one of the band's rows; the runs get the rest. With a single row to
     // give, the runs win: they carry Stop and Show and change by the second, the allowance is ambient.
-    if (codex === null && !codexAsked) {
-      codexAsked = true // no row until the read lands, rather than a row this session may not own
-      void readCodex($).then(read => {
-        codex ??= read
+    if (activeModel === null && !modelAsked) {
+      modelAsked = true // no row until the read lands, rather than a row this session may not own
+      void readActiveModel($).then(read => {
+        activeModel ??= read
         // Either way, draw again: on the pool the row appears; off it, a forecast panel still
         // showing what an earlier load drew is redrawn, and so put away.
         $.ui.invalidate('ui.render')
       }).catch(() => {}) // a refused redraw keeps what is drawn until the next one
     }
-    let row = codex === true && allowance.kind === 'ready' ? allowanceRow(allowance.view, now, e.props.bodyColumns, palette.allowance) : null
+    let row = isCodexSession(activeModel) && allowance.kind === 'ready' ? allowanceRow(allowance.view, now, e.props.bodyColumns, palette.allowance) : null
     const runRows = e.props.maxRows - (row ? 1 : 0)
     let model = runRows >= 1 ? bandModel({ ...input, maxRows: runRows }) : null
     if (row && model === null && runRows < 1) {
@@ -533,16 +533,16 @@ export const register: Register = (on, options) => {
     return (await scroll.forward(bound, e.by)) ? {} : next(e)
   })
 
-  // The forecast panel: the allowance as it stands (read, so a new report redraws it), and Hide.
+  // The forecast panel: the allowance as it stands (read, so a new report or drawing redraws it), and Hide.
   on('ui.render', { component: 'Pane', requestId: FORECAST_PANE_ID }, async ($, e, next) => {
     themeOnLoad($, theme)
     const bound = host
     if (!bound) return next(e)
-    codex ??= await readCodex($)
+    activeModel ??= await readActiveModel($)
     // Off the Codex pool the panel has nothing of this session's to show: put it away (a panel left
     // open from before, or one a reload carried over) and draw nothing. Once per load: the close
     // redraws, and a pane still drawn would otherwise close again on every redraw.
-    if (!codex) {
+    if (!isCodexSession(activeModel)) {
       if (forecastPutAway) return next(e)
       forecastPutAway = true
       void controls.pressForecastHide(bindPressUi($)).catch(err => bound.debug(`claudish allowance panel close failed: ${err instanceof Error ? err.message : String(err)}`))
@@ -551,7 +551,12 @@ export const register: Register = (on, options) => {
     const allowance = await read($, ALLOWANCE)
     const now = await $.clock.now()
     const fit = paneFit(e.props, e.surface)
-    const lines = panelLines({ allowance, now, columns: fit.columns, c: palette.allowance })
+    // claudish draws the panel for this width, theme and session; the poll asks it. Noted only while
+    // there is a report and a claudish that draws, so a resize never probes one that has nothing to draw.
+    const columns = panelColumns(fit.columns)
+    const { appearance } = palette
+    if (allowance.kind === 'ready' && allowance.draws) allowancePoll.notePanel(bound, { columns, appearance, session: activeModel })
+    const lines = forecastPanelLines({ allowance, columns, appearance, now, c: palette.allowance })
     return forecastTree($.ui.resolve(e), FORECAST_PANE_TITLE, lines, fit.columns,
       () => void controls.pressForecastHide(bindPressUi($)).catch(err => bound.debug(`claudish allowance Hide failed: ${err instanceof Error ? err.message : String(err)}`)))
   })

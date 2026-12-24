@@ -8,6 +8,7 @@ import type {
   ClaudishAllowanceView,
   ClaudishFeatures,
   ClaudishFrame,
+  ClaudishPanelLine,
   ClaudishRunKind,
   ClaudishRunRef,
   ClaudishSlot,
@@ -129,16 +130,21 @@ export type WatchedRun = { id: string; ref: ClaudishRunRef }
 export type FetchSlot = { slot: string; state: ClaudishSlotState; asked: boolean }
 
 /**
- * Which slice of the allowance report one ask is for: what the band row draws (accounts, rate,
- * gaps), or the forecast (accounts, pool, forecast) the band's takeovers and the forecast panel
- * draw. Each is one small answer; the whole report is too large for one tool answer.
+ * Which slice of the allowance report one ask is for: what the band row draws every time (accounts,
+ * rate, gaps), or the forecast (accounts, refills, takeovers) its ruler marks. Each is one small
+ * answer; the whole report is too large for one tool answer.
  */
 export type AllowanceAsk = 'band' | 'forecast'
 
 /** What one ask for the allowance report answered. Facts, not policy: allowance-poll.ts decides cadence and support. */
 export type AllowanceAnswer =
   /** parts: the parts of the view this answer carries; absent = a whole report (every part) */
-  | { kind: 'report'; view: ClaudishAllowanceView; parts?: readonly ClaudishAllowancePart[] }
+  | {
+      kind: 'report'; view: ClaudishAllowanceView
+      /** this claudish draws the forecast panel itself (drawPanel); never ask one that does not */
+      draws: boolean
+      parts?: readonly ClaudishAllowancePart[]
+    }
   /** claudish has no report to give (no account pool), in its own words */
   | { kind: 'none'; reason: string }
   /** an error answer without the contract's error body: a claudish that predates the report (unknown tool) */
@@ -151,6 +157,17 @@ export type AllowanceAnswer =
   | { kind: 'garbled'; reason: string }
   /** the call rejected (transport, timeout, a server not connected under that name) */
   | { kind: 'unanswered'; reason: string }
+
+/**
+ * What the forecast panel's drawing is asked for: the pane's width, its theme, and the session's model
+ * spec, which says whose pool to draw (without it claudish draws the Claude pool).
+ */
+export type PanelAsk = { columns: number; appearance: 'light' | 'dark'; session: string }
+
+/** What one ask for the forecast panel's drawing answered: claudish's own lines, or why there are none, as for the report. */
+export type PanelAnswer =
+  | { kind: 'drawn'; lines: ClaudishPanelLine[] }
+  | Exclude<AllowanceAnswer, { kind: 'report' }>
 
 /** The first server whose answer came from the contract, with that answer; null and the telling failure when none did. */
 export type AllowanceResolution = { server: string | null; answer: AllowanceAnswer }
@@ -188,9 +205,11 @@ export type RunSource = {
   fetchHint(ref: ClaudishRunRef, slots: readonly FetchSlot[]): string
   /** One slice of the allowance report (default: the band's), asked of one server. */
   allowance(server: string, ask?: AllowanceAsk): Promise<AllowanceAnswer>
+  /** The forecast panel, drawn by claudish. allowance-poll.ts asks it only where the report's `draws` is true. */
+  drawPanel(server: string, ask: PanelAsk): Promise<PanelAnswer>
   /** The band's slice, asked of each candidate server in order until one answers from the contract. */
   resolveAllowance(candidates: readonly string[]): Promise<AllowanceResolution>
 }
 
-/** What claudish-source.ts implements: everything but the allowance report. */
-export type RunFeeds = Omit<RunSource, 'allowance' | 'resolveAllowance'>
+/** What claudish-source.ts implements: everything but the allowance report and its panel. */
+export type RunFeeds = Omit<RunSource, 'allowance' | 'drawPanel' | 'resolveAllowance'>

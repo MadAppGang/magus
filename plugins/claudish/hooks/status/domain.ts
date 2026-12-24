@@ -260,6 +260,11 @@ export function sanitize(text: string, max: number): string {
   return text.replace(CSI, '').replace(OSC, '').replace(CONTROLS, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
 }
 
+/** Display-safe text whose spacing is layout: no escapes, no controls; spaces kept. */
+export function cleanRun(text: string): string {
+  return text.replace(CSI, '').replace(OSC, '').replace(CONTROLS, ' ')
+}
+
 /** Structural equality of plain JSON data. */
 export function sameData(a: unknown, b: unknown): boolean {
   if (a === b) return true

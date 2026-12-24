@@ -129,6 +129,8 @@ export type FakeOptions = {
   allowance?: AllowanceVariant | ((n: number, server: string) => AllowanceVariant)
   /** the server names allowance_status answers under (default both); under any other the call rejects, as an unconnected server's does */
   allowanceServers?: readonly string[]
+  /** the ISO time the harness's clock starts at (default 2026-10-07 00:00 UTC), for an answer whose times must be near */
+  now?: string
   /** list answers announce the `allowance` capability (default: they do not, as claudish before 14.5) */
   listAllowance?: boolean
   /** awaited before an allowance_status call is answered (to hold it, as claudish's cold evaluation does) */
@@ -701,7 +703,7 @@ export function fakeClaudish(on: On, clock: MockClock, options: FakeOptions = {}
 
 /** Everything beneath the plugin a Phase 1 test needs, registered before the first engine call. */
 export function harness(on: On, options: FakeOptions = {}): Harness {
-  const clock = mock.clock(on, { now: Date.parse('2026-10-07T00:00:00.000Z') })
+  const clock = mock.clock(on, { now: Date.parse(options.now ?? '2026-10-07T00:00:00.000Z') })
   const h: Harness = {
     clock,
     opens: [],

@@ -1,8 +1,8 @@
 // THE SECOND ADAPTER: claudish's `allowance_status` (report claudish.allowance.v1) → the mod's
-// allowance view.
+// allowance view, and claudish's own drawing of the forecast panel (`render`) → the panel's lines.
 //
 // The only module of the mod that names `allowance_status`, its arguments, or a field of its
-// report. It classifies the answer's envelope only through claudish-source.ts's classifyEnvelope,
+// answers. It classifies the answer's envelope only through claudish-source.ts's classifyEnvelope,
 // so it never re-checks the contract version or the capabilities itself. It calls MCP only through
 // the McpCall it was given, holds no state, and decides nothing about display, cadence or
 // support: it reports what the server answered.
@@ -13,62 +13,56 @@
 // validated as a whole report. An answer without that list is a whole report, as claudish 14.5.x
 // sends whatever it is asked.
 //
-// Every string it passes on is display-safe: text the mod shows (reason, remedy, plan) is
-// sanitized and cut to length.
+// Every string it passes on is display-safe: text the mod shows (reason, plan) is sanitized and cut
+// to length; a drawn line keeps its spaces, which are the panel's layout (cleanRun).
 
 import type { McpToolResult } from 'claude-code'
 import type {
   ClaudishAllowanceAccount,
-  ClaudishAllowanceBlocked,
   ClaudishAllowanceGap,
-  ClaudishAllowanceHistory,
-  ClaudishAllowanceLikelihood,
   ClaudishAllowancePart,
-  ClaudishAllowancePoint,
   ClaudishAllowanceRefill,
-  ClaudishAllowanceSlower,
   ClaudishAllowanceSpan,
   ClaudishAllowanceSwitch,
   ClaudishAllowanceView,
   ClaudishAllowanceWindow,
+  ClaudishPanelLine,
 } from '../../types'
 import { classifyEnvelope, isObject, num, settleCall, short, str, type Json, type McpCall } from './claudish-source'
-import type { AllowanceAnswer, AllowanceAsk, AllowanceResolution, RunSource } from './run-source'
+import { cleanRun } from './domain'
+import type { AllowanceAnswer, AllowanceAsk, AllowanceResolution, PanelAnswer, PanelAsk, RunSource } from './run-source'
 
 const TOOL = 'allowance_status'
 const CAPABILITY = 'allowance'
+/** Announced by a claudish that draws the panel itself (`render`). One without it ignores `render` and answers the whole report. */
+const RENDER_CAPABILITY = 'allowance-render'
 
-/** The display caps (characters). */
+/** The plan class's display cap (characters). */
 const PLAN_MAX = 40
-const LABEL_MAX = 40
-const REMEDY_MAX = 160
 
 /**
- * The forecast's horizon asked for, in hours: the band's ruler reaches 6 days, and so does the
- * panel's forecast. claudish's default (168) adds a day of trajectory nobody draws; alerts, the
- * safe pace and the lost share do not depend on it.
+ * The forecast slice's horizon, in hours: the band's ruler reaches 6 days. claudish's default (168)
+ * adds a day of trajectory nobody draws; alerts, the safe pace and the lost share do not depend on it.
  */
 export const FORECAST_HORIZON_HOURS = 144
 
 /**
- * Each ask's report sections. The forecast and the takeovers name accounts by claudish's id and
- * label, so the forecast ask carries the accounts to number them; `combined` is the panel's pool.
+ * Each ask's report sections. The refills and the takeovers name accounts by claudish's label and
+ * id, so the forecast ask carries the accounts to number them.
  */
 const SECTIONS: Readonly<Record<AllowanceAsk, readonly string[]>> = {
   band: ['accounts', 'alerts', 'burn'],
-  forecast: ['accounts', 'combined', 'trajectory'],
+  forecast: ['accounts', 'trajectory'],
 }
 
 /** A report section → the part of the view it fills. */
 const PART_OF: Readonly<Record<string, ClaudishAllowancePart>> = {
   accounts: 'accounts',
-  combined: 'pool',
   burn: 'rate',
   alerts: 'gaps',
   trajectory: 'forecast',
 }
 
-/** One ask's arguments. */
 /** claudish's provider shortcuts for its OpenAI Codex pool, the one pool `allowance_status` reports. */
 const CODEX_PREFIXES = ['cx@', 'codex@']
 
@@ -83,17 +77,33 @@ export function isCodexSession(activeModel: string | null | undefined): boolean 
   return CODEX_PREFIXES.some(p => spec.startsWith(p))
 }
 
+/** One slice's arguments. */
 export function allowanceArgs(ask: AllowanceAsk): Record<string, unknown> {
   return ask === 'forecast'
     ? { sections: [...SECTIONS.forecast], horizon_hours: FORECAST_HORIZON_HOURS }
     : { sections: [...SECTIONS[ask]] }
 }
 
+/** The panel's drawing's arguments. `sections` never goes with `render`: claudish refuses the two together. */
+export function panelArgs(ask: PanelAsk): Record<string, unknown> {
+  return { render: { part: 'panel', columns: ask.columns, appearance: ask.appearance, session: ask.session } }
+}
+
+/** The widths claudish draws at: it refuses any other. */
+const PANEL_COLUMNS_MIN = 20
+const PANEL_COLUMNS_MAX = 400
+
+/** The width to ask the panel at, for a pane `n` columns wide. */
+export function panelColumns(n: number): number {
+  return Math.min(PANEL_COLUMNS_MAX, Math.max(PANEL_COLUMNS_MIN, Math.floor(n)))
+}
+
 const STATUSES: ReadonlySet<string> = new Set(['ok', 'insufficient-evidence'])
 const EVIDENCE: ReadonlySet<string> = new Set(['none', 'window-only', 'partial', 'full'])
-const UNITS: ReadonlySet<string> = new Set(['cu', 'account-fraction'])
-/** The one rate unit the view holds. claudish's burn rates and safe pace are cu/h whatever the report's `unit` (which is the pool's). */
-const RATE_UNIT = 'cu/h'
+const UNITS: ReadonlySet<string> = new Set(['tok', 'account-fraction'])
+/** The one rate unit the view holds: claudish's burn rates and safe pace are in tokens per hour whatever the report's `unit` (which is the pool's). */
+const RATE_UNIT = 'tok/h'
+/** An alert's levels. */
 const LEVELS: ReadonlySet<string> = new Set(['warn', 'critical'])
 
 /**
@@ -140,7 +150,7 @@ function profileNumber(a: Json, i: number): number {
   return order !== null && Number.isInteger(order) && order >= 0 ? order + 1 : i + 1
 }
 
-/** Account label and id → its profile number. Matched here on the raw string; the label the panel shows is the account's own, sanitized (accountsOf). */
+/** Account label or id → its profile number. Matched on the raw string, which is never shown. */
 type Numbering = ReadonlyMap<string, number>
 
 function numbering(accounts: unknown): { byLabel: Numbering; byId: Numbering } {
@@ -163,7 +173,7 @@ function windowOf(w: Json): ClaudishAllowanceWindow | null {
   const span = typeof w.key === 'string' ? SPAN_OF[w.key] : undefined
   const used = num(w.usedFraction)
   if (!span || used === null) return null
-  return { span, usedFraction: used, resetAt: time(w.resetAt), observed: w.provenance === 'observed' }
+  return { span, usedFraction: used, observed: w.provenance === 'observed' }
 }
 
 /** One account per accounts[] entry, numbered by its profile number; a 5h and a week window at most. */
@@ -182,7 +192,6 @@ function accountsOf(raw: unknown): ClaudishAllowanceAccount[] {
     const lostShare = lost ? fraction(lost.p50) : null
     out.push({
       number: profileNumber(a, i),
-      label: text(a.label, LABEL_MAX),
       plan: text(a.planClass, PLAN_MAX),
       windows,
       active: typeof a.active === 'boolean' ? a.active : null,
@@ -199,28 +208,14 @@ function median(q: unknown): unknown {
   return isObject(q) ? q.p50 : undefined
 }
 
-/** claudish's alerts: its thresholded verdict, the only source of a future gap. */
-function gapsOf(raw: unknown, accounts: Numbering): ClaudishAllowanceGap[] {
+/** claudish's alerts: its thresholded verdict, the only source of a future gap. One without a known level, a start or a probability is dropped. */
+function gapsOf(raw: unknown): ClaudishAllowanceGap[] {
   const out: ClaudishAllowanceGap[] = []
   for (const a of array(raw)) {
     if (typeof a.level !== 'string' || !LEVELS.has(a.level)) continue
     const startAt = num(a.gapStartEpoch) ?? time(median(a.gapStart))
-    const pGap = num(a.pGap)
-    if (startAt === null || pGap === null) continue
-    const bound = new Set<number>()
-    for (const b of array(a.binding)) {
-      const n = typeof b.account === 'string' ? accounts.get(b.account) : undefined
-      if (n !== undefined) bound.add(n)
-    }
-    out.push({
-      level: a.level as ClaudishAllowanceGap['level'],
-      startAt,
-      endAt: time(median(a.gapEnd)),
-      hours: num(median(a.gapHours)),
-      pGap,
-      remedy: isObject(a.remedy) ? text(a.remedy.text, REMEDY_MAX) ?? '' : '',
-      accounts: [...bound].sort((x, y) => x - y),
-    })
+    if (startAt === null || num(a.pGap) === null) continue
+    out.push({ startAt, endAt: time(median(a.gapEnd)) })
   }
   return out
 }
@@ -230,39 +225,9 @@ function refillsOf(raw: unknown, accounts: Numbering): ClaudishAllowanceRefill[]
   for (const r of array(raw)) {
     const at = time(r.at)
     if (at === null) continue
-    out.push({
-      at,
-      account: typeof r.account === 'string' ? accounts.get(r.account) ?? null : null,
-      span: typeof r.window === 'string' ? SPAN_OF[r.window] ?? null : null,
-      projected: r.projected === true,
-    })
+    out.push({ at, account: typeof r.account === 'string' ? accounts.get(r.account) ?? null : null })
   }
   return out
-}
-
-function forecastOf(raw: unknown): ClaudishAllowancePoint[] {
-  const out: ClaudishAllowancePoint[] = []
-  for (const p of array(raw)) {
-    const at = time(p.at)
-    const [p10, p50, p90, pBlocked] = [num(p.p10), num(p.p50), num(p.p90), num(p.pBlocked)]
-    if (at === null || p10 === null || p50 === null || p90 === null || pBlocked === null) continue
-    out.push({ at, p10, p50, p90, pBlocked })
-  }
-  return out
-}
-
-/**
- * A takeover's `likelihood` (`{ start, stepHours: 1, p }`) → its start and shape; null when absent
- * or malformed (not an object, start unparseable, stepHours not 1, p not a non-empty list of finite
- * numbers): a curve that does not decode is no curve, and the card draws the range row instead.
- */
-function likelihoodOf(raw: unknown): ClaudishAllowanceLikelihood | null {
-  if (!isObject(raw)) return null
-  const start = time(raw.start)
-  if (start === null || raw.stepHours !== 1) return null
-  const p = raw.p
-  if (!Array.isArray(p) || p.length === 0 || !p.every(v => num(v) !== null)) return null
-  return { start, p: [...(p as number[])] }
 }
 
 /** claudish's takeovers (T3), by profile number; null when it does not report them. An unknown account is dropped. */
@@ -273,60 +238,7 @@ function switchesOf(raw: unknown, accounts: Numbering): ClaudishAllowanceSwitch[
     const account = typeof s.accountId === 'string' ? accounts.get(s.accountId) : undefined
     const [soonest, at, latest] = [time(s.soonest), time(s.usual), time(s.latest)]
     if (account === undefined || soonest === null || at === null || latest === null) continue
-    const probability = fraction(s.probability)
-    const likelihood = likelihoodOf(s.likelihood)
-    out.push({ account, at, soonest, latest, ...(probability !== null ? { probability } : {}), ...(likelihood !== null ? { likelihood } : {}) })
-  }
-  return out
-}
-
-/** A blocked run's window (claudish's gapKind). */
-const BLOCKED_KINDS: ReadonlySet<string> = new Set(['7d', '5h'])
-
-/**
- * Blocked runs (`trajectory.blocked[]` shape); null when not a list or when any run does not decode:
- * a run dropped would read as "no gap", which is a guess.
- */
-function blockedOf(raw: unknown): ClaudishAllowanceBlocked[] | null {
-  if (!Array.isArray(raw)) return null
-  const out: ClaudishAllowanceBlocked[] = []
-  for (const b of raw) {
-    if (!isObject(b)) return null
-    const [from, to, probability] = [time(b.from), time(b.to), fraction(b.probability)]
-    if (from === null || to === null || to < from || probability === null || typeof b.kind !== 'string' || !BLOCKED_KINDS.has(b.kind)) return null
-    out.push({ from, to, kind: b.kind as ClaudishAllowanceBlocked['kind'], probability })
-  }
-  return out
-}
-
-/**
- * claudish's slower scenario (`trajectory.slower`): factor in (0, 1), its takeovers by switchesOf
- * and its blocked runs by blockedOf; null when absent (an older claudish) or any part is malformed.
- * Never compared with the current scenario here.
- */
-function slowerOf(raw: unknown, accounts: Numbering): ClaudishAllowanceSlower | null {
-  if (!isObject(raw)) return null
-  const factor = num(raw.factor)
-  if (factor === null || factor <= 0 || factor >= 1) return null
-  const switches = switchesOf(raw.switches, accounts)
-  const blocked = blockedOf(raw.blocked)
-  if (switches === null || blocked === null) return null
-  return { factor, switches, blocked }
-}
-
-/** Each account's last 24 hours (T6), by profile number; null when claudish does not report it. */
-function historyOf(raw: unknown, accounts: Numbering): ClaudishAllowanceHistory[] | null {
-  if (!Array.isArray(raw)) return null
-  const out: ClaudishAllowanceHistory[] = []
-  for (const h of array(raw)) {
-    const account = typeof h.accountId === 'string' ? accounts.get(h.accountId) : undefined
-    if (account === undefined) continue
-    const points = array(h.history).flatMap(p => {
-      const at = time(p.at)
-      const remaining = num(p.remaining)
-      return at === null || remaining === null ? [] : [{ at, remaining, observed: p.provenance === 'observed' }]
-    })
-    out.push({ account, points })
+    out.push({ account, at, soonest, latest })
   }
   return out
 }
@@ -354,7 +266,6 @@ function headerOf(r: Json): Header | string {
 function sectionMissing(r: Json, section: string): string | null {
   switch (section) {
     case 'burn':
-    case 'combined':
     case 'trajectory':
       return isObject(r[section]) ? null : `report has no ${section}`
     case 'accounts':
@@ -379,35 +290,24 @@ function viewOf(r: Json, sections: readonly string[]): { view: ClaudishAllowance
   }
   const has = (section: string) => sections.includes(section)
   const { byLabel, byId } = numbering(r.accounts)
-  // A burn section in any unit but cu/h is dropped (rates null) rather than guessed at; one that names no unit is taken as cu/h.
-  const burn = has('burn') && isObject(r.burn) && (r.burn.unit === undefined || r.burn.unit === RATE_UNIT) ? r.burn : null
-  const combined = has('combined') && isObject(r.combined) ? r.combined : null
+  // A burn section in any unit but tok/h is dropped (rates null) rather than guessed at.
+  const burn = has('burn') && isObject(r.burn) && r.burn.unit === RATE_UNIT ? r.burn : null
   const trajectory = has('trajectory') && isObject(r.trajectory) ? r.trajectory : null
   // trajectory.blocked[] is not read: the ╳ comes only from alerts and blockedNow (the alerts' verdict).
-  // trajectory.slower.blocked[] is read, for the slower row only (claudish has no alerts for that scenario).
   const view: ClaudishAllowanceView = {
     ...header,
     rate: { short: num(burn?.short), long: num(burn?.long), safe: num(burn?.sustainable) },
     accounts: has('accounts') ? accountsOf(r.accounts) : [],
-    pool: {
-      remaining: num(combined?.remainingNow),
-      capacity: num(combined?.capacity),
-    },
-    gaps: has('alerts') ? gapsOf(r.alerts, byLabel) : [],
+    gaps: has('alerts') ? gapsOf(r.alerts) : [],
     refills: trajectory ? refillsOf(trajectory.resets, byLabel) : [],
-    forecast: trajectory ? forecastOf(trajectory.forecast) : [],
     switches: trajectory ? switchesOf(trajectory.switches, byId) : null,
   }
-  const history = trajectory ? historyOf(trajectory.historyByAccount, byId) : null
-  if (history !== null) view.history = history
-  const slower = trajectory ? slowerOf(trajectory.slower, byId) : null
-  if (slower !== null) view.slower = slower
   const parts = [...new Set(sections.flatMap(s => (PART_OF[s] ? [PART_OF[s]] : [])))]
   return { view, parts }
 }
 
 /** The whole report's sections, in the order a whole report is checked. */
-const WHOLE: readonly string[] = ['burn', 'combined', 'trajectory', 'accounts', 'alerts']
+const WHOLE: readonly string[] = ['burn', 'trajectory', 'accounts', 'alerts']
 
 // ── the adapter ───────────────────────────────────────────────────────────────
 
@@ -418,7 +318,7 @@ const WHOLE: readonly string[] = ['burn', 'combined', 'trajectory', 'accounts', 
 export function decodeAllowance(result: McpToolResult | Error): AllowanceAnswer {
   const envelope = classifyEnvelope(result, CAPABILITY)
   if (envelope.kind !== 'body') return envelope
-  const { body } = envelope
+  const { body, caps } = envelope
   if (body.allowance === null) return { kind: 'none', reason: short(body.reason ?? '') }
   if (!isObject(body.allowance)) return { kind: 'garbled', reason: 'answer has no allowance report' }
   const listed = body.sections
@@ -427,8 +327,88 @@ export function decodeAllowance(result: McpToolResult | Error): AllowanceAnswer 
   }
   const decoded = viewOf(body.allowance, listed ?? WHOLE)
   if (typeof decoded === 'string') return { kind: 'garbled', reason: decoded }
-  return listed === undefined ? { kind: 'report', view: decoded.view } : { kind: 'report', view: decoded.view, parts: decoded.parts }
+  const report = { kind: 'report' as const, view: decoded.view, draws: caps.includes(RENDER_CAPABILITY) }
+  return listed === undefined ? report : { ...report, parts: decoded.parts }
 }
+
+// ── the panel's drawing ───────────────────────────────────────────────────────
+
+/** More lines or characters than this is no panel. claudish keeps its answer near 24,000 bytes and about 40 lines. */
+const PANEL_LINES_MAX = 200
+const PANEL_TEXT_MAX = 24_000
+
+type PanelStyle = Omit<Exclude<ClaudishPanelLine[number], string>, 'text'>
+
+const isHex = (v: unknown): v is `#${string}` => typeof v === 'string' && /^#[0-9A-Fa-f]{6}$/.test(v)
+
+/** One entry of `styles`; null when a key the mod reads does not decode. Unknown keys are ignored. */
+function panelStyleOf(raw: unknown): PanelStyle | null {
+  if (!isObject(raw)) return null
+  const { fg, bg, bold } = raw
+  if ((fg !== undefined && !isHex(fg)) || (bg !== undefined && !isHex(bg)) || (bold !== undefined && bold !== true)) return null
+  return {
+    ...(fg !== undefined ? { color: fg } : {}),
+    ...(bg !== undefined ? { backgroundColor: bg } : {}),
+    ...(bold !== undefined ? { bold } : {}),
+  }
+}
+
+/** The `rendered` drawing, asked for at `asked` columns → its lines, all of them or (a string naming what is wrong) none: half a card is worse than none. */
+function panelLinesOf(rendered: unknown, asked: number): ClaudishPanelLine[] | string {
+  if (!isObject(rendered)) return 'answer has no drawing'
+  if (rendered.part !== 'panel') return 'drawing is not the panel'
+  // The columns may be fewer than asked (claudish narrows a panel too large for one answer), never
+  // more: the pane would cut it.
+  const columns = num(rendered.columns)
+  if (columns === null || columns !== panelColumns(columns)) return 'drawing has no known width'
+  if (columns > asked) return 'drawing is wider than asked'
+  if (!Array.isArray(rendered.styles)) return 'drawing has no styles'
+  const styles: PanelStyle[] = []
+  for (const raw of rendered.styles) {
+    const style = panelStyleOf(raw)
+    if (style === null) return 'drawing has a malformed style'
+    styles.push(style)
+  }
+  const raws = rendered.lines
+  if (!Array.isArray(raws) || raws.length === 0 || raws.length > PANEL_LINES_MAX) return 'drawing has no usable list of lines'
+  const lines: ClaudishPanelLine[] = []
+  let characters = 0
+  for (const raw of raws) {
+    if (!Array.isArray(raw)) return 'drawing has a malformed line'
+    const line: ClaudishPanelLine = []
+    for (const part of raw as unknown[]) {
+      const [run, index, ...more] = (Array.isArray(part) ? part : [part]) as unknown[]
+      if (typeof run !== 'string' || more.length > 0) return 'drawing has a malformed run'
+      characters += run.length
+      if (!Array.isArray(part)) {
+        line.push(cleanRun(run))
+        continue
+      }
+      const style = typeof index === 'number' ? styles[index] : undefined
+      if (style === undefined) return 'drawing names a style it does not have'
+      line.push({ text: cleanRun(run), ...style })
+    }
+    lines.push(line)
+  }
+  return characters > PANEL_TEXT_MAX ? 'drawing is too large' : lines
+}
+
+/** One answer to the panel's ask at `asked` columns → claudish's drawing, or why there is none. */
+export function decodePanel(result: McpToolResult | Error, asked: number): PanelAnswer {
+  const envelope = classifyEnvelope(result, RENDER_CAPABILITY)
+  if (envelope.kind !== 'body') return envelope
+  const { body } = envelope
+  if (body.allowance === null) return { kind: 'none', reason: short(body.reason ?? '') }
+  const lines = panelLinesOf(body.rendered, asked)
+  return typeof lines === 'string' ? { kind: 'garbled', reason: lines } : { kind: 'drawn', lines }
+}
+
+/** The forecast panel as claudish draws it, asked of one server. Only of one whose reports say it draws (`draws`). */
+export async function fetchPanel(call: McpCall, server: string, ask: PanelAsk): Promise<PanelAnswer> {
+  return decodePanel(await settleCall(call(server, TOOL, panelArgs(ask))), ask.columns)
+}
+
+// ── the asks ──────────────────────────────────────────────────────────────────
 
 /** One slice of the allowance report (the band's by default), asked of one server. */
 export async function fetchAllowance(call: McpCall, server: string, ask: AllowanceAsk = 'band'): Promise<AllowanceAnswer> {
@@ -443,24 +423,27 @@ function fromContract(answer: AllowanceAnswer): boolean {
 /**
  * Asks each candidate in order (the band's slice) and keeps the first whose answer came from the
  * contract. When none did: the precontract answer when any candidate answered one (an older
- * claudish is there), else the last answer (a rejection, or a garbled body).
+ * claudish is there), else the first answer that could not be read, else the last rejection.
  */
 export async function resolveServer(call: McpCall, candidates: readonly string[]): Promise<AllowanceResolution> {
   let precontract: AllowanceAnswer | null = null
+  let garbled: AllowanceAnswer | null = null
   let last: AllowanceAnswer = { kind: 'unanswered', reason: 'no claudish server to ask' }
   for (const server of candidates) {
     const answer = await fetchAllowance(call, server)
     if (fromContract(answer)) return { server, answer }
     if (answer.kind === 'precontract' && precontract === null) precontract = answer
+    if (answer.kind === 'garbled' && garbled === null) garbled = answer
     last = answer
   }
-  return { server: null, answer: precontract ?? last }
+  return { server: null, answer: precontract ?? garbled ?? last }
 }
 
 /** The RunSource's allowance half, over the mod's one MCP closure (register.tsx joins it to the run feeds). */
-export function makeAllowanceSource(call: McpCall): Pick<RunSource, 'allowance' | 'resolveAllowance'> {
+export function makeAllowanceSource(call: McpCall): Pick<RunSource, 'allowance' | 'drawPanel' | 'resolveAllowance'> {
   return {
     allowance: (server, ask) => fetchAllowance(call, server, ask),
+    drawPanel: (server, ask) => fetchPanel(call, server, ask),
     resolveAllowance: candidates => resolveServer(call, candidates),
   }
 }

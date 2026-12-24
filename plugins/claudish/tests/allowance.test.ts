@@ -1,19 +1,24 @@
 import { expect } from 'claude-code/testing'
 import { test } from './kit'
 import { harness, start, SERVERS, TEAM_TOOL } from './fake-claudish'
-import { SURFACES, mountBand, mountPane, bandProps, type Mounted } from './ui'
+import { SURFACES, mountBand, mountPane, bandProps, paneProps, type Mounted } from './ui'
 import { ALLOWANCE_BUTTON_KEY, FORECAST_HIDE_KEY } from '../hooks/status/allowance'
 import { FORECAST_PANE_ID, SHOW_PANE_ID } from '../hooks/status/domain'
-import type { AllowanceVariant } from './allowance-scenario'
+import { FORECAST_TEXT } from '../hooks/status/forecast'
+import { GOLDEN_ALLOWANCE_AT, type AllowanceVariant } from './allowance-scenario'
+const BAND = { sections: ['accounts', 'alerts', 'burn'] }
+const render = (columns = 80, appearance = 'dark') => ({ render: { part: 'panel', columns, appearance, session: 'cx@gpt-test' } })
+/** The panel's width and theme of every ask for its drawing. */
+const drawingsAsked = (h: ReturnType<typeof harness>) => h.fake.allowanceCalls().map(c => c.args.render).filter(r => r !== undefined) as { columns: number; appearance: string }[]
 const row = (band: Mounted) => band.find({ type: 'Button', key: ALLOWANCE_BUTTON_KEY })
-const variants: AllowanceVariant[] = ['warn', 'no-evidence', 'unavailable', 'capability-absent', 'unknown-tool-error', 'unknown-tool-reject', 'refused']
+const variants: AllowanceVariant[] = ['warn', 'no-render', 'no-evidence', 'unavailable', 'capability-absent', 'unknown-tool-error', 'unknown-tool-reject', 'refused']
 for (const surface of SURFACES) {
   for (const allowance of variants) test(`REQ-15 ${allowance} draws allowance row only for an ok report, without runs [${surface}]`, async ($, on) => {
     const h = harness(on, { allowance })
     await start($, surface)
     await h.clock.advance(1)
     const b = await mountBand($, surface)
-    if (allowance === 'warn') expect(await row(b)).toBeDefined()
+    if (allowance === 'warn' || allowance === 'no-render') expect(await row(b)).toBeDefined()
     else expect(await row(b)).toBeUndefined()
     expect(h.toasts).toHaveLength(0)
     await b.unmount()
@@ -71,7 +76,10 @@ for (const surface of SURFACES) {
     expect(h.uiCalls[before]).toBe('open')
     expect(h.panes.map(p => p.id)).toEqual([FORECAST_PANE_ID])
     const p = await mountPane($, surface, FORECAST_PANE_ID)
-    expect(await p.find({ type: 'Text', text: /LEFT NOW/ })).toBeDefined()
+    await h.clock.settle()
+    await h.clock.advance(1)
+    await p.redraw()
+    expect(await p.find({ type: 'Text', text: /5H LEFT/ })).toBeDefined()
     expect(await p.find({ type: 'Button', key: FORECAST_HIDE_KEY })).toBeDefined()
     await p.press({ key: FORECAST_HIDE_KEY })
     expect(h.closes).toContain(FORECAST_PANE_ID)
@@ -114,7 +122,7 @@ for (const surface of SURFACES) {
       await h.clock.advance(1)
       expect(h.fake.allowanceCalls()).toHaveLength(initial.length + (unheard ? SERVERS.length : 1))
     })
-  test(`REQ-18 REQ-25 Show loads panel slices on first open and retains the band refresh threshold [${surface}]`, async ($, on) => {
+  test(`REQ-18 REQ-25 Show loads the panel's drawing on first open and retains the band refresh threshold [${surface}]`, async ($, on) => {
     const h = harness(on, { allowance: 'warn' })
     await start($, surface)
     await h.clock.advance(1)
@@ -124,13 +132,14 @@ for (const surface of SURFACES) {
     // Row actions return void: settle the press's effects and any due timer before asserting.
     await h.clock.settle()
     await h.clock.advance(0)
-    expect(h.fake.allowanceCalls().slice(initial).map(c => c.args)).toEqual([
-      { sections: ['accounts', 'alerts', 'burn'] },
-      { sections: ['accounts', 'combined', 'trajectory'], horizon_hours: 144 },
-    ])
-    const afterOpen = h.fake.allowanceCalls().length
-    // Once the panel's slice is present, another Show before 15 seconds must not refresh the band.
+    // No drawing is asked for before the pane has said its size; its first draw then asks at once.
+    expect(h.fake.allowanceCalls().slice(initial).map(c => c.args)).toEqual([BAND])
     const p = await mountPane($, surface, FORECAST_PANE_ID)
+    await h.clock.settle()
+    await h.clock.advance(0)
+    expect(h.fake.allowanceCalls().slice(initial).map(c => c.args)).toEqual([BAND, BAND, render()])
+    const afterOpen = h.fake.allowanceCalls().length
+    // With the drawing here, another Show before 15 seconds must not refresh the band.
     await p.press({ key: FORECAST_HIDE_KEY })
     await h.clock.settle()
     await h.clock.advance(14_999)
@@ -145,10 +154,107 @@ for (const surface of SURFACES) {
     await b.press({ key: ALLOWANCE_BUTTON_KEY })
     await h.clock.settle()
     await h.clock.advance(0)
-    expect(h.fake.allowanceCalls().slice(afterOpen).map(c => c.args)).toEqual([
-      { sections: ['accounts', 'alerts', 'burn'] },
-      { sections: ['accounts', 'combined', 'trajectory'], horizon_hours: 144 },
-    ])
+    expect(h.fake.allowanceCalls().slice(afterOpen).map(c => c.args)).toEqual([BAND, render()])
+    await p.unmount()
+    await b.unmount()
+  })
+  /** Show pressed, the pane drawn at `columns` and its first asks answered. */
+  const opened = async ($: Parameters<typeof start>[0], h: ReturnType<typeof harness>, columns = 80) => {
+    await start($, surface)
+    await h.clock.advance(1)
+    const b = await mountBand($, surface)
+    await b.press({ key: ALLOWANCE_BUTTON_KEY })
+    await h.clock.settle()
+    const p = await mountPane($, surface, FORECAST_PANE_ID, paneProps(columns))
+    await h.clock.settle()
+    await h.clock.advance(1)
+    return { b, p }
+  }
+  test(`a resized pane is drawn again for its new width, once, and claudish answering narrower does not ask again [${surface}]`, async ($, on) => {
+    const h = harness(on, { allowance: 'warn', now: GOLDEN_ALLOWANCE_AT })
+    const { b, p } = await opened($, h, 100) // the fake draws at 80 whatever it is asked
+    for (const columns of [110, 120, 130]) {
+      await p.redraw(paneProps(columns))
+      await h.clock.advance(100)
+    }
+    expect(drawingsAsked(h).map(r => r.columns)).toEqual([100])
+    // Wider than what it was drawn for: the drawing held stays on screen meanwhile.
+    expect(await p.find({ type: 'Text', text: /5H LEFT/ })).toBeDefined()
+    await h.clock.advance(20_000)
+    await p.redraw(paneProps(130))
+    await h.clock.advance(20_000)
+    expect(drawingsAsked(h).map(r => r.columns)).toEqual([100, 130])
+    await p.redraw(paneProps(10))
+    await h.clock.advance(1_000)
+    expect(drawingsAsked(h).map(r => r.columns)).toEqual([100, 130, 20])
+    await p.unmount()
+    await b.unmount()
+  })
+  test(`a theme change asks for the panel in the new theme and shows none in the old [${surface}]`, async ($, on) => {
+    const h = harness(on, { allowance: 'warn', theme: 'dark', now: GOLDEN_ALLOWANCE_AT })
+    const { b, p } = await opened($, h)
+    h.fake.options.theme = 'light'
+    // A turn's end reads the theme again.
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+    await h.clock.settle()
+    await p.redraw()
+    expect(await p.find({ type: 'Text', text: FORECAST_TEXT.pending })).toBeDefined()
+    await h.clock.advance(1_000)
+    await p.redraw()
+    expect(drawingsAsked(h).map(r => r.appearance)).toEqual(['dark', 'light'])
+    expect(await p.find({ type: 'Text', text: /5H LEFT/ })).toBeDefined()
+    await p.unmount()
+    await b.unmount()
+  })
+  test(`a claudish that does not draw is never asked to, and the panel says what it needs [${surface}]`, async ($, on) => {
+    const h = harness(on, { allowance: 'no-render' })
+    const { b, p } = await opened($, h)
+    await h.clock.advance(120_000)
+    expect(await row(b)).toBeDefined()
+    expect(await p.find({ type: 'Text', text: FORECAST_TEXT.unsupported })).toBeDefined()
+    expect(drawingsAsked(h)).toEqual([])
+    await p.unmount()
+    await b.unmount()
+  })
+  test(`no drawing is asked for while the panel is closed [${surface}]`, async ($, on) => {
+    const h = harness(on, { allowance: 'warn' })
+    const { b, p } = await opened($, h)
+    await p.press({ key: FORECAST_HIDE_KEY })
+    await p.unmount()
+    await h.clock.advance(180_000)
+    expect(drawingsAsked(h)).toHaveLength(1)
+    await b.unmount()
+  })
+  test(`a refused drawing leaves the band and its cadence alone, and the panel says why [${surface}]`, async ($, on) => {
+    const h = harness(on, {
+      allowance: 'warn',
+      viewAnswer: ({ args }) => args.render === undefined ? undefined
+        : { text: JSON.stringify({ error: { code: 'invalid_args', message: 'no' } }), isError: true },
+    })
+    const { b, p } = await opened($, h)
+    await p.redraw()
+    expect(await p.find({ type: 'Text', text: /No forecast from claudish: claudish refused: invalid_args/ })).toBeDefined()
+    expect(await row(b)).toBeDefined()
+    const before = h.fake.allowanceCalls().length
+    await h.clock.advance(59_000)
+    expect(h.fake.allowanceCalls()).toHaveLength(before)
+    await h.clock.advance(1_000)
+    expect(h.fake.allowanceCalls().slice(before).map(c => c.args)).toEqual([BAND, render()])
+    await p.unmount()
+    await b.unmount()
+  })
+  test(`too little usage: the panel shows claudish's own sentence, asked every five minutes [${surface}]`, async ($, on) => {
+    const h = harness(on, { allowance: 'warn' })
+    const { b, p } = await opened($, h)
+    h.fake.options.allowance = 'no-evidence'
+    await h.clock.advance(60_000)
+    await p.redraw()
+    expect(await p.find({ type: 'Text', text: 'Not enough usage recorded yet' })).toBeDefined()
+    const asked = drawingsAsked(h).length
+    await h.clock.advance(299_000)
+    expect(drawingsAsked(h)).toHaveLength(asked)
+    await h.clock.advance(1_000)
+    expect(drawingsAsked(h)).toHaveLength(asked + 1)
     await p.unmount()
     await b.unmount()
   })
@@ -169,3 +275,24 @@ for (const surface of SURFACES) {
     await b.unmount()
   })
 }
+test('the panel drawn on two surfaces of different widths at once ends with a drawing on each, asked once per width', async ($, on) => {
+  const h = harness(on, { allowance: 'warn', now: GOLDEN_ALLOWANCE_AT })
+  await start($, 'terminal')
+  await h.clock.advance(1)
+  const b = await mountBand($, 'terminal')
+  await b.press({ key: ALLOWANCE_BUTTON_KEY })
+  await h.clock.settle()
+  const narrow = await mountPane($, 'terminal', FORECAST_PANE_ID, paneProps(90))
+  const wide = await mountPane($, 'desktop', FORECAST_PANE_ID, paneProps(140))
+  await h.clock.settle()
+  await h.clock.advance(5_000)
+  for (const p of [narrow, wide]) expect(await p.find({ type: 'Text', text: /5H LEFT/ })).toBeDefined()
+  expect(drawingsAsked(h).map(r => r.columns).toSorted((a, c) => a - c)).toEqual([90, 140])
+  await h.clock.advance(40_000)
+  expect(drawingsAsked(h)).toHaveLength(2)
+  await h.clock.advance(60_000)
+  expect(drawingsAsked(h).map(r => r.columns).toSorted((a, c) => a - c)).toEqual([90, 90, 140, 140])
+  await narrow.unmount()
+  await wide.unmount()
+  await b.unmount()
+})

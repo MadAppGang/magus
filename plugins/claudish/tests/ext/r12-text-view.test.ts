@@ -362,7 +362,7 @@ async function textHost(h: Harness, id: string, transcript: Host['source']['tran
       recognizeCall: unusedSource, poll: unusedSource, stop: unusedSource,
       capture: unusedSource, resize: unusedSource, scroll: unusedSource, transcript,
       runLine: unusedSource, fetchHint: unusedSource,
-      allowance: unusedSource, resolveAllowance: unusedSource,
+      allowance: unusedSource, resolveAllowance: unusedSource, drawPanel: unusedSource,
     },
     now: async () => h.clock.now(),
     after: (ms, fn) => {

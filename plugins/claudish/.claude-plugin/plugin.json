@@ -1,6 +1,6 @@
 {
   "name": "claudish",
-  "version": "2.18.5",
+  "version": "2.19.0",
   "description": "MCP runtime for external AI models. Proxies OpenRouter, Ollama and LM Studio, runs blind team voting, manages async sessions, and shows the session's runs live above the prompt, with stop and live-screen tabs. Required by code-search, dev, multimodel and designer.",
   "author": {
     "name": "Jack Rudenko",
@@ -57,7 +57,7 @@
           "claudish",
           "--version"
         ],
-        "minVersion": "12.3.0",
+        "minVersion": "15.4.4",
         "install": [
           {
             "via": "bun",
@@ -73,17 +73,17 @@
           {
             "via": "release",
             "repo": "MadAppGang/claudish",
-            "tag": "v12.3.0",
+            "tag": "v15.4.4",
             "asset": "claudish-{os}-{arch}",
             "binary": "claudish",
             "arch": {
               "amd64": "x64"
             },
             "sha256": {
-              "darwin_amd64": "a5f1f8705b2ce8bef3cdf32a38464bc94bdfdb673914407e19e35abebe85d9e0",
-              "darwin_arm64": "44cd45cc790dac130c9655c58fac2ebf081f21cb9b63ed0b0a927dd94bdfa8bf",
-              "linux_amd64": "b740adf6a17211f13ea213047d7fbf773c170dd8491228cac21da0474845fc55",
-              "linux_arm64": "320a3a363cb245f1d92592859d3825d04cdbcf34adce41f64c1393207f4a56ba"
+              "darwin_amd64": "ba5cdb00fab1c253cb92883165e69bd113ac7fbac80eaeb40dc71113067bff09",
+              "darwin_arm64": "312c216696ab582d209d64018c1db7e3a1f33e3592854974ef4a4cf76103c6f8",
+              "linux_amd64": "9906b6f7043d0806ef9eb8bc52b240499d5e0b0d007c161a115224d31a48d224",
+              "linux_arm64": "70193865ebe11eb86bc2d3c2ee195c2be0c7f59cae362590e79fc348e87d585b"
             }
           }
         ]

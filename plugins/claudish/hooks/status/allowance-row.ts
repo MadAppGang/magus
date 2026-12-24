@@ -5,12 +5,12 @@
 //
 // Only a filled chip carries a backgroundColor: the profile chip, a takeover badge on the ruler,
 // and badge K's two halves. Every other segment leaves the terminal's own background. A red ╳
-// comes only from claudish's verdict: its alerts (the view's gaps) and blockedNow; never from the
-// forecast's pBlocked or its projected blocked runs.
+// comes only from claudish's verdict: its alerts (the view's gaps) and blockedNow; never from a
+// forecast's likelihood of one.
 
 import type { ClaudishAllowanceView, ClaudishAllowanceWindow } from '../../types'
 import { SHOW_CELLS, type PaneSegment } from './layout'
-import { tint, type AllowanceColors } from './palette'
+import { inkOn, tint, type AllowanceColors } from './palette'
 
 /** The pace gauge: nine cells, safe pace in the middle, a step per quarter doubling either way. */
 export const GAUGE_CELLS = 9
@@ -48,9 +48,15 @@ function perCell(text: string, style: Omit<PaneSegment, 'text'>): PaneSegment[] 
   return [...text].map(ch => ({ text: ch, ...style }))
 }
 
-/** An account number's colour; numbers past the fourth cycle through the four. */
+/** An account number's colour; a number past the last colour starts again at the first. */
 export function profileColor(n: number, c: AllowanceColors): string {
   return c.profiles[(((n - 1) % c.profiles.length) + c.profiles.length) % c.profiles.length]!
+}
+
+/** A filled chip's style: the account's colour, under the ink that reads better on it. */
+function chipStyle(n: number, c: AllowanceColors): Omit<PaneSegment, 'text'> {
+  const fill = profileColor(n, c)
+  return { color: inkOn(fill), backgroundColor: fill, bold: true }
 }
 
 // ── the pace gauge and the rate ───────────────────────────────────────────────
@@ -101,7 +107,7 @@ export function compact(n: number): string {
   return `${Math.round(n)}`
 }
 
-/** A rate in compute units per hour, without the unit: `124k`, `1.7M`. Rates are cu/h whatever the view's `unit` (the pool's). */
+/** A rate in tokens per hour, without the unit: `124k`, `1.7M`. Rates are tok/h whatever the view's `unit` (the pool's). */
 export function rateValue(rate: number): string {
   return compact(Math.max(0, rate))
 }
@@ -122,16 +128,16 @@ export function rateCells(rate: number | null, safe: number | null, c: Allowance
 
 /**
  * Badge K (design band.ts, style K): the account's number on its own colour, then `−NN%` (U+2212,
- * the share rounded to a whole percent) on that colour's tint (tintBadge) in the colour itself,
- * all bold, one segment per cell. [] when the share is null, not finite, or rounds below 1 %.
+ * the share rounded to a whole percent) on that colour's tint (tintBadge) in the text colour, since
+ * an account colour cannot be read on its own tint. All bold, one segment per cell. [] when the
+ * share is null, not finite, or rounds below 1 %.
  */
 export function kBadgeCells(account: number, lostShare: number | null, c: AllowanceColors): PaneSegment[] {
   const share = lostShare === null || !Number.isFinite(lostShare) ? 0 : Math.round(lostShare * 100)
   if (!(share >= 1)) return []
-  const hue = profileColor(account, c)
   return [
-    ...perCell(`${account}`, { color: c.chipInk, backgroundColor: hue, bold: true }),
-    ...perCell(`${MINUS}${share}%`, { color: hue, backgroundColor: tint(hue, c, c.tintBadge), bold: true }),
+    ...perCell(`${account}`, chipStyle(account, c)),
+    ...perCell(`${MINUS}${share}%`, { color: c.text, backgroundColor: tint(profileColor(account, c), c, c.tintBadge), bold: true }),
   ]
 }
 
@@ -197,7 +203,7 @@ export function rulerCells(view: ClaudishAllowanceView, now: number, width: numb
     const text = `${s.account}`
     const i = rulerX(h, width)
     if (ahead(h) && free(i, text.length)) {
-      perCell(text, { color: c.chipInk, backgroundColor: profileColor(s.account, c), bold: true }).forEach((seg, k) => {
+      perCell(text, chipStyle(s.account, c)).forEach((seg, k) => {
         cells[i + k] = seg
         chips.add(i + k)
       })
@@ -212,7 +218,7 @@ export function rulerCells(view: ClaudishAllowanceView, now: number, width: numb
   const kRuns: { x: number; run: PaneSegment[] }[] = []
   for (const a of view.accounts) {
     // The refill the lost share is measured at (the band's own slice carries it, T4); else the
-    // account's next refill in the forecast, which only the panel's slice carries.
+    // account's next refill in the forecast slice.
     const lostAt = a.lostAt ?? null
     const refill = lostAt !== null && ahead(hoursTo(lostAt))
       ? { at: lostAt }
@@ -255,7 +261,7 @@ export function rulerCells(view: ClaudishAllowanceView, now: number, width: numb
 
 /** The account in use, by number on its colour: the one filled cell kind outside the ruler. */
 export function profileChip(n: number, c: AllowanceColors): PaneSegment {
-  return { text: ` ${n} `, color: c.chipInk, backgroundColor: profileColor(n, c), bold: true }
+  return { text: ` ${n} `, ...chipStyle(n, c) }
 }
 
 /**

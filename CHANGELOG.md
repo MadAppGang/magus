@@ -4,6 +4,30 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [claudish 2.19.0] - 2026-12-24
+
+### Changed
+
+- **The forecast panel shows claudish's current chart.** It used to draw an old chart, a curve
+  of when the next account switch was likely. It now shows what claudish itself draws: the
+  NEXT SWITCH card with past usage and the days ahead, the week with each account's bars, and
+  the speed meter. When no switch is ahead, the card stays and says so. The panel is
+  claudish's own drawing for your width and theme, so later chart changes in claudish reach
+  the panel without a plugin update.
+- **The plugin needs claudish 15.4.4 or later.** With an older one, the session-start check
+  names the command that updates it.
+- Each account has the same colour on the band as in the panel. There are 20 account colours
+  where there were 4, and the text on them stays readable in light and dark themes.
+- When claudish cannot draw the forecast, the panel says why in one line.
+
+### Fixed
+
+- **The allowance row is back with claudish 15.** claudish now reports usage in tokens, and
+  the plugin still expected the old unit, so it dropped every report and showed no row and no
+  `[ Show ]` button. A report that the plugin cannot read now leaves a line in the debug log.
+
+---
+
 ## [magus 8.2.2] - 2026-12-22
 
 ### Fixed

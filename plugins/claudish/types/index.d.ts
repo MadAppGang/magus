@@ -199,8 +199,8 @@ export type ClaudishReplays = Record<string, { server: string; replayId: string 
 export type ClaudishEarlier = { runs: number; done: number; failed: number; stopped: number }
 
 // ── the allowance report (claudish's Codex account pool) ─────────────────────
-// All times are epoch ms; fractions are 0..1; rates are compute units per hour (cu/h) whatever the
-// view's `unit`, which is the pool's (remaining and capacity).
+// All times are epoch ms; fractions are 0..1; rates are tokens per hour (tok/h) whatever the view's
+// `unit`, which is the pool's.
 // hooks/status/allowance-source.ts maps claudish's wire report onto these.
 
 export type ClaudishAllowanceSpan = '5h' | 'week'
@@ -208,7 +208,6 @@ export type ClaudishAllowanceSpan = '5h' | 'week'
 export type ClaudishAllowanceWindow = {
   span: ClaudishAllowanceSpan
   usedFraction: number
-  resetAt: number | null
   /** claudish read the window from the account, not inferred it from a reset */
   observed: boolean
 }
@@ -217,9 +216,6 @@ export type ClaudishAllowanceAccount = {
   /** 1-based profile number: its place in claudish's `account list`, disabled accounts counted (T2);
    *  on a claudish that does not report the place, its position among the accounts reported */
   number: number
-  /** the account's name as claudish labels it ("default", "second"), display-safe, at most 40
-   *  characters: the forecast panel names the account by it; null when claudish sends none */
-  label: string | null
   /** the plan class, display-safe, at most 40 characters */
   plan: string | null
   /** a 5h and a week window at most; any other window length is dropped */
@@ -237,85 +233,53 @@ export type ClaudishAllowanceAccount = {
 
 /** A projected time with no allowance left, from claudish's thresholded alerts: the only source of a future ╳. */
 export type ClaudishAllowanceGap = {
-  level: 'warn' | 'critical'
   /** the median start */
   startAt: number
   /** the median end; null when claudish projects none */
   endAt: number | null
-  /** the median length in hours */
-  hours: number | null
-  /** the probability the gap happens */
-  pGap: number
-  /** claudish's one-line remedy, display-safe, at most 160 characters */
-  remedy: string
-  /** the numbers of the accounts whose windows bind it */
-  accounts: number[]
 }
 
 /** A window refill: claudish's trajectory reset. */
-export type ClaudishAllowanceRefill = { at: number; account: number | null; span: ClaudishAllowanceSpan | null; projected: boolean }
+export type ClaudishAllowanceRefill = { at: number; account: number | null }
 
-/** One hour of claudish's forecast of the pool's remaining allowance, and the share of paths blocked then. */
-export type ClaudishAllowancePoint = { at: number; p10: number; p50: number; p90: number; pBlocked: number }
-
-/**
- * When an account takes over (its first takeover inside the horizon, T3): `at` the usual time,
- * `soonest`..`latest` its likely window, `probability` the share of paths where it happens,
- * `likelihood` the shape of its hourly likelihood (absent or null when claudish sends none).
- */
-export type ClaudishAllowanceSwitch = { account: number; at: number; soonest: number; latest: number; probability?: number; likelihood?: ClaudishAllowanceLikelihood | null }
-
-/**
- * A takeover's likelihood per hour: `p[i]` is the relative likelihood that it falls in the hour
- * starting at `start + i h` (epoch ms, on the hour). Peak-normalised (max 1); shape only, never
- * where to mark the takeover (that is the switch's `at`). `[1]` is a takeover at a fixed refill.
- */
-export type ClaudishAllowanceLikelihood = { start: number; p: number[] }
-
-/** A projected blocked run (claudish's `trajectory.blocked[]` shape): `from`..`to` epoch ms, the window that binds it, the share of paths blocked. */
-export type ClaudishAllowanceBlocked = { from: number; to: number; kind: '7d' | '5h'; probability: number }
-
-/**
- * claudish's slower scenario (`trajectory.slower`): the same paths with every hour's demand ×
- * `factor` (0 < factor < 1), its takeovers and blocked runs by the same rules. NOT guaranteed
- * better: a slower switch or gap can come earlier; nothing is derived from comparing the two.
- */
-export type ClaudishAllowanceSlower = { factor: number; switches: ClaudishAllowanceSwitch[]; blocked: ClaudishAllowanceBlocked[] }
-
-/** One hour of an account's own remaining allowance (T6): `observed` read, not inferred from a refill. */
-export type ClaudishAllowanceHistoryPoint = { at: number; remaining: number; observed: boolean }
-
-/** An account's last 24 hours (T6), by profile number. */
-export type ClaudishAllowanceHistory = { account: number; points: ClaudishAllowanceHistoryPoint[] }
+/** When an account takes over (its first takeover inside the horizon, T3): `at` the usual time, `soonest`..`latest` its likely window. */
+export type ClaudishAllowanceSwitch = { account: number; at: number; soonest: number; latest: number }
 
 /**
  * The parts of a view one answer may carry: a partial answer replaces only these, the rest of the
- * view keeps its last value. accounts; pool (remaining and capacity); rate; gaps; forecast
- * (refills, forecast, switches, history, slower).
+ * view keeps its last value. accounts; rate; gaps; forecast (refills and switches).
  */
-export type ClaudishAllowancePart = 'accounts' | 'pool' | 'rate' | 'gaps' | 'forecast'
+export type ClaudishAllowancePart = 'accounts' | 'rate' | 'gaps' | 'forecast'
 
 export type ClaudishAllowanceView = {
   generatedAt: number
   status: 'ok' | 'insufficient-evidence'
   evidence: 'none' | 'window-only' | 'partial' | 'full'
-  /** the pool quantities' unit (remaining and capacity); never the rates' */
-  unit: 'cu' | 'account-fraction'
-  /** in cu/h (claudish's `burn.unit`; a burn in any other unit decodes as null). short: the recent rate; long: the day's; safe: the sustainable rate (null on insufficient evidence; T1) */
+  /** what claudish measures the pool in; never the rates' unit */
+  unit: 'tok' | 'account-fraction'
+  /** in tok/h (claudish's `burn.unit`; a burn in any other unit decodes as null). short: the recent rate; long: the day's; safe: the sustainable rate (null on insufficient evidence; T1) */
   rate: { short: number | null; long: number | null; safe: number | null }
   accounts: ClaudishAllowanceAccount[]
-  pool: { remaining: number | null; capacity: number | null }
   gaps: ClaudishAllowanceGap[]
   /** nothing is left now: the only source of the now-cell ╳ */
   blockedNow: boolean
   refills: ClaudishAllowanceRefill[]
-  forecast: ClaudishAllowancePoint[]
   /** null when claudish does not report takeovers (older than T3), or the forecast part has not arrived */
   switches: ClaudishAllowanceSwitch[] | null
-  /** each account's last 24 hours (T6); absent or null when claudish does not report it */
-  history?: ClaudishAllowanceHistory[] | null
-  /** the slower scenario; absent or null when claudish does not report it (older) or it does not decode */
-  slower?: ClaudishAllowanceSlower | null
+}
+
+/** One line of claudish's own drawing of the forecast panel, as it is put on screen: its spaces are layout. */
+export type ClaudishPanelLine = (string | { text: string; color?: `#${string}`; backgroundColor?: `#${string}`; bold?: true })[]
+
+/** What the asks for the forecast panel's drawing left, for one width and theme. */
+export type ClaudishForecastPanel = {
+  /** as asked, not as answered (claudish may draw a large panel narrower) */
+  columns: number
+  appearance: 'light' | 'dark'
+  /** the last drawing, and when it was drawn; absent = none yet, or claudish has since said there is nothing to draw */
+  drawn?: { lines: ClaudishPanelLine[]; at: number }
+  /** why the last ask brought no drawing; absent = it brought `drawn` */
+  failed?: string
 }
 
 /** The allowance as the mod holds it: what the last answer said, and when. */
@@ -330,9 +294,14 @@ export type ClaudishAllowance =
   /**
    * failures: the band's asks since the view that brought nothing new (the view is kept). at: when
    * the newest answer arrived. parts: when each part of the view last arrived; absent = every part
-   * at `at` (a full report); a part missing from it has not arrived yet.
+   * at `at` (a full report); a part missing from it has not arrived yet. draws: this claudish draws
+   * the forecast panel itself. panels: its drawings, one per width and theme asked for, the newest
+   * answer first, a few at most; absent = no ask for one has been answered yet.
    */
-  | { kind: 'ready'; view: ClaudishAllowanceView; at: number; failures: number; parts?: Partial<Record<ClaudishAllowancePart, number>> }
+  | {
+      kind: 'ready'; view: ClaudishAllowanceView; at: number; failures: number; draws: boolean
+      parts?: Partial<Record<ClaudishAllowancePart, number>>; panels?: ClaudishForecastPanel[]
+    }
 
 declare module 'claude-code' {
   interface PluginState {

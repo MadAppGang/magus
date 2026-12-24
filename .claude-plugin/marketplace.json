@@ -83,7 +83,7 @@
       "name": "claudish",
       "source": "./plugins/claudish",
       "description": "MCP runtime for external AI models. Proxies OpenRouter, Ollama and LM Studio, runs blind team voting, manages async sessions, and shows the session's runs live above the prompt, with stop and live-screen tabs. Required by code-search, dev, multimodel and designer.",
-      "version": "2.18.5",
+      "version": "2.19.0",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -103,6 +103,15 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "2.19.0",
+          "date": "2026-12-24",
+          "kinds": [
+            "Changed",
+            "Fixed"
+          ],
+          "summary": "The forecast panel shows claudish's current chart"
+        },
         {
           "version": "2.18.5",
           "date": "2026-12-06",
@@ -134,15 +143,6 @@
             "Fixed"
           ],
           "summary": "The status mod ends a team run whose slots end SHAPE_MISMATCH"
-        },
-        {
-          "version": "2.18.1",
-          "date": "2026-11-21",
-          "kinds": [
-            "Fixed",
-            "Added"
-          ],
-          "summary": "The status mod no longer ends a live or finished team run as LOST"
         }
       ]
     },

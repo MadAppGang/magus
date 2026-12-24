@@ -6,7 +6,8 @@ import { ALLOWANCE_BUTTON_KEY } from '../hooks/status/allowance'
 import { FORECAST_PANE_ID } from '../hooks/status/domain'
 
 const BAND = { sections: ['accounts', 'alerts', 'burn'] }
-const FORECAST = { sections: ['accounts', 'combined', 'trajectory'], horizon_hours: 144 }
+const FORECAST = { sections: ['accounts', 'trajectory'], horizon_hours: 144 }
+const RENDER = { render: { part: 'panel', columns: 80, appearance: 'dark', session: 'cx@gpt-test' } }
 const SESSIONS = { sections: ['sessions'] }
 
 for (const surface of SURFACES) {
@@ -30,24 +31,29 @@ for (const surface of SURFACES) {
     expect(h.fake.allowanceCalls().slice(6).map(c => c.args)).toEqual([BAND, FORECAST])
     expect(h.fake.allowanceCalls().some(c => JSON.stringify(c.args) === JSON.stringify(SESSIONS))).toBe(false)
   })
-  test(`REQ-25 opening panel asks the forecast at 144h and never the sessions slice, then renders it [${surface}]`, async ($, on) => {
+  test(`REQ-25 an open panel asks its drawing beside the band's slice, and the forecast slice keeps its five minutes [${surface}]`, async ($, on) => {
     const h = harness(on, { allowance: 'warn' })
     await start($, surface)
     await h.clock.advance(1)
+    const began = h.fake.allowanceCalls()[0]!.at
     const b = await mountBand($, surface)
     const before = h.fake.allowanceCalls().length
     await b.press({ key: ALLOWANCE_BUTTON_KEY })
     await h.clock.settle()
-    await h.clock.advance(0)
-    expect(h.fake.allowanceCalls().slice(before).map(c => c.args)).toEqual([BAND, FORECAST])
     const p = await mountPane($, surface, FORECAST_PANE_ID)
-    // The forecast slice's takeovers draw the NEXT SWITCH card (the v12 panel has no FORECAST strip).
+    await h.clock.settle()
+    await h.clock.advance(0)
+    expect(h.fake.allowanceCalls().slice(before).map(c => c.args).slice(-2)).toEqual([BAND, RENDER])
+    await p.redraw()
     expect(await p.find({ type: 'Text', text: /NEXT SWITCH/ })).toBeDefined()
-    // The design has no SESSIONS section (Phase 4h).
-    expect(await p.find({ type: 'Text', text: /SESSIONS/ })).toBeUndefined()
     const count = h.fake.allowanceCalls().length
     await h.clock.advance(60_000)
-    expect(h.fake.allowanceCalls().slice(count).map(c => c.args)).toEqual([BAND, FORECAST])
+    expect(h.fake.allowanceCalls().slice(count).map(c => c.args)).toEqual([BAND, RENDER])
+    await h.clock.advance(began + 299_000 - h.clock.now())
+    expect(h.fake.allowanceCalls().slice(count).some(c => c.args.horizon_hours !== undefined)).toBe(false)
+    await h.clock.advance(61_000)
+    expect(h.fake.allowanceCalls().slice(count).map(c => c.args)).toContainEqual(FORECAST)
+    expect(h.fake.allowanceCalls().some(c => JSON.stringify(c.args) === JSON.stringify(SESSIONS))).toBe(false)
     await p.unmount()
     await b.unmount()
   })
@@ -64,14 +70,29 @@ for (const surface of SURFACES) {
     // A first open may refresh the band, but whole reports never need another slice.
     for (const call of h.fake.allowanceCalls().slice(before)) expect(call.args).toEqual(BAND)
     const p = await mountPane($, surface, FORECAST_PANE_ID)
-    // The whole report's takeovers draw the card the forecast slice would.
-    expect(await p.find({ type: 'Text', text: /NEXT SWITCH/ })).toBeDefined()
-    expect(await p.find({ type: 'Text', text: /Asking claudish/ })).toBeUndefined()
+    // It does not draw the panel either, and is not asked to.
+    expect(await p.find({ type: 'Text', text: 'The forecast needs claudish 15.4.4 or later' })).toBeDefined()
     const count = h.fake.allowanceCalls().length
     await h.clock.advance(60_000)
     expect(h.fake.allowanceCalls().slice(count).map(c => c.args)).toEqual([BAND])
     expect(h.toasts).toHaveLength(0)
     await p.unmount()
+    await b.unmount()
+  })
+  test(`a report in a unit the band does not know draws no row and says so once [${surface}]`, async ($, on) => {
+    const answer = {
+      contract_version: 1, capabilities: ['allowance'], sections: ['accounts', 'alerts', 'burn'],
+      allowance: { generatedAt: '2026-10-07T00:00:00Z', status: 'ok', evidence: 'full', unit: 'furlong', blockedNow: false, accounts: [], alerts: [], burn: {} },
+    }
+    const h = harness(on, {
+      viewAnswer: ({ server, tool }) => tool !== 'allowance_status' ? undefined
+        : server === 'claudish' ? { deny: 'not connected' } : { text: JSON.stringify(answer) },
+    })
+    await start($, surface)
+    await h.clock.advance(120_000)
+    const b = await mountBand($, surface)
+    expect(await b.find({ type: 'Button', key: ALLOWANCE_BUTTON_KEY })).toBeUndefined()
+    expect(h.debug.filter(s => /allowance/i.test(s))).toEqual(['claudish allowance: report not read (garbled: report has no known unit)'])
     await b.unmount()
   })
   test(`REQ-29 sections rejection stays quiet, logs once, retries at five minutes without whole-report fallback [${surface}]`, async ($, on) => {

@@ -11,25 +11,32 @@
 // or a refresh makes every older timer fire as a no-op, and an answer that lands after its chain
 // was stopped or replaced is dropped.
 //
-// Each tick asks the band's slice of the report. What follows a partial `ok` band answer:
-// - the forecast panel is drawn → the panel's slice (the forecast), every tick (60 s);
-// - it is not → the forecast slice alone (accounts, combined, trajectory; the band draws its
-//   takeover badges and ┈ switch window from it) when no forecast slice has been answered since the
-//   loop started, or the last one is ALLOWANCE_SLOW_MS or older: so on the first `ok` band answer,
-//   then every 5 min. A forecast slice that fails is asked again on the next tick.
-// So a cold start with the panel closed asks band, forecast; then band every 60 s; then band,
-// forecast at the first tick 5 min or more after the last forecast answer. A whole report (a
-// claudish that ignores `sections`) carries every part, and no slice follows it.
+// Each tick asks the band's slice of the report. What follows it, in this order:
+// - the forecast panel is drawn, and this claudish draws it (`draws`) → claudish's drawing of the
+//   panel, every tick (60 s; 5 min while there is too little usage to forecast), for every width and
+//   theme the pane is on screen in: a session may draw the pane on several surfaces at once, each at
+//   its own width, and every render notes what it needs (notePanel);
+// - the answer was a partial `ok` report → the forecast slice (accounts, trajectory; the band draws
+//   its takeover badges and ┈ switch window from it) when no forecast slice has been answered since
+//   the loop started, or the last one is ALLOWANCE_SLOW_MS or older: so on the first `ok` band
+//   answer, then every 5 min. A forecast slice that fails is asked again on the next tick.
+// A whole report (a claudish that ignores `sections`) carries every part, and no slice follows it.
+// A pane drawn at a new width or theme is asked for within PANEL_SETTLE_MS, whatever the cadence.
+// `loop.asked` is what drawings were asked for, never what they were answered at, so a drawing
+// that fails or comes back narrower waits for the next tick like any other. The band's answer is
+// written every tick and redraws the pane wherever it is shown, so a need not noted since the tick
+// before is of a surface that left or was resized: it is asked for no more.
 // Every slice merges into one view: a part an answer does not carry keeps its last value, the
 // header is the newest answer's, and `parts` records when each part arrived. Only the band's answer
-// decides the allowance's kind and the cadence; a slice that fails leaves the view as it was.
+// decides the allowance's kind and the cadence; a slice or a drawing that fails leaves the view as
+// it was.
 
 import type { Timer } from 'claude-code'
-import type { ClaudishAllowance, ClaudishAllowancePart, ClaudishAllowanceView } from '../../types'
-import { SERVER_CANDIDATES } from './claudish-source'
+import type { ClaudishAllowance, ClaudishAllowancePart, ClaudishAllowanceView, ClaudishForecastPanel } from '../../types'
+import { SERVER_CANDIDATES, short } from './claudish-source'
 import { FORECAST_PANE_ID } from './domain'
 import type { Host } from './host'
-import type { AllowanceAnswer, AllowanceAsk } from './run-source'
+import type { AllowanceAnswer, AllowanceAsk, PanelAnswer, PanelAsk } from './run-source'
 
 // ── cadence ───────────────────────────────────────────────────────────────────
 
@@ -47,26 +54,25 @@ export const ALLOWANCE_PROBE_MS = 5_000
 /** How long after the loop's first probe the quick probes go on: past Claude Code's 30 s MCP connect timeout. */
 export const ALLOWANCE_CONNECT_MS = 60_000
 
-/** The forecast panel's slices, asked in this order while it is drawn. */
-export const PANEL_ASKS: readonly AllowanceAsk[] = ['forecast']
-/** The band's own slow slice, asked while the panel is not drawn: the takeovers and refills it draws. */
+/** The band's slow slice: the takeovers and refills its ruler draws. */
 export const BAND_TRAJECTORY_ASK: AllowanceAsk = 'forecast'
+/** A pane drawn at a new width or theme is asked for once it has held still this long, so a drag is one ask. */
+export const PANEL_SETTLE_MS = 250
+/** The most drawings held, and asked for in one tick: one per width and theme the pane is shown in. */
+export const PANELS_MAX = 4
 
 // ── the decision ──────────────────────────────────────────────────────────────
 
 /** Every part of a view: what a whole report carries. */
-export const ALLOWANCE_PARTS: readonly ClaudishAllowancePart[] = ['accounts', 'pool', 'rate', 'gaps', 'forecast']
+export const ALLOWANCE_PARTS: readonly ClaudishAllowancePart[] = ['accounts', 'rate', 'gaps', 'forecast']
 
 /**
  * `next`'s header with `parts` taken from `next` and every other part kept from `prev`. Pure.
- * accounts · pool (remaining, capacity) · rate · gaps · forecast (refills, forecast, switches, slower,
- * history).
+ * accounts · rate · gaps · forecast (refills, switches).
  */
 export function mergeView(prev: ClaudishAllowanceView, next: ClaudishAllowanceView, parts: readonly ClaudishAllowancePart[]): ClaudishAllowanceView {
-  const has = (p: ClaudishAllowancePart) => parts.includes(p)
-  const from = (p: ClaudishAllowancePart) => (has(p) ? next : prev)
-  const forecast = from('forecast')
-  const view: ClaudishAllowanceView = {
+  const from = (p: ClaudishAllowancePart) => (parts.includes(p) ? next : prev)
+  return {
     generatedAt: next.generatedAt,
     status: next.status,
     evidence: next.evidence,
@@ -74,18 +80,10 @@ export function mergeView(prev: ClaudishAllowanceView, next: ClaudishAllowanceVi
     blockedNow: next.blockedNow,
     rate: from('rate').rate,
     accounts: from('accounts').accounts,
-    pool: {
-      remaining: from('pool').pool.remaining,
-      capacity: from('pool').pool.capacity,
-    },
     gaps: from('gaps').gaps,
-    refills: forecast.refills,
-    forecast: forecast.forecast,
-    switches: forecast.switches,
+    refills: from('forecast').refills,
+    switches: from('forecast').switches,
   }
-  if (forecast.history !== undefined) view.history = forecast.history
-  if (forecast.slower !== undefined) view.slower = forecast.slower
-  return view
 }
 
 /** When each part of a ready allowance arrived: its own record, or every part at `at` (a whole report). */
@@ -94,14 +92,17 @@ export function partTimes(a: Extract<ClaudishAllowance, { kind: 'ready' }>): Par
 }
 
 /**
- * A report merged into what is held: a whole one (no `parts`) replaces it; a partial one replaces
- * its parts of a ready view and stamps them `now`. Failures are the caller's.
+ * A report merged into what is held: a whole one (no `parts`) replaces the view; a partial one
+ * replaces its parts of a ready view and stamps them `now`. The panel's drawings are other asks' and
+ * stay as they were. Failures are the caller's.
  */
 function merged(prev: ClaudishAllowance, answer: Extract<AllowanceAnswer, { kind: 'report' }>, now: number, failures: number): ClaudishAllowance {
-  if (answer.parts === undefined) return { kind: 'ready', view: answer.view, at: now, failures }
+  const held = prev.kind === 'ready' ? prev : null
+  const next = { kind: 'ready' as const, at: now, failures, draws: answer.draws, ...(held?.panels ? { panels: held.panels } : {}) }
+  if (answer.parts === undefined) return { ...next, view: answer.view }
   const stamped = Object.fromEntries(answer.parts.map(p => [p, now])) as Partial<Record<ClaudishAllowancePart, number>>
-  if (prev.kind !== 'ready') return { kind: 'ready', view: answer.view, at: now, failures, parts: stamped }
-  return { kind: 'ready', view: mergeView(prev.view, answer.view, answer.parts), at: now, failures, parts: { ...partTimes(prev), ...stamped } }
+  if (held === null) return { ...next, view: answer.view, parts: stamped }
+  return { ...next, view: mergeView(held.view, answer.view, answer.parts), parts: { ...partTimes(held), ...stamped } }
 }
 
 /**
@@ -158,18 +159,55 @@ export function probeDelay(answer: AllowanceAnswer, delay: number, heard: boolea
 }
 
 /**
- * What one forecast-panel answer makes of the allowance. Pure. A report merges as the band's does,
+ * What the forecast slice's answer makes of the allowance. Pure. A report merges as the band's does,
  * keeping the band's failure count (a ready view) or starting at 0; any other answer changes
  * nothing: the band's ask alone decides support, refusal and cadence; the part kept stays as it was.
  */
-export function withPanelAnswer(prev: ClaudishAllowance, answer: AllowanceAnswer, now: number): ClaudishAllowance {
+export function withSlice(prev: ClaudishAllowance, answer: AllowanceAnswer, now: number): ClaudishAllowance {
   if (answer.kind !== 'report') return prev
   return merged(prev, answer, now, prev.kind === 'ready' ? prev.failures : 0)
+}
+
+/** Why claudish gave no drawing, in one display-safe phrase. */
+function panelReason(answer: Exclude<PanelAnswer, { kind: 'drawn' }>): string {
+  return answer.kind === 'refused' ? `claudish refused: ${short(answer.code)}` : short(answer.reason)
+}
+
+const samePlace = (a: { columns: number; appearance: string }, b: { columns: number; appearance: string }): boolean =>
+  a.columns === b.columns && a.appearance === b.appearance
+
+/**
+ * What one answer to the panel's ask makes of the allowance. Pure. It changes only a ready
+ * allowance's `panels`, never its kind, failures or cadence; the entry is kept under what was asked
+ * (`want`), not the width claudish drew at. A drawing replaces the entry's own. claudish saying there
+ * is nothing to draw (`none`) is true at every width, so it drops every drawing held. Any other
+ * answer is about this one ask: the entry keeps its drawing with the reason beside it, and the other
+ * entries stay as they were. Newest answer first, PANELS_MAX at most; past that, one no surface needs
+ * (`shown`) goes first.
+ */
+export function withPanel(prev: ClaudishAllowance, answer: PanelAnswer, want: PanelAsk, now: number, shown: readonly PanelAsk[]): ClaudishAllowance {
+  if (prev.kind !== 'ready') return prev
+  const at = { columns: want.columns, appearance: want.appearance }
+  const held = prev.panels ?? []
+  const others = held.filter(p => !samePlace(p, want))
+  const keep = (own: ClaudishForecastPanel, rest: readonly ClaudishForecastPanel[]): ClaudishAllowance => {
+    const needed = (p: ClaudishForecastPanel) => shown.some(s => samePlace(s, p))
+    return { ...prev, panels: [own, ...rest.filter(needed), ...rest.filter(p => !needed(p))].slice(0, PANELS_MAX) }
+  }
+  if (answer.kind === 'drawn') return keep({ ...at, drawn: { lines: answer.lines, at: now } }, others)
+  const failed = panelReason(answer)
+  if (answer.kind === 'none') {
+    return keep({ ...at, failed }, others.map(p => ({ columns: p.columns, appearance: p.appearance, failed })))
+  }
+  const drawn = held.find(p => samePlace(p, want))?.drawn
+  return keep({ ...at, ...(drawn ? { drawn } : {}), failed }, others)
 }
 
 // ── module state: dies with a hot reload, which session.start restarts ───────
 
 type Phase = 'idle' | 'scheduled' | 'fetching'
+
+type PanelNeed = { ask: PanelAsk; round: number }
 
 const loop: {
   phase: Phase
@@ -181,17 +219,25 @@ const loop: {
   timer: Timer | null
   /** when the last answer landed (the host's clock); null before the first */
   answeredAt: number | null
-  /** when the forecast panel's slices were last asked and answered (the host's clock); null before the first */
+  /** when a drawing of the panel was last answered, or a report said there is none to ask for (the host's clock); null when one is owed */
   panelAt: number | null
-  /** when a forecast slice (the band's or the panel's) or a whole report was last answered (the host's clock); null before the first */
+  /** when a forecast slice or a whole report was last answered (the host's clock); null before the first */
   trajectoryAt: number | null
+  /** the ticks whose band answer was written: what a need's age is counted in */
+  round: number
+  /** what the pane's renders need a drawing for, each once, the newest last, with the round it was last noted in */
+  needs: PanelNeed[]
+  /** which of `needs` a tick has dealt with: asked a drawing for, whatever came back, or passed over because none could be asked (askPanels) */
+  asked: PanelAsk[]
   /** the host the live chain runs on */
   host: Host | null
   /** when the loop's first probe landed (the host's clock); null before it: the quick-probe window's start */
   firstAt: number | null
   /** whether claudish has answered from its contract since the loop started: ends the quick probes */
   heard: boolean
-} = { phase: 'idle', gen: 0, server: null, timer: null, answeredAt: null, panelAt: null, trajectoryAt: null, host: null, firstAt: null, heard: false }
+  /** why the last answer that arrived could not be read, as its debug line said; null once one is read */
+  unread: string | null
+} = { phase: 'idle', gen: 0, server: null, timer: null, answeredAt: null, panelAt: null, trajectoryAt: null, round: 0, needs: [], asked: [], host: null, firstAt: null, heard: false, unread: null }
 
 /** The loop as it stands, for logs and tests. */
 export function allowanceLoop(): Readonly<{ phase: Phase; gen: number; server: string | null; answeredAt: number | null; panelAt: number | null; trajectoryAt: number | null; heard: boolean }> {
@@ -199,7 +245,7 @@ export function allowanceLoop(): Readonly<{ phase: Phase; gen: number; server: s
 }
 
 /**
- * Whether the band asks its forecast slice now, the panel not being drawn. Pure. Yes when none has
+ * Whether the band asks its forecast slice now. Pure. Yes when none has
  * been answered (`at` null) or the last is ALLOWANCE_SLOW_MS or older.
  */
 export function trajectoryDue(at: number | null, now: number): boolean {
@@ -246,17 +292,20 @@ export function stop(): void {
   loop.server = null
   loop.panelAt = null
   loop.trajectoryAt = null
+  loop.needs = []
+  loop.asked = []
   loop.host = null
   loop.firstAt = null
   loop.heard = false
+  loop.unread = null
 }
 
 /**
  * A session.end. A `/clear` or an in-process resume ends the conversation but not the process, and
  * Claude Code dispatches no session.start for the conversation that follows (2.1.312, and the
  * engine's SessionEndInput says so), so nothing would start a stopped chain again: the chain is kept
- * (the same claudish server, the same 60 s cadence), and only the panel's slices are forgotten, so the
- * next Show asks them afresh (the band's forecast slice keeps its 5 min cadence: the takeovers are
+ * (the same claudish server, the same 60 s cadence), and only the age of the panel's drawing is forgotten, so the
+ * next Show asks it afresh (the band's forecast slice keeps its 5 min cadence: the takeovers are
  * the pool's). The allowance is the account
  * pool's, not the conversation's: the band's report stays true across the clear, as the run poll
  * keeps watching across it too (poll.onSessionEnd resets only what belonged to the old conversation).
@@ -294,10 +343,27 @@ export function noteServer(server: string | null): void {
   if (server !== null && loop.server === null) loop.server = server
 }
 
+const samePanel = (a: PanelAsk, b: PanelAsk): boolean => samePlace(a, b) && a.session === b.session
+
+const wasAsked = (want: PanelAsk): boolean => loop.asked.some(a => samePanel(a, want))
+
 /**
- * A Show press: when the band's answer or the panel's slices are older than SHOW_REFRESH_MS (the
- * slices never asked yet count as older), the scheduled ask runs now instead, and asks the panel's
- * slices too since the panel is now drawn. A fetch already out, or a stopped loop, is left alone.
+ * A render of the pane says what it needs a drawing for. One a drawing was asked for is only noted.
+ * A new need cuts the scheduled wait short: at once for the first drawing, else after
+ * PANEL_SETTLE_MS, counted from the last new need. While a fetch is out it is only kept: the tick
+ * looks when it ends.
+ */
+export function notePanel(host: Host, want: PanelAsk): void {
+  const before = loop.needs.find(n => samePanel(n.ask, want))
+  loop.needs = [...loop.needs.filter(n => n !== before), { ask: want, round: loop.round }]
+  if (loop.phase !== 'scheduled' || before?.round === loop.round || wasAsked(want)) return
+  schedule(host, loop.asked.length === 0 ? 0 : PANEL_SETTLE_MS)
+}
+
+/**
+ * A Show press: when the band's answer or the panel's drawing is older than SHOW_REFRESH_MS (a
+ * drawing never asked yet counts as older), the scheduled ask runs now instead, and asks the drawing
+ * too since the panel is now drawn. A fetch already out, or a stopped loop, is left alone.
  */
 export async function refreshIfOlder(host: Host, ms: number = SHOW_REFRESH_MS): Promise<void> {
   if (loop.phase !== 'scheduled') return
@@ -323,7 +389,7 @@ async function ask(host: Host, gen: number): Promise<AllowanceAnswer> {
 }
 
 /** One ask, never rejecting and never longer than ALLOWANCE_TIMEOUT_MS: either reads as unanswered. */
-function bounded(host: Host, asking: () => Promise<AllowanceAnswer>): Promise<AllowanceAnswer> {
+function bounded<T>(host: Host, asking: () => Promise<T>): Promise<T | Extract<AllowanceAnswer, { kind: 'unanswered' }>> {
   return new Promise(resolve => {
     const timer = host.after(ALLOWANCE_TIMEOUT_MS, () =>
       resolve({ kind: 'unanswered', reason: `no answer in ${ALLOWANCE_TIMEOUT_MS / 1000} s` }))
@@ -347,6 +413,15 @@ function changeLine(prev: ClaudishAllowance, written: ClaudishAllowance, answer:
 }
 
 /**
+ * A debug line for an answer that arrived and could not be read, once per reason: it changes no state
+ * of its own, so before the first report nothing else says why the band draws no row. A server still
+ * connecting gives no answer to read, and no line.
+ */
+function unreadLine(answer: AllowanceAnswer): string | null {
+  return answer.kind === 'garbled' && answer.reason !== loop.unread ? `claudish allowance: report not read (${describe(answer)})` : null
+}
+
+/**
  * One fetch, then the next. Never rejects: its timer can fire after its session's interface is
  * gone (a closed test environment, a session ended mid-ask), where every host call may refuse.
  */
@@ -358,6 +433,7 @@ async function tick(host: Host, gen: number): Promise<void> {
     if (gen !== loop.gen) return // stopped, or replaced, while the ask was out
     const now = await host.now()
     let prev: ClaudishAllowance = { kind: 'probing' }
+    const round = ++loop.round // before the write: the renders it causes are of this round
     const [written, delay] = await host.store.allowance.claim(p => {
       prev = p
       return nextAllowance(p, answer, now)
@@ -367,20 +443,30 @@ async function tick(host: Host, gen: number): Promise<void> {
     loop.firstAt ??= now
     const wait = probeDelay(answer, delay, loop.heard, now - loop.firstAt)
     if (fromContract(answer)) loop.heard = true
-    const line = changeLine(prev, written, answer)
+    const line = changeLine(prev, written, answer) ?? unreadLine(answer)
+    if (answer.kind !== 'unanswered') loop.unread = answer.kind === 'garbled' ? answer.reason : null
     if (line !== null) host.debug(line)
-    // A whole report (a claudish that ignores the slice it was asked) already carries every part;
-    // a report that is not `ok` draws no forecast. Only a partial `ok` one asks more: the panel's
-    // slices while it is drawn, else the band's forecast slice when it is due.
-    if (answer.kind === 'report' && answer.parts === undefined) {
-      loop.panelAt = now
-      loop.trajectoryAt = now
-    } else if (answer.kind === 'report' && written.kind === 'ready' && written.view.status === 'ok') {
-      if (await panelDrawn(host)) await askPanel(host, gen)
-      else if (trajectoryDue(loop.trajectoryAt, now)) await askTrajectory(host, gen)
+    let isHidden = false
+    if (written.kind === 'ready') {
+      if (!written.draws) loop.panelAt = now // no drawing to ask for
+      else if (loop.needs.length > 0) {
+        isHidden = !(await panelDrawn(host))
+        await askPanels(host, gen, !isHidden)
+      }
     }
+    // A whole report (a claudish that ignores the slice it was asked) already carries every part; a
+    // report that is not `ok` has no takeovers to draw.
+    if (answer.kind === 'report' && answer.parts === undefined) loop.trajectoryAt = now
+    else if (answer.kind === 'report' && written.kind === 'ready' && written.view.status === 'ok' && trajectoryDue(loop.trajectoryAt, now)) {
+      await askTrajectory(host, gen)
+    }
+    // Shown since: a Show press during a fetch schedules nothing, so its drawing is asked for here.
+    if (isHidden && await panelDrawn(host)) await askPanels(host, gen, true)
     if (gen !== loop.gen) return
-    schedule(host, wait)
+    // A need noted since this tick's band answer and not asked for: the pane was resized, or it is on
+    // another surface too. Each is asked for once this way, so the surfaces cannot keep the loop awake.
+    const owed = written.kind === 'ready' && written.draws && loop.needs.some(n => n.round === round && !wasAsked(n.ask))
+    schedule(host, owed ? Math.min(wait, PANEL_SETTLE_MS) : wait)
   } catch (err) {
     if (gen !== loop.gen) return
     try {
@@ -404,39 +490,54 @@ async function panelDrawn(host: Host): Promise<boolean> {
 }
 
 /**
- * One slice of the server the band's answer came from, merged as it lands (withPanelAnswer).
- * A forecast slice that brings a report stamps trajectoryAt. A stale chain's answer is dropped.
+ * This tick's drawings. Needs the pane's renders did not note since the last tick are forgotten, but
+ * for the newest. With one not asked for yet, only the newest such is asked: the ones before it may be
+ * sizes a drag passed through, and a surface that is still there notes its own again. With none, every
+ * one still needed is asked again, the newest PANELS_MAX of them at once. A panel not drawn, or no
+ * server to ask, asks nothing: the needs wait for the next tick, for Show, or for the end of this tick
+ * when the panel is shown by then.
  */
-async function askSlice(host: Host, gen: number, server: string, slice: AllowanceAsk): Promise<void> {
+async function askPanels(host: Host, gen: number, drawn: boolean): Promise<void> {
   if (gen !== loop.gen) return
-  const answer = await bounded(host, () => host.source.allowance(server, slice))
+  loop.needs = loop.needs.filter((n, i) => n.round >= loop.round - 1 || i === loop.needs.length - 1)
+  const wanted = loop.needs.map(n => n.ask)
+  const unasked = wanted.filter(w => !wasAsked(w))
+  const server = loop.server
+  if (!drawn || server === null) {
+    loop.asked = wanted
+    if (unasked.length > 0) loop.panelAt = null
+    return
+  }
+  const asks = unasked.length > 0 ? unasked.slice(-1) : wanted.slice(-PANELS_MAX)
+  loop.asked = [...wanted.filter(wasAsked), ...unasked.slice(-1)]
+  await Promise.all(asks.map(want => askPanel(host, gen, server, want)))
+}
+
+/**
+ * claudish's drawing of the forecast panel for `want`. It writes no debug line: the panel itself says
+ * what failed. A stale chain's answer is dropped.
+ */
+async function askPanel(host: Host, gen: number, server: string, want: PanelAsk): Promise<void> {
+  const answer = await bounded(host, () => host.source.drawPanel(server, want))
   if (gen !== loop.gen) return
   const now = await host.now()
-  await host.store.allowance.update(p => withPanelAnswer(p, answer, now))
-  if (gen === loop.gen && answer.kind === 'report' && slice === BAND_TRAJECTORY_ASK) loop.trajectoryAt = now
+  const shown = loop.needs.map(n => n.ask)
+  await host.store.allowance.update(p => withPanel(p, answer, want, now, shown))
+  if (gen === loop.gen) loop.panelAt = now
 }
 
 /**
- * While the forecast panel is drawn: its slices, one ask each, each merged as it lands. Writes no
- * debug line: a slice that fails leaves its part as it was.
- */
-async function askPanel(host: Host, gen: number): Promise<void> {
-  const server = loop.server
-  if (server === null) return
-  for (const slice of PANEL_ASKS) {
-    await askSlice(host, gen, server, slice)
-    if (gen !== loop.gen) return
-  }
-  loop.panelAt = await host.now()
-}
-
-/**
- * While the panel is not drawn: the band's forecast slice alone, merged as the panel's is. A failure
- * leaves trajectoryAt as it was, so the next tick asks again; it writes no debug line either.
+ * The band's forecast slice, merged as it lands (withSlice). A failure leaves trajectoryAt as it was,
+ * so the next tick asks again; it writes no debug line. A stale chain's answer is dropped.
  */
 async function askTrajectory(host: Host, gen: number): Promise<void> {
   const server = loop.server
-  if (server !== null) await askSlice(host, gen, server, BAND_TRAJECTORY_ASK)
+  if (gen !== loop.gen || server === null) return
+  const answer = await bounded(host, () => host.source.allowance(server, BAND_TRAJECTORY_ASK))
+  if (gen !== loop.gen) return
+  const now = await host.now()
+  await host.store.allowance.update(p => withSlice(p, answer, now))
+  if (gen === loop.gen && answer.kind === 'report') loop.trajectoryAt = now
 }
 
 function describe(answer: AllowanceAnswer): string {

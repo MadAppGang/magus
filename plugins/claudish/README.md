@@ -89,8 +89,8 @@ above the prompt shows it, one line per model:
 
 ```
 ◆ claudish  review · 2 running · 1 done · 1 earlier run
-  01  RUN  1m12s  gpt-6.1-sol  OpenRouter   ↑12.7k ↓780   ƒ 4  ↻ 1  $0.42  ▰▱▱▱▱     Read   [ Stop ] [ Show ]
-  02  RUN    58s  glm-5.3      Z.ai          ↑9.1k ↓2.2k  ƒ 6  ↻ 2  $0.08  ▰▰▰▱▱ 1m  Bash   [ Stop ] [ Hide ]
+  01  RUN  1m12s  gpt-6.2-sol  OpenRouter   ↑12.7k ↓780   ƒ 4  ↻ 1  $0.42  ▰▱▱▱▱     Read   [ Stop ] [ Show ]
+  02  RUN    58s  glm-5.4      Z.ai          ↑9.1k ↓2.2k  ƒ 6  ↻ 2  $0.08  ▰▰▰▱▱ 1m  Bash   [ Stop ] [ Hide ]
   03  END  2m40s  haiku        Anthropic    ↑31.0k ↓4.1k  ƒ 9  ↻ 1    SUB                   [ Show ]
 ```
 
@@ -214,7 +214,7 @@ The toast is the visible signal there.
 
 When claudish pools several Codex accounts, a one-row band above the prompt shows how the pool
 is doing, and `[ Show ]` opens a forecast panel. Everything comes from claudish's read-only
-`allowance_status` report; the plugin computes no forecast of its own, and a part claudish does
+`allowance_status` tool; the plugin computes no forecast of its own, and a part claudish does
 not send is simply not drawn.
 
 The band appears only in a session that claudish launched on its Codex pool, with a `cx@` or
@@ -227,37 +227,41 @@ claudish session on any other provider, shows no band and never asks for the rep
 
 The band, left to right:
 
-- the account in use, by its number in `claudish account list` order, and its 5-hour and weekly
-  minis;
+- the account in use, by its number in `claudish account list` order and in the colour the panel
+  gives it, and its 5-hour and weekly minis;
 - the pace gauge: nine bars, the middle three green at the safe pace; left is under-use
   (amber), right is too fast (yellow to red);
-- your speed per hour, in the colour of the gauge's tip;
+- your speed in tokens per hour, in the colour of the gauge's tip;
 - a ruler from now to six days ahead: an account's number where it takes over, `┈` for the
   window it may take over in, a red `╳` where no account has allowance left, and a number with
   `−NN%` where that much of an account's week would go unused before it refills.
 
-The panel, top to bottom:
+The panel is claudish's own drawing, made for the panel's width and for a light or dark theme, so
+it is always the design of the claudish you have installed. In claudish 15.4.4 it shows, top to
+bottom:
 
-- **Next switch.** Which account hands over to which, each account's 5-hour and weekly
-  allowance left with time to refill, the likely window in hours, the speed gauge with the safe
-  pace, and the hour-by-hour likelihood of the switch up to its latest time (soonest, usual,
-  latest).
-- **The week strip.** Which account is in use each hour, real and predicted; the switch
-  windows; each account's refills and unused allowance; and, when claudish sends it, the same
-  plan at the lower use claudish names (`slower`, for example `⅓ less busy`), with `→ no gap`
-  or `→ gap`. The slower plan is drawn as claudish sends it: it can switch earlier, not only
-  later.
-- **Speed**, **left now** per account, and a legend for the marks drawn.
+- **Next switch.** Which account hands over to which and when, each account's 5-hour and weekly
+  allowance left with time to refill, the speed gauge with the safe pace, and your past use beside
+  the days ahead. With no switch coming it says `no switch this week`.
+- **The week strip.** Which account is in use, real and predicted; the switch windows; each
+  account's refills and unused allowance.
+- **Speed**, then a table of the accounts with what is left, when it refills and what would be lost.
 
-Speeds are claudish's compute units per hour (`cu/h`). "safe" is the fastest pace at which
-claudish forecasts no hour with every account empty.
+Speeds are in tokens per hour (`tok/h`). "safe" is the fastest pace at which claudish forecasts no
+hour with every account empty.
+
+When claudish has no drawing to give, the panel says why in one line. If one request fails, the
+last drawing stays while it still fits the panel. A drawing older than ten minutes is not shown,
+because its times are counted from when it was drawn.
 
 **How often.** The band asks claudish once a minute (every five minutes while claudish has too
-little history to forecast). It asks for the forecast every five minutes, and every minute
-while the panel is open.
+little history to forecast), and for the marks on its ruler every five minutes. While the panel is
+open its drawing is asked for as often as the band, and again when you resize the panel or change
+the theme. A panel open on several screens at once gets a drawing for each width.
 
-**What it needs.** claudish **14.5.0** or later for the band; **14.8.0** for the switch
-likelihood. With an older claudish the band stays off, and nothing else changes.
+**What it needs.** claudish **15.4.4** or later; run `claudish update` to get it. Older versions
+measure the allowance in another unit or draw an older panel, and one that does not draw the panel
+leaves a line there saying so.
 
 ## Used by
 
