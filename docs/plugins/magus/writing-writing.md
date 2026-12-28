@@ -2,7 +2,7 @@
 
 # `writing:writing`
 
-Drafts and edits prose with 30 craft guides from seven writing books, loading only what the task needs.
+Drafts and edits text, in a chosen style if any. Use before writing any email, message, README, docs, post, comment, PR review, report or story, even if the user only says write a short emai…
 
 Part of [`writing`](./writing.md).
 

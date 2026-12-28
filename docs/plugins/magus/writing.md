@@ -3,15 +3,15 @@
 
 # writing
 
-Writing craft in three skills: ux words a screen and decides how much it shows, writing drafts and edits prose from seven craft books, and storytelling builds or scores a persuasive story through eight framework playbooks.
+Writing craft in four skills: ux words a screen and decides how much it shows, writing drafts and edits prose from seven craft books, storytelling builds or scores a persuasive story through eight framework playbooks, and style keeps the writing styles that you choose for each kind of text.
 
 | | |
 |---|---|
-| Version | `1.1.0` |
+| Version | `1.2.0` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 0 |
 | Subagents | 0 |
-| Skills | 3 |
+| Skills | 4 |
 | MCP server | no |
 | Hooks | no |
 
@@ -36,11 +36,19 @@ Prefer to do it by hand? [Installing Magus](../../guides/install.md) has the man
 
 ## Skills
 
-| Skill | What it covers |
+| | How you get it |
 |---|---|
-| `writing:storytelling` — [21 more docs](./writing-storytelling.md) | Creates or scores a story or persuasive message through eight framework playbooks. |
-| `writing:ux` — [4 more docs](./writing-ux.md) | Writes and reviews the words on a screen and decides how much it shows. Use when wording buttons, titles, errors or empty states, or when the user mentions microcopy, labels or UX copy. |
-| `writing:writing` — [63 more docs](./writing-writing.md) | Drafts and edits prose with 30 craft guides from seven writing books, loading only what the task needs. |
+| ● | Claude can reach for it on its own |
+| ○ | You invoke it by name |
+
+[Why a skill lands in one row or another](../../guides/skill-visibility.md)
+
+| | Skill | What it covers |
+|---|---|---|
+| ● | `writing:storytelling` — [21 more docs](./writing-storytelling.md) | Creates or scores a story or persuasive message through eight framework playbooks. |
+| ● | `writing:ux` — [4 more docs](./writing-ux.md) | Writes and reviews the words on a screen and decides how much it shows. Use when wording buttons, titles, errors or empty states, or when the user mentions microcopy, labels or UX copy. |
+| ● | `writing:writing` — [63 more docs](./writing-writing.md) | Drafts and edits text, in a chosen style if any. Use before writing any email, message, README, docs, post, comment, PR review, report or story, even if the user only says write a short emai… |
+| ○ | `writing:style` | Lists, shows, chooses, creates and checks writing styles: one style per kind of text, shipped or your own. |
 
 ## Source
 

@@ -9,7 +9,7 @@ A single loop; pick the *method/framework* by use-case (see the routing table in
 5. **Define want/need + obstacle + stakes** using the chosen method (Sacred Flaw / 22-step weakness-need / BrandScript problem / five-second moment).
 6. **Choose the emotional arc** (default "Man in a Hole" — a real low before the high) and, for spread, aim for a **high-arousal** emotion.
 7. **Choose structure by length** (Story Spine / one-liner for short; five-act, Save the Cat, or the 22 steps for long; the funnel's Curiosity→Enlightenment→Commitment for campaigns).
-8. **Draft.** Open on change + a curiosity gap (in medias res); connect beats with **but/therefore**; **show don't tell** with specific sensory detail; keep the **dramatic question / stakes** alive; for messaging keep it clear and scannable (grunt test) with one CTA.
+8. **Draft** after Step 2 in SKILL.md, in the style it loaded, if any. Open on change + a curiosity gap (in medias res); connect beats with **but/therefore**; **show don't tell** with specific sensory detail; keep the **dramatic question / stakes** alive; for messaging keep it clear and scannable (grunt test) with one CTA.
 9. **Engineer the peak and the ending** (peak-end); answer the question / land the CTA; affirm the transformation.
 10. **Self-check with the unified scorecard** (`scorecard.md`) and the framework's anti-patterns; revise the weakest 1–3 dimensions. Verify constraints; ensure emotion is earned and authentic.
 

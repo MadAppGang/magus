@@ -4,6 +4,35 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [writing 1.2.0] - 2026-12-29
+
+### Added
+
+- **You can choose a writing style for each kind of text.** A style is one file that decides
+  wording, tone and register, for example for emails or READMEs. `/writing:style` lists,
+  shows, chooses, creates and checks styles. A choice counts everywhere or for one git
+  repository.
+- **Eight styles come with the plugin**: landing page, README, email, LinkedIn post, blog post,
+  docs, comment, and one for general text. Each file names the published guides it is based on
+  and their licences. None is used until you choose or name it.
+- **Your own styles live in `~/.claude/writing/styles/`.** `/writing:style create` writes one
+  with you. Files in a project folder are never read as styles.
+
+### Changed
+
+- **`writing` and `storytelling` use your chosen style before they draft or rewrite.** A text
+  uses one style at most. With none chosen, the craft guides decide, as before. If a chosen
+  style cannot be used, Claude says why.
+- **`writing` also starts for a short request**, such as "write an email to the team".
+
+### Notes
+
+- Styles need [Bun](https://bun.sh). Everything else in the plugin works without it.
+- A style makes a text follow its rules. In our tests, two AI judges saw no clear difference in
+  quality between texts with a style and texts without one.
+
+---
+
 ## [orchestrator 0.12.0] - 2026-12-29
 
 ### Fixed

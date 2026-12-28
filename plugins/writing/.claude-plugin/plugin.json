@@ -1,7 +1,7 @@
 {
   "name": "writing",
-  "version": "1.1.0",
-  "description": "Writing craft in three skills: ux words a screen and decides how much it shows, writing drafts and edits prose from seven craft books, and storytelling builds or scores a persuasive story through eight framework playbooks.",
+  "version": "1.2.0",
+  "description": "Writing craft in four skills: ux words a screen and decides how much it shows, writing drafts and edits prose from seven craft books, storytelling builds or scores a persuasive story through eight framework playbooks, and style keeps the writing styles that you choose for each kind of text.",
   "author": {
     "name": "Jack Rudenko",
     "email": "i@madappgang.com",
@@ -21,7 +21,8 @@
   "skills": [
     "./skills/ux",
     "./skills/writing",
-    "./skills/storytelling"
+    "./skills/storytelling",
+    "./skills/style"
   ],
   "compatibility": {
     "claudeCode": ">=0.1.0"

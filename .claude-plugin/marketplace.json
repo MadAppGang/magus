@@ -1138,8 +1138,8 @@
     {
       "name": "writing",
       "source": "./plugins/writing",
-      "description": "Writing craft in three skills: ux words a screen and decides how much it shows, writing drafts and edits prose from seven craft books, and storytelling builds or scores a persuasive story through eight framework playbooks.",
-      "version": "1.1.0",
+      "description": "Writing craft in four skills: ux words a screen and decides how much it shows, writing drafts and edits prose from seven craft books, storytelling builds or scores a persuasive story through eight framework playbooks, and style keeps the writing styles that you choose for each kind of text.",
+      "version": "1.2.0",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -1156,6 +1156,15 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "1.2.0",
+          "date": "2026-12-29",
+          "kinds": [
+            "Added",
+            "Changed"
+          ],
+          "summary": "You can choose a writing style for each kind of text"
+        },
         {
           "version": "1.1.0",
           "date": "2026-12-11",
