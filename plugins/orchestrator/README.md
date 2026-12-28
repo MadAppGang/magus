@@ -309,11 +309,12 @@ set, else in `~/.claude/orchestrator/`:
 | Path | Contents |
 |---|---|
 | `ticket-window.log` | Per start from the second stage: `STARTED (pid N)` first, then a `WAITING <s>s: <why>` line 10 s in and every 30 s while it waits, then one outcome: `SENT`, `READY`, `TIMEOUT`, `GONE`, `UNTRUSTED`, `FAILED`, `DUPLICATE`, `CANCELLED`, or one of the outcomes below |
-| `deliveries/` | One lock, one record and at most one cancel marker per pane with a prompt being delivered: the lock keeps a second delivery from typing into the same pane, and the record says whether the prompt was typed, for `--cancel-deliver` |
+| `deliveries/` | One lock, one record and at most one cancel marker per pane with a prompt being delivered: the lock keeps a second delivery from typing into the same pane, and the record says whether the prompt was typed, for `--cancel-deliver`. `orch-state prune` removes any older than 24 hours |
 | `locks/<checkout>` | The per-checkout start lock. A lock whose holder died, or older than 16 minutes, clears itself |
 | `claims/<launch id>.json` | A launch claim, written once by the launcher; deleted by `orch-state prune` after 24 hours |
-| `sessions/<key>.json` | A session's identity: role, name, ticket, parent, product (the main checkout of the repository git finds at its cwd, from any worktree or subdirectory, else the cwd), its session id and process. Written only when the session binds |
-| `progress/<key>.json` | A session's progress: tasks, dependencies, a block, holds, done. Written only by that session's own `orch-state` calls |
+| `sessions/<key>.json` | A session's identity: role, name, ticket, parent, product (the main checkout of the repository git finds at its cwd, from any worktree or subdirectory, else the cwd), its session id and process. Written when the session binds, and once more when `register` fills in a missing ticket |
+| `progress/<key>.json` | A session's progress: tasks, dependencies, a block, holds, done. Written only by that session's own `orch-state` calls; a triage that takes over from one that has ended starts it afresh |
+| `tracker-ids/<key>.json` | A manager's own tickets and their sub-issues as its Linear reads showed them: key, UUID, parent and when. Written only by the `PostToolUse` hook, read by the guard, removed with the record |
 | `by-session/<session id>` | The key a session id belongs to, so a resumed session finds its record |
 | `config.json` | The per-user answer to where new ticket windows open. Written only by `orch-config.ts --set`, never pruned |
 | `panes/<key>.json` | A herdr manager's child panes. Written only by `child-pane.ts`; removed with the manager's record |
@@ -322,13 +323,16 @@ set, else in `~/.claude/orchestrator/`:
 | `cleanup.stamp` | Touched by every cleanup run; the SessionStart hook starts one only when it is older than 15 minutes |
 | `cleanup-state.json` | The reasons each kept worktree was kept last time, so an unchanged one is logged once. Written only by a cleanup run that completed |
 | `locks/cleanup` | Held by the one cleanup that runs; another exits at once, before it reads anything. A lock whose holder died is taken over by one process at a time (`locks/cleanup.takeover`) |
+| `locks/rec-<key>` | Held for a moment by every change to that session's identity, progress and tracker ids, so two writers at once both keep their change. A command waits 5 s for it, a hook 1 s, and a session start that has still to bind 2 s; one that cannot get it writes nothing. `cleanup` waits 1 s and `prune` tries once, and both keep a record they cannot lock |
+| `locks/panes-<key>` | Held by a `child-pane.ts open`, `close` or `layout` of that manager while it changes the pane list. `cleanup` and `prune` try it once before they remove that list, and leave it when it is busy |
 | `locks/hold-<hash>` | Held for a moment while one session takes a hold on a name, so two sessions never take the same name at once |
 
 `<key>` is the session's family key, which survives `/clear`, a resume and, for triage, a
 restart: `l-<id>` for a launched manager or child, `t-<hash>` for a product's triage,
-`s-<session id>` for a manager or child registered by hand. Each file has one writer, and
-every write goes to a temporary file that is renamed over the old one, so a reader always
-sees a whole file.
+`s-<session id>` for a manager or child registered by hand. Every write goes to
+a temporary file that is renamed over the old one, so a reader always sees a whole file and
+takes no lock. A `progress` or `tracker-ids` file that cannot be parsed reads as empty; the
+next write keeps it beside the new one as `<file>.damaged.<epoch ms>`.
 
 `SENT` means Claude Code took the prompt: after Enter, the prompt's first 40 characters show on
 screen above the input box, under tmux and herdr alike. A changed screen, or herdr reporting
@@ -417,7 +421,10 @@ compaction, the SessionStart hook adds the panel's legend and the session's own 
 role, ticket, state, tasks, dependencies and holds) to its context. While the session's
 record is blocked, a UserPromptSubmit hook adds to each of your prompts that its row shows
 `needs you`, with the reason it recorded and the `orch-state unblock` command to run once you
-have answered. A session that owns no record is told nothing.
+have answered. A session that owns no record is told nothing, with one exception: one whose
+record could not be written as it started (another process kept it locked or changed it, or
+the write failed) is told that it has no role yet and must run its role skill again before
+any tracker call.
 
 ## The status record and `orch-state`
 
@@ -437,7 +444,7 @@ bun scripts/orch-state.ts <verb> [flags]
 | `hold "<what>" [--wait [--timeout 90]]`, `release "<what>"` | the session is using a shared environment, such as a test server. The name is the text before the colon (`dev cloud: apply` holds `dev cloud`), and one live session of the product or of the family holds it at a time. A gone session's hold does not block, and neither does a hold a resumed session took before it was resumed: it holds the name again only by running `hold` again. `--wait` retries every 5 seconds until the timeout | any level |
 | `done` | the session finished, after its final report | manager, child |
 | `show [--table]` | prints the record, or its task table | anyone |
-| `prune [--days 7]` | deletes records of sessions gone that long with their pane registries (never a record whose worktree is still on disk, nor one on the parent chain of a live session), aliases that name no record, claims and prompt files older than 24 hours, and stale temporary files; logs each to `cleanup.log` | anyone |
+| `prune [--days 7]` | deletes records of sessions gone that long with their pane registries (never a record whose worktree is still on disk, nor one on the parent chain of a live session), aliases that name no record, files kept for a record that is gone (tracker ids, a leftover progress file, damaged copies), claims, prompt and delivery files older than 24 hours, and stale temporary files; logs each to `cleanup.log`. A record another process is writing at that moment is kept | anyone |
 | `cleanup [--dry-run] [--json] [--background]` | removes what ended sessions left behind (see [Ended sessions](#ended-sessions)), then prunes. `--dry-run` prints `WOULD REMOVE` and `WOULD KEEP` lines and writes nothing anywhere; a worktree only a squash or rebase merge could clear is `WOULD CHECK`, because that proof writes objects. `--json` prints the report as one JSON line, `ok: false` when an item failed; `--background` is what the SessionStart hook starts. A foreground run with a `FAILED` item exits 4 | the hook, every 15 minutes at most; triage runs `--dry-run` in its status round |
 
 The session is `CLAUDE_CODE_SESSION_ID`, so the CLI runs from inside a Claude Code session.
@@ -450,7 +457,7 @@ on stderr).
 | `1` | Bad input: an unknown verb or flag, a bad dependency kind, a `pr:` that is not a full URL, a table with no rows, a role change, or another live triage owning the product |
 | `2` | `CLAUDE_CODE_SESSION_ID` is not set |
 | `3` | This session owns no record; run its role skill, or `register --role <role>`. Also: another live process of the same session holds the record, or the command cannot find the Claude Code process it runs under while the record's holder is live; it then writes nothing |
-| `4` | The write failed; the message names the path. For `cleanup`: an item failed, and its `FAILED` line says what was not read or not removed |
+| `4` | The write failed; the message names the path. Also when another call held the record for 5 seconds (`another call is writing this record; nothing was changed; run it again`). For `cleanup`: an item failed, and its `FAILED` line says what was not read or not removed |
 | `5` | `hold` only: another live session of the product or of the family holds that name. The message names it (name, role, record, session, since, its text) and nothing was written. Run `dep add session:<holder>`, tell the holder once by SendMessage, and go on; or run `hold` with `--wait` |
 
 **How a session gets its role.** A launched manager or child binds to its launch claim as it
@@ -470,7 +477,7 @@ own record:
 
 | Session | Refused | Allowed |
 |---|---|---|
-| **Manager** | `/orchestrator:start-ticket`; the launcher in ticket mode; creating, deleting or transferring a ticket; editing a title or description; every label change; any write to another ticket; any `gh issue` write without `-R <owner/repo>`, or with `GH_REPO` set | On its own ticket, and on each ticket its launch bound with `--also-ticket`: state, assignee, comments, and attached links or files. The launcher with `--print-line` or `--dry-run`, and `child-pane.ts`, to start a child |
+| **Manager** | `/orchestrator:start-ticket`; the launcher in ticket mode; creating, deleting or transferring a ticket; editing a title or description; every label change; any write to another ticket; any `gh issue` write without `-R <owner/repo>`, or with `GH_REPO` set | On its own ticket, and on each ticket its launch bound with `--also-ticket`: state, assignee, comments, and attached links or files. On a Linear sub-issue of one: comments. Reads of any ticket. The launcher with `--print-line` or `--dry-run`, and `child-pane.ts`, to start a child |
 | **Child** | Every tracker write, comments included, every launcher call, and `child-pane.ts` | Reads |
 | **Triage**, or a session with no record | Nothing | Everything |
 
@@ -512,13 +519,46 @@ a copy under another name could run later unseen. Every other command is not tou
 
 Tracker MCP servers are recognised by name: every write of a Linear, Jira, YouTrack,
 Shortcut, ClickUp or Asana server, and the issue, label, project and milestone writes of a
-GitHub, GitLab or Atlassian server. A manager may edit or delete no comment; a new comment
-or a reply on its own ticket, an attachment on it and the file upload that precedes one, a
-workflow transition of it, and a state change whose reason is not `duplicate`, pass.
+GitHub, GitLab or Atlassian server.
 
-**It fails open.** A session that never ran an orchestrator role skill, and was not
+**On Jira, YouTrack, Shortcut, ClickUp, Asana, GitHub, GitLab and Atlassian servers** a manager
+may edit or delete no comment; a new comment or a reply on its own ticket, an attachment on it
+and the file upload that precedes one, a workflow transition of it, and a state change whose
+reason is not `duplicate`, pass. A write that names tickets under several keys passes only
+when every one of them is its own.
+
+**Linear tools are judged by exact name**, in the `PascalCase` and the `snake_case` spelling.
+Every read passes, for a child too. A manager's writes:
+
+| Write | Own ticket | Sub-issue of it | Anything else |
+|---|---|---|---|
+| a new comment | yes | yes | no |
+| an update of the state, the assignee or the links, and no other field | yes | no | no |
+| an attachment | yes | no | no |
+| a file upload | yes, also with no ticket named | no | no |
+
+Every other Linear write is refused, and so is any field the write is not listed with, by its
+name. The state `duplicate` is refused too, because it merges tickets; it is recognised by the
+name `Duplicate` or the type `duplicate`, in any case. A tool name on none of the lists
+passes only when it starts with a read verb such as `get`, `list` or `search` and holds no
+write word after it, nor `and`, `or` or `then`.
+
+**Linear's tools name an issue by its UUID**, and a UUID does not say which ticket it is. So a
+`PostToolUse` hook on Linear tools (`hooks/tracker-ids.ts`) keeps, for a manager, the UUIDs of
+its own tickets and of their sub-issues as its reads show them, per server. It learns only
+from the reads that return Linear's own issue records (`RetrieveEntities`, `SearchEntities`,
+`list_issues`, `get_issue`), never from a file or a document somebody wrote. A write by the
+key of a ticket the session claimed needs no read. One by a UUID, or by any other key, that
+the session has not read is refused, and the refusal gives the read that repairs it: its own
+tickets, on the same server, with `identifier`, `parentIssue` and `subIssues`. An own
+ticket's UUID is kept for good. A sub-issue counts for 24 hours after it was last seen under
+the ticket, and stops counting when a read shows it moved away.
+
+**What passes unchecked.** A session that never ran an orchestrator role skill, and was not
 launched by the orchestrator, owns no record, so the hook allows everything after one file
-check. A hook error, or a check slower than 3 seconds, allows too.
+check. A guard that errors, or that Claude Code times out, lets the call through. It gives up
+by itself after 3 seconds and Claude Code stops it after 5, so on a machine under heavy load a
+tracker write can pass unchecked.
 
 ### What the guard does not stop
 
@@ -536,6 +576,10 @@ does not try to become one by matching more patterns. Known limits:
 - A script file written in one Bash call and run in a later call (written and run in the
   same call is refused), a `gh` alias defined before the session, and a tracker MCP server
   under a name the list above does not hold.
+- The same ticket key in two connected workspaces: a record holds a key, and the tools do not
+  say which workspace a server serves, so a write to the other workspace's ticket passes.
+- A Linear state of the type `duplicate` given by its UUID, or by a name other than
+  `Duplicate`: neither says what the state does.
 
 **Other gaps.**
 
@@ -663,7 +707,8 @@ read: a session resumed during the run keeps it. A running session in another re
 its family only through its parent chain, so every record on that chain stays. While a
 worktree is kept, its record stays, so the session can still be resumed there; `prune` never
 removes a record whose worktree is on disk, or one on the parent chain of a running session,
-however old.
+however old. The prune at the end of a run also leaves every record that run reported as
+`KEPT` or `FAILED`.
 
 When the process list or the open working directories cannot be read, or their output does
 not list the cleanup's own process, the run removes no worktree and logs one `FAILED` line.

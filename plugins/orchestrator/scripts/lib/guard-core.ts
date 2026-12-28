@@ -12,10 +12,11 @@
 // pattern-matching.
 //
 // Triage is the only gatekeeper. A manager may set its own ticket's state and
-// assignee, comment on it and attach links or files; nothing else on the
-// tracker, and it starts no ticket sessions (children only, with
-// `--print-line`, or a `--dry-run`). A child writes nothing to the tracker and
-// starts no sessions. Sessions with no role (unbound, triage) pass.
+// assignee, comment on it and attach links or files, and comment on its Linear
+// sub-issues; nothing else on the tracker, and it starts no ticket sessions
+// (children only, with `--print-line`, or a `--dry-run`). A child writes
+// nothing to the tracker and starts no sessions. Sessions with no role
+// (unbound, triage) pass.
 //
 // Bash is judged by an allow-list, not by recognising every dangerous form. A
 // command that could reach the tracker (it names `gh` with `issue`, `label`,
@@ -32,7 +33,10 @@
 // Tracker MCP servers: every write of a server named for Linear, Jira,
 // YouTrack, Shortcut, ClickUp or Asana, and the issue, label, project and
 // milestone writes of a GitHub, GitLab or Atlassian server. A tracker behind
-// any other server name is not seen.
+// any other server name is not seen. A Linear tool is judged by exact name
+// lists (tracker-tools.ts), and each kind of write may carry only its own
+// fields. Its writes address an issue by UUID, which counts only once a read by
+// this session has paired it with a key (tracker-ids.ts).
 
 import {
   type GhSegment,
@@ -51,6 +55,8 @@ import {
 } from "./gh-argv.ts";
 import type { OrchestratorRole, OrchestratorTicket } from "./state-core.ts";
 import { parseTicketRef } from "./ticket.ts";
+import { type TrackerIds, issueOf } from "./tracker-ids.ts";
+import { type LinearClass, isDeleteName, isLinearServer, linearClass } from "./tracker-tools.ts";
 import { parseArgs } from "./window.ts";
 
 /**
@@ -71,6 +77,8 @@ export type GuardInput = {
   own: OwnTicket | null;
   toolName: string;
   toolInput: unknown;
+  /** The issue ids this session's reads showed; none when absent or null. */
+  learned?: TrackerIds | null;
 };
 
 export type GuardDecision = { kind: "allow" } | { kind: "deny"; reason: string };
@@ -79,7 +87,7 @@ export type GuardDecision = { kind: "allow" } | { kind: "deny"; reason: string }
 export type GuardTarget =
   | { tracker: "github"; repo: string | null; number: number }
   | { tracker: "key"; key: string }
-  | { tracker: "uuid" }
+  | { tracker: "uuid"; uuid: string }
   | { tracker: "unknown" };
 
 const ALLOW: GuardDecision = { kind: "allow" };
@@ -141,12 +149,14 @@ const R_CHILD_PANE_FORM = 'Run child-pane.ts as bun --env-file=/dev/null "${CLAU
 const R_CHILD_TRACKER = "A child never writes to the tracker. Send the finding or ticket need to your manager by SendMessage.";
 
 function rScope(own: OwnTicket | null, ending?: string): string {
+  // Only a ticket with a key can be a Linear one.
+  const subIssues = own !== null && ownTickets(own).some((t) => t.tracker === "key");
   const may =
     own === null
       ? "This session has no ticket recorded: run /orchestrator:manager with the ticket id and URL."
       : own.also === undefined || own.also.length === 0
-        ? `This session may set ${own.label}'s state and assignee, comment on it, and attach links or files: progress goes in a comment.`
-        : `This session may set the state and assignee of ${ownTickets(own).map((t) => t.label).join(", ")}, comment on them, and attach links or files: progress goes in a comment.`;
+        ? `This session may set ${own.label}'s state and assignee, comment on it${subIssues ? " and on its Linear sub-issues" : ""}, and attach links or files: progress goes in a comment.`
+        : `This session may set the state and assignee of ${ownTickets(own).map((t) => t.label).join(", ")}, comment on them${subIssues ? " and on their Linear sub-issues" : ""}, and attach links or files: progress goes in a comment.`;
   const text =
     "Only triage creates tickets or changes them (title, description, labels, splitting, merging, links, another ticket). " +
     `${may} Send the change to triage by SendMessage, with what you read or ran.`;
@@ -156,6 +166,16 @@ function rScope(own: OwnTicket | null, ending?: string): string {
 function rUuid(own: OwnTicket | null): string {
   const address = own === null ? "its key" : own.label;
   return `This guard matches your ticket by its key, not an id. Address your own ticket as ${address}; for any other ticket, send the change to triage by SendMessage.`;
+}
+
+/** The denial for a Linear id or key no read has paired with one of the own tickets; `keys` are all their keys. */
+function rUnread(keys: readonly string[]): string {
+  const entities = keys.map((key) => `{type:"Issue", id:"${key}"}`).join(", ");
+  return (
+    `This session has not read that id. Read ${keys.join(", ")} on the same server first: RetrieveEntities, entities [${entities}], ` +
+    "selecting identifier, parentIssue and subIssues. Then repeat this call. " +
+    "If the id belongs to another ticket, send the change to triage by SendMessage."
+  );
 }
 
 function refused(name: string): string {
@@ -274,7 +294,9 @@ const SED_PRINT_RE = /^[0-9]+(,([0-9]+|\$))?p$/;
 /** This plugin's own scripts that never reach the tracker or start a session. */
 const OWN_SCRIPTS = new Set(["orch-state.ts", "ticket-ref.ts"]);
 /** Runtime flags allowed before this plugin's scripts: the ones its skills pass. */
-const RUNTIME_PLAIN_FLAG_RE = /^--(env-file|config)=|^--no-env-file$|^run$/;
+const RUNTIME_PLAIN_FLAG_RE = /^--(env-file|config|cwd)=|^--no-env-file$|^run$/;
+/** Of those, the ones whose value may be the next word. */
+const RUNTIME_PLAIN_VALUE_FLAGS = new Set(["--env-file", "--config", "--cwd"]);
 
 /** Commands that run text they are given as commands, from an argument or their input. */
 const FEEDERS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "xargs", "source", ".", "parallel", "env", "python", "python3", "perl", "ruby", "deno"]);
@@ -358,7 +380,7 @@ function plainPath(token: ShellToken): boolean {
 function plainRuntimeHead(head: readonly ShellToken[]): boolean {
   for (let i = 1; i < head.length; i++) {
     const t = head[i]?.text ?? "";
-    if (t === "--env-file" || t === "--config") {
+    if (RUNTIME_PLAIN_VALUE_FLAGS.has(t)) {
       // The value is the next word; a flag with no word after it before the script takes the script.
       if (i + 1 >= head.length) return false;
       i++;
@@ -367,6 +389,25 @@ function plainRuntimeHead(head: readonly ShellToken[]): boolean {
     if (!RUNTIME_PLAIN_FLAG_RE.test(t)) return false;
   }
   return true;
+}
+
+/**
+ * The words of a runtime head that may hold a `$VAR`: the directory given to
+ * `--cwd`, as the next word or after `=`. One that holds a `$(…)` or a
+ * backtick is left out, so it still counts as an expansion.
+ */
+function runtimeValues(head: readonly ShellToken[]): ReadonlySet<ShellToken> {
+  const values = new Set<ShellToken>();
+  for (let i = 1; i < head.length; i++) {
+    const t = head[i]?.text ?? "";
+    let value = t.startsWith("--cwd=") ? head[i] : undefined;
+    if (RUNTIME_PLAIN_VALUE_FLAGS.has(t)) {
+      i++;
+      if (t === "--cwd") value = head[i];
+    }
+    if (value !== undefined && plainPath(value)) values.add(value);
+  }
+  return values;
 }
 
 /** True when a segment whose command word is `child-pane.ts` has the plain form: no assignment in front, only the runtime flags the skills pass, no `$(…)` or backtick. */
@@ -383,13 +424,15 @@ function plainChildPane(tokens: readonly ShellToken[], at: number): boolean {
  * pager, diff-driver or configuration flag, or this plugin's own
  * `orch-state.ts` / `ticket-ref.ts` run with only the runtime flags its
  * skills pass. No assignment may precede it and no word may hold an
- * expansion, except a `$VAR` in the plugin script's path.
+ * expansion, except a `$VAR` in the plugin script's path or its `--cwd`.
  */
 function isMention(tokens: readonly ShellToken[], at: number, wrapped: boolean): boolean {
   if (isAssignment(tokens[0]?.text ?? "")) return false;
   const word = basename(tokens[at]?.text ?? "");
   if (wrapped) {
-    return OWN_SCRIPTS.has(word) && plainRuntimeHead(tokens.slice(0, at)) && plainPath(tokens[at] as ShellToken) && tokens.every((t, i) => i === at || !t.expanded);
+    const head = tokens.slice(0, at);
+    const values = runtimeValues(head);
+    return OWN_SCRIPTS.has(word) && plainRuntimeHead(head) && plainPath(tokens[at] as ShellToken) && tokens.every((t, i) => i === at || values.has(t) || !t.expanded);
   }
   if (at !== 0 || tokens.some((t) => t.expanded)) return false;
   const args = tokens.slice(1).map((t) => t.text);
@@ -465,7 +508,7 @@ function decideGh(role: "manager" | "child", own: OwnTicket | null, seg: GhSegme
 /**
  * One plain command that could reach the tracker: `gh` with no wrapper and no
  * expansion; the launcher, run directly or by `bun`/`node`, with no
- * assignment in front and no expansion but a `$VAR` in its path, whose own
+ * assignment in front and no expansion but a `$VAR` in its path or `--cwd`, whose own
  * `parseArgs` reads `--print-line` or a `--dry-run` start (manager only); or a
  * command that only mentions them (`isMention`). Anything else is denied.
  */
@@ -498,8 +541,9 @@ function decidePlain(role: "manager" | "child", own: OwnTicket | null, tokens: r
   if (word === LAUNCHER) {
     if (role === "child") return deny(R_CHILD_LAUNCH);
     if (k > 0) return deny(`${refused("a variable assignment before the launcher")} ${R_LAUNCH}`);
-    if (!plainRuntimeHead(head)) return deny(`${refused(`runtime flags other than --env-file, --config, --no-env-file or run before the launcher`)} ${R_LAUNCH}`);
-    const others = tokens.filter((_, i) => i !== at);
+    if (!plainRuntimeHead(head)) return deny(`${refused(`runtime flags other than --env-file, --config, --cwd, --no-env-file or run before the launcher`)} ${R_LAUNCH}`);
+    const values = runtimeValues(head);
+    const others = tokens.filter((t, i) => i !== at && !values.has(t));
     if (!plainPath(tokens[at] as ShellToken) || others.some((t) => t.expanded)) {
       return deny(`${refused("$(…), a backtick or a variable in a launcher call")} ${R_LAUNCH}`);
     }
@@ -722,22 +766,19 @@ function present(input: Record<string, unknown>, key: string): boolean {
 }
 
 /**
- * The target an MCP input names under the first present key of `keys`. A
- * number or `#N` is a GitHub issue in the repo the `owner` and `repo` keys
- * name; a ref that names its own repo must agree with them. A UUID is reported
- * as such, so the reason can ask for the key instead.
+ * The target one value of an MCP input names. A number or `#N` is a GitHub
+ * issue in the repo the `owner` and `repo` keys name; a ref that names its own
+ * repo must agree with them. A UUID is reported as such: only a read can say
+ * which key it stands for.
  */
-function mcpTarget(input: Record<string, unknown>, keys: readonly string[]): GuardTarget | null {
-  const key = keys.find((k) => present(input, k));
-  if (key === undefined) return null;
-  const value = input[key];
+function targetOf(input: Record<string, unknown>, value: unknown): GuardTarget {
   const owner = typeof input.owner === "string" ? input.owner : null;
   const repoName = typeof input.repo === "string" ? input.repo : null;
   const repo = owner !== null && repoName !== null ? `${owner}/${repoName}`.toLowerCase() : null;
   if (typeof value === "number") return Number.isSafeInteger(value) && value > 0 ? { tracker: "github", repo, number: value } : { tracker: "unknown" };
   if (typeof value !== "string") return { tracker: "unknown" };
   const text = value.trim();
-  if (UUID_RE.test(text)) return { tracker: "uuid" };
+  if (UUID_RE.test(text)) return { tracker: "uuid", uuid: text };
   if (/^#?[1-9][0-9]*$/.test(text)) return { tracker: "github", repo, number: Number(text.replace(/^#/, "")) };
   const ref = parseTicketRef(text, null);
   if (ref === null) return { tracker: "unknown" };
@@ -750,20 +791,23 @@ function mcpTarget(input: Record<string, unknown>, keys: readonly string[]): Gua
 }
 
 /**
- * Null when `target` is the own ticket; otherwise the denial. `ending` is
- * appended to a scope denial (the pull request hint for a GitHub comment).
+ * Null when every present key of `keys` names an own ticket and at least one
+ * is present; otherwise the denial. Each is judged, since the server may act on
+ * any of them. `ending` is appended to a scope denial (the pull request hint
+ * for a GitHub comment).
  */
-function judgeTarget(own: OwnTicket | null, toolName: string, target: GuardTarget | null, ending = ""): GuardDecision | null {
+function judgeTargets(own: OwnTicket | null, toolName: string, input: Record<string, unknown>, keys: readonly string[], ending = ""): GuardDecision | null {
   const tail = ending === "" ? "" : ` ${ending}`;
-  if (target === null) return scopeDenial(own, `${refused(`${toolName} with no ticket named`)}${tail}`);
-  if (target.tracker === "uuid") return deny(rUuid(own));
-  if (!isOwn(own, target)) return scopeDenial(own, `${refused(toolName)}${tail}`);
-  return null;
+  const targets = keys.filter((k) => present(input, k)).map((k) => targetOf(input, input[k]));
+  if (targets.length === 0) return scopeDenial(own, `${refused(`${toolName} with no ticket named`)}${tail}`);
+  const other = targets.find((target) => !isOwn(own, target));
+  if (other === undefined) return null;
+  return other.tracker === "uuid" ? deny(rUuid(own)) : scopeDenial(own, `${refused(toolName)}${tail}`);
 }
 
 /**
- * A manager's tracker write. Allowed only in one of these shapes, on its own
- * ticket: a new comment (no `id` or `commentId`, no parent other than the
+ * A manager's write on a tracker other than Linear. Allowed only in one of
+ * these shapes, with its own ticket under every key that names one: a new comment (no `id` or `commentId`, no parent other than the
  * issue or a reply's `parentId`); an attachment, and `prepare_file_upload`,
  * which only uploads the file an attachment then links; an issue update or a
  * workflow transition (`transitionJiraIssue`) whose every key is a target,
@@ -773,7 +817,7 @@ function judgeTarget(own: OwnTicket | null, toolName: string, target: GuardTarge
  */
 function decideManagerMcp(own: OwnTicket | null, toolName: string, name: string, input: Record<string, unknown>): GuardDecision {
   const n = name.toLowerCase();
-  const isDelete = n.startsWith("delete_");
+  const isDelete = isDeleteName(name);
 
   if (n === "prepare_file_upload") return ALLOW;
   if (n.includes("comment") && !isDelete) {
@@ -781,10 +825,10 @@ function decideManagerMcp(own: OwnTicket | null, toolName: string, name: string,
     const foreign = COMMENT_FOREIGN_PARENTS.find((k) => present(input, k));
     if (foreign !== undefined) return scopeDenial(own, refused(foreign));
     const prHint = toolName.toLowerCase().includes("github") ? PR_COMMENT : "";
-    return judgeTarget(own, toolName, mcpTarget(input, COMMENT_TARGET_KEYS), prHint) ?? ALLOW;
+    return judgeTargets(own, toolName, input, COMMENT_TARGET_KEYS, prHint) ?? ALLOW;
   }
   if (n.includes("attachment") && !isDelete) {
-    return judgeTarget(own, toolName, mcpTarget(input, ATTACHMENT_TARGET_KEYS)) ?? ALLOW;
+    return judgeTargets(own, toolName, input, ATTACHMENT_TARGET_KEYS) ?? ALLOW;
   }
   const hasTarget = UPDATE_TARGET_KEYS.some((k) => present(input, k));
   const isUpdate =
@@ -793,25 +837,131 @@ function decideManagerMcp(own: OwnTicket | null, toolName: string, name: string,
     (n === "issue_write" && hasTarget && input.method === "update") ||
     (n.startsWith("transition") && hasTarget);
   if (isUpdate) {
-    const verdict = judgeTarget(own, toolName, mcpTarget(input, UPDATE_TARGET_KEYS));
-    if (verdict !== null) return verdict;
-    const bad = Object.keys(input).find((k) => !UPDATE_ALLOWED_KEYS.has(k));
-    if (bad !== undefined) return scopeDenial(own, refused(bad));
-    const reason = input.state_reason ?? input.stateReason;
-    if (present(input, "state_reason") || present(input, "stateReason")) {
-      const value = String(reason).trim().toLowerCase().replace(/_/g, " ");
-      if (!STATE_REASONS.has(value)) return scopeDenial(own, refused(`state_reason ${String(reason)}`));
-    }
-    return ALLOW;
+    return judgeTargets(own, toolName, input, UPDATE_TARGET_KEYS) ?? judgeUpdateKeys(own, input) ?? ALLOW;
   }
   return scopeDenial(own, refused(toolName));
 }
 
-function decideMcp(role: "manager" | "child", own: OwnTicket | null, toolName: string, toolInput: unknown): GuardDecision {
+/** Null when an update's every key only names the ticket or sets its state, assignee or links; otherwise the denial, naming the first key that does more. */
+function judgeUpdateKeys(own: OwnTicket | null, input: Record<string, unknown>): GuardDecision | null {
+  const bad = Object.keys(input).find((k) => !UPDATE_ALLOWED_KEYS.has(k));
+  if (bad !== undefined) return scopeDenial(own, refused(bad));
+  const reason = input.state_reason ?? input.stateReason;
+  if (present(input, "state_reason") || present(input, "stateReason")) {
+    const value = String(reason).trim().toLowerCase().replace(/_/g, " ");
+    if (!STATE_REASONS.has(value)) return scopeDenial(own, refused(`state_reason ${String(reason)}`));
+  }
+  return null;
+}
+
+// --- Linear -------------------------------------------------------------------------------
+
+/**
+ * What each kind of write on a Linear server may carry: the keys that name its
+ * issue, each of which is judged, and the other fields. Any other key is
+ * refused by name, so a field that reaches past the own ticket never passes
+ * unread. The current tools and the older ones spell some fields differently.
+ */
+const LINEAR_WRITES: Readonly<Record<Exclude<LinearClass, "read" | "refused">, { targets: readonly string[]; fields: readonly string[] }>> = {
+  update: { targets: ["issue", "id"], fields: ["state", "stateId", "assignee", "assigneeId", "links", "shouldSyncSlackThread"] },
+  comment: { targets: ["target", "issue", "issueId", "issue_id", "number", "issue_number", "issueNumber"], fields: ["body", "parentId"] },
+  attach: { targets: ["issue", "issueId", "issue_id"], fields: ["assetUrl", "title", "subtitle", "url", "filename", "contentType", "base64Content"] },
+  upload: { targets: ["issue", "issueId", "issue_id"], fields: ["filename", "contentType", "size", "title", "url"] },
+};
+
+/** One write call on a Linear server, and what its target is judged against. */
+type LinearCall = { own: OwnTicket | null; learned: TrackerIds | null; server: string; toolName: string; input: Record<string, unknown> };
+
+/** The value under a target key; the current tools wrap an issue's id in an object (`issue: {id}`). */
+function unwrapId(value: unknown): unknown {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>).id : value;
+}
+
+/**
+ * Null when `value` names an own ticket, or, with `subIssues`, one of their
+ * sub-issues; otherwise the denial. A UUID or key no read has shown, and a
+ * sub-issue last seen too long ago, are denied with the read that repairs it.
+ */
+function judgeLinearTarget(call: LinearCall, value: unknown, subIssues: boolean): GuardDecision | null {
+  const { own, learned, server, toolName, input } = call;
+  const target = targetOf(input, unwrapId(value));
+  if (isOwn(own, target)) return null;
+  const claimed = own === null ? [] : ownTickets(own).flatMap((t) => (t.tracker === "key" ? [t.key] : []));
+  // With no key of its own to read, the session has no ticket on this tracker.
+  if (claimed.length === 0 || (target.tracker !== "uuid" && target.tracker !== "key")) return scopeDenial(own, refused(toolName));
+  const id = target.tracker === "uuid" ? target.uuid : target.key;
+  const known = learned === null ? null : issueOf(learned, server, id, claimed, Date.now());
+  if (known === null || known.relation === "stale") return deny(rUnread(claimed));
+  if (known.relation === "own" || subIssues) return null;
+  return scopeDenial(own, refused(`${toolName} on the sub-issue ${known.key}, which this session may only comment on`));
+}
+
+/** Judges the value under every present key of `keys`, so a second target cannot hide behind the first. Undefined when none is present. */
+function judgeLinearTargets(call: LinearCall, keys: readonly string[], subIssues = false): GuardDecision | null | undefined {
+  const named = keys.filter((k) => present(call.input, k));
+  if (named.length === 0) return undefined;
+  for (const key of named) {
+    const denial = judgeLinearTarget(call, call.input[key], subIssues);
+    if (denial !== null) return denial;
+  }
+  return null;
+}
+
+/** True for a state given as the text `duplicate`, or as an object whose type or name is it, in any case: it merges tickets. */
+function isDuplicateState(state: unknown): boolean {
+  const { type, name } = state !== null && typeof state === "object" ? (state as Record<string, unknown>) : { type: state, name: undefined };
+  return [type, name].some((text) => typeof text === "string" && text.trim().toLowerCase() === "duplicate");
+}
+
+/**
+ * What a Linear write's own fields rule out before its issue is looked at, as
+ * the name to refuse; null when nothing does. A comment's `target` must be an
+ * issue: the issue behind a comment's id cannot be seen here. A state given by
+ * UUID does not say which state it is, so it passes.
+ */
+function refusedLinearField(kind: keyof typeof LINEAR_WRITES, toolName: string, input: Record<string, unknown>): string | null {
+  if (kind === "comment" && (input.id !== undefined || input.commentId !== undefined)) return `${toolName} editing an existing comment`;
+  const { targets, fields } = LINEAR_WRITES[kind];
+  const unknown = Object.keys(input).find((k) => !targets.includes(k) && !fields.includes(k));
+  if (unknown !== undefined) return unknown;
+  if (kind === "comment" && present(input, "target")) {
+    const type = typeof input.target === "object" ? (input.target as Record<string, unknown>).type : undefined;
+    if (typeof type !== "string" || type.toLowerCase() !== "issue") return `${toolName} with target.type ${String(type)}`;
+  }
+  if (kind === "update") {
+    if (input.shouldSyncSlackThread !== undefined && input.shouldSyncSlackThread !== false) return "shouldSyncSlackThread";
+    if (isDuplicateState(input.state) || isDuplicateState(input.stateId)) return "state duplicate, which merges tickets";
+  }
+  return null;
+}
+
+/**
+ * A manager's write on a Linear server: a comment on an own ticket or its
+ * sub-issue; on an own ticket only, an update of state, assignee and links, or
+ * an attachment; and an upload, which attaches nothing, for an own ticket or
+ * for none. Each carries only the fields `LINEAR_WRITES` gives its kind. Every
+ * other name is denied.
+ */
+function decideManagerLinear(call: LinearCall, name: string): GuardDecision {
+  const { own, toolName, input } = call;
+  const kind = linearClass(name);
+  if (kind === "read") return ALLOW;
+  if (kind === "refused") return scopeDenial(own, refused(toolName));
+  const field = refusedLinearField(kind, toolName, input);
+  if (field !== null) return scopeDenial(own, refused(field));
+  const verdict = judgeLinearTargets(call, LINEAR_WRITES[kind].targets, kind === "comment");
+  if (verdict === undefined) return kind === "upload" ? ALLOW : scopeDenial(own, refused(`${toolName} with no ticket named`));
+  return verdict ?? ALLOW;
+}
+
+function decideMcp(role: "manager" | "child", own: OwnTicket | null, toolName: string, toolInput: unknown, learned: TrackerIds | null): GuardDecision {
   const parts = mcpToolParts(toolName);
-  if (parts === null || !isTrackerTool(parts.server, parts.name) || isTrackerRead(parts.name)) return ALLOW;
+  if (parts === null || !isTrackerTool(parts.server, parts.name)) return ALLOW;
+  const linear = isLinearServer(parts.server);
+  if (linear ? linearClass(parts.name) === "read" : isTrackerRead(parts.name)) return ALLOW;
   if (role === "child") return deny(`${R_CHILD_TRACKER} ${refused(toolName)}`);
   const input = toolInput !== null && typeof toolInput === "object" ? (toolInput as Record<string, unknown>) : {};
+  if (linear) return decideManagerLinear({ own, learned, server: parts.server, toolName, input }, parts.name);
   return decideManagerMcp(own, toolName, parts.name, input);
 }
 
@@ -821,8 +971,8 @@ function decideMcp(role: "manager" | "child", own: OwnTicket | null, toolName: s
  * either name, is denied; a Bash command that could reach the tracker must be
  * one plain command in an allowed form (`decideBash`); tracker MCP writes are
  * denied for a child and allowed for a manager only as a new comment or reply,
- * an attachment or a state and assignee update on its own ticket. Every other
- * call passes.
+ * an attachment or a state and assignee update on its own ticket, or a comment
+ * on its Linear sub-issue. Every other call passes.
  */
 export function decide(input: GuardInput): GuardDecision {
   const { role, own, toolName, toolInput } = input;
@@ -832,6 +982,6 @@ export function decide(input: GuardInput): GuardDecision {
     return name !== null && START_TICKET.has(name) ? deny(R_LAUNCH) : ALLOW;
   }
   if (toolName === "Bash") return decideBash(role, own, toolInput);
-  if (toolName.startsWith("mcp__")) return decideMcp(role, own, toolName, toolInput);
+  if (toolName.startsWith("mcp__")) return decideMcp(role, own, toolName, toolInput, input.learned ?? null);
   return ALLOW;
 }

@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync, existsSync, utimesSync, rmSync, openSync, closeSync, fstatSync, statSync, mkdirSync, readdirSync, symlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, utimesSync, rmSync, openSync, closeSync, fstatSync, statSync, mkdirSync, readdirSync, symlinkSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
   readRecord, readIdentity, readProgress, ownedKey, aliasKey, writableKey, readClaim,
   bindSession, updateProgress, writeClaim, fillTicket, prune, ownPid, identityLive,
   claudeConfigDirOf, pruneNow, liveHolders, takeHold, holdLockPath, identityLiveIn, productOf, type BindInput,
+  withLock, updateJson, updateJsonLocked, LockBusy, DamagedFile, HOOK_LOCK_WAIT_MS, CLI_LOCK_WAIT_MS, BIND_LOCK_WAIT_MS,
 } from "./record-store";
+import { spawnWriter, storePrelude, waitForMarker, whileLockHeld } from "./lock-process-testdata";
+import { parseTrackerIds, trackerIdsPath, readTrackerIds } from "./tracker-ids";
 import { parseRecord, renderTasksTable, type OrchestratorIdentity } from "./state-core";
 import { sandbox, actualStart, ancestor, runBun, spawnBun, spawnEval, collect, script, type Sandbox } from "./process-testdata";
 import { identity, progress, claim, NOW, START, LATER_START, MANAGER, CHILD, SELF, PRODUCT, taskRows } from "../../tests/testdata";
@@ -50,7 +53,7 @@ test("[REQ-433] TEST-2901 prune distinguishes owned panes, orphan panes, old tmp
   for (const [path, age] of [[temp, hour + 1000], [oldPrompt, day + 1000], [config, 10 * day], [freshTemp, hour - 1000], [freshPrompt, day - 1000]] as const)
     utimesSync(path, new Date(now - age), new Date(now - age));
   const r = prune(s.ctx, { days: 7, now });
-  expect(r).toEqual({ records: [], aliases: [], claims: [], temps: ["panes/orphan.tmp"], panes: ["l-000000000099"], prompts: ["old.txt"] });
+  expect(r).toEqual({ records: [], aliases: [], claims: [], temps: ["panes/orphan.tmp"], panes: ["l-000000000099"], prompts: ["old.txt"], sidecars: [] });
   for (const path of [keep, freshTemp, freshPrompt, config]) expect(readFileSync(path, "utf8")).toBe("original");
   for (const path of [orphan, temp, oldPrompt]) expect(existsSync(path)).toBe(false);
 });
@@ -395,7 +398,7 @@ describe("atomic storage and command protocol [R1.4, R1.8; §6 Store]", () => {
     writeFileSync(oldTemp, "partial"); writeFileSync(newTemp, "partial");
     utimesSync(oldTemp, new Date(now - 3600_001), new Date(now - 3600_001));
     const r = prune(s.ctx, { days: 7, now });
-    expect(r).toEqual({ records: [CHILD], aliases: ["dead0001", "old00001"], claims: ["l-oldclaim1"], temps: ["progress/old.tmp"], panes: [], prompts: [] });
+    expect(r).toEqual({ records: [CHILD], aliases: ["dead0001", "old00001"], claims: ["l-oldclaim1"], temps: ["progress/old.tmp"], panes: [], prompts: [], sidecars: [] });
     expect(existsSync(idPath(s))).toBe(true);
     expect(existsSync(progPath(s))).toBe(true);
     expect(existsSync(idPath(s, CHILD))).toBe(false);
@@ -481,7 +484,7 @@ describe("atomic storage and command protocol [R1.4, R1.8; §6 Store]", () => {
     expect(snapshot()).toEqual(before);
     expect(dry).toEqual({
       records: [CHILD], aliases: ["dead0001", "old00001", "orphan01"], claims: ["l-oldclaim1"],
-      temps: ["progress/old.tmp"], panes: [CHILD], prompts: ["old.txt"],
+      temps: ["progress/old.tmp"], panes: [CHILD], prompts: ["old.txt"], sidecars: [],
     });
     expect(prune(s.ctx, { days: 7, now, live: () => false })).toEqual(dry);
     expect(snapshot()).not.toEqual(before);
@@ -530,8 +533,7 @@ describe("atomic storage and command protocol [R1.4, R1.8; §6 Store]", () => {
     r = await runBun(s, "scripts/orch-state.ts", ["register", "--role", "triage"], "", { CLAUDE_CODE_SESSION_ID: SELF });
     expect(r.code).toBe(1);
     expect(r.stdout + r.stderr).toMatch(/already manager|role does not change/i);
-    const before = readIdentity(s.ctx, MANAGER)!;
-    expect(fillTicket(s.ctx, before, { id: "DEMO-8", url: null }, NOW + 100).ticket).toEqual({ id: "DEMO-7", url: null });
+    expect(fillTicket(s.ctx, MANAGER, { id: "DEMO-8", url: null }, NOW + 100, HOOK_LOCK_WAIT_MS).ticket).toEqual({ id: "DEMO-7", url: null });
     const table = renderTasksTable(taskRows());
     r = await runBun(s, "scripts/orch-state.ts", ["tasks"], table, { CLAUDE_CODE_SESSION_ID: "unowned1" });
     expect(r.code).toBe(3);
@@ -906,4 +908,449 @@ describe("exclusive holds", () => {
       expect(readFileSync(progPath(s, CHILD), "utf8")).toBe(theirs);
     });
   });
+});
+
+for (const file of ["progress", "tracker-ids"] as const) {
+  for (const control of [false, true]) {
+    test(`[REQ-911] ${file}: ${control ? "different locks lose B's write" : "the record lock preserves both writes"}`, async () => {
+      const s = space();
+      const afterRead = join(s.root, "a-read"), release = join(s.root, "a-release"), bStarted = join(s.root, "b-started");
+      const makeSource = (writer: "A" | "B") => {
+        const op = { op: "hold", what: writer };
+        const lock = control ? "control-" + writer : "rec-" + MANAGER;
+        return storePrelude(s) + `
+          import { applyOp, parseProgress } from ${JSON.stringify(script("scripts/lib/state-core.ts"))};
+          import { learn, parseTrackerIds, trackerIdsPath } from ${JSON.stringify(script("scripts/lib/tracker-ids.ts"))};
+          const key = ${JSON.stringify(MANAGER)};
+          const now = ${NOW + (writer === "A" ? 1 : 2)};
+          const steps = ${writer === "A"
+            ? `{ afterRead: () => { mark(${JSON.stringify(afterRead)}); wait(${JSON.stringify(release)}); } }`
+            : "{}"};
+          const op = ${JSON.stringify(op)};
+          const lock = ${JSON.stringify(lock)};
+          ${writer === "B" ? `mark(${JSON.stringify(bStarted)});` : ""}
+          ${file === "progress" && !control ? "store.updateProgress(ctx, key, op, now, steps);" : file === "progress" ? `
+            store.updateJson(ctx, 5000, {
+              lock, path: store.progressPath(ctx, key), damaged: "replace",
+              read: text => parseProgress(text, key),
+              change: before => applyOp(before, op, now),
+            }, steps);
+          ` : `
+            const issue = ${JSON.stringify(writer === "A" ? "DEMO-7" : "DEMO-8")};
+            const uuid = ${JSON.stringify(writer === "A" ? "11111111-1111-4111-8111-111111111111" : "22222222-2222-4222-8222-222222222222")};
+            store.updateJson(ctx, 5000, {
+              lock, path: trackerIdsPath(ctx, key), damaged: "replace",
+              read: text => parseTrackerIds(text, key),
+              change: before => learn(before, "linear-server", [{ key: issue, uuid, parent: null, subIssues: null }], [issue], now),
+            }, steps);
+          `}
+        `;
+      };
+      const stored = () => file === "progress"
+        ? readProgress(s.ctx, MANAGER).holds.map(h => h.what).sort()
+        : Object.keys(readTrackerIds(s.ctx, MANAGER).servers["linear-server"] ?? {}).sort();
+      const expected = file === "progress" ? ["A", "B"] : ["DEMO-7", "DEMO-8"];
+      const a = spawnWriter(s, makeSource("A"));
+      let b: ReturnType<typeof spawnWriter> | undefined;
+      try {
+        await waitForMarker(afterRead);
+        b = spawnWriter(s, makeSource("B"));
+        await waitForMarker(bStarted);
+        if (control) {
+          const done = await b.result;
+          expect(done.stderr).toBe("");
+          expect(done.code).toBe(0);
+          expect(stored()).toEqual([expected[1]!]);
+        } else {
+          const early = await Promise.race([b.result, Bun.sleep(300).then(() => null)]);
+          expect(early).toBeNull();
+          expect(stored()).toEqual([]);
+        }
+        writeFileSync(release, "");
+        for (const result of await Promise.all([a.result, b.result])) {
+          expect(result.stderr).toBe("");
+          expect(result.code).toBe(0);
+        }
+        expect(stored()).toEqual(control ? [expected[0]!] : expected);
+        if (file === "progress") expect(readProgress(s.ctx, MANAGER).rev).toBe(control ? 1 : 2);
+      } finally {
+        await Promise.all([a.stop(), b?.stop()]);
+      }
+    }, 18_000);
+  }
+}
+
+test("[REQ-912] bind waits for a concurrent ticket fill and keeps the ticket while refreshing cwd", async () => {
+  const s = space();
+  s.identity(identity({ ticket: null, cwd: s.root, pid: null, procStart: null }));
+  s.alias(SELF, MANAGER);
+  const ready = join(s.root, "fill-read"), release = join(s.root, "fill-release"), missed = join(s.root, "bind-busy");
+  const cwd = join(s.root, "new-cwd");
+  mkdirSync(cwd);
+  const ticket = { id: "DEMO-7", url: null };
+  const a = spawnWriter(s, storePrelude(s) + `
+    store.fillTicket(ctx, ${JSON.stringify(MANAGER)}, ${JSON.stringify(ticket)}, ${NOW}, 5000, {
+      afterRead: () => { mark(${JSON.stringify(ready)}); wait(${JSON.stringify(release)}); },
+    });
+  `);
+  let b: ReturnType<typeof spawnWriter> | undefined;
+  try {
+    await waitForMarker(ready);
+    b = spawnWriter(s, storePrelude(s) + `
+      const bind = ${JSON.stringify(input(s, { cwd, now: NOW + 1, waitMs: 0 }))};
+      try {
+        store.bindSession(ctx, bind);
+        throw new Error("bind did not respect a busy record lock");
+      } catch (err) {
+        if (!(err instanceof store.LockBusy)) throw err;
+        mark(${JSON.stringify(missed)});
+      }
+      const result = store.bindSession(ctx, { ...bind, waitMs: 5000 });
+      if (!result.ok) throw new Error(JSON.stringify(result));
+    `);
+    await waitForMarker(missed);
+    expect(await Promise.race([b.result, Bun.sleep(300).then(() => null)])).toBeNull();
+    expect(readIdentity(s.ctx, MANAGER)?.ticket).toBeNull();
+    writeFileSync(release, "");
+    for (const result of await Promise.all([a.result, b.result])) {
+      expect(result.stderr).toBe("");
+      expect(result.code).toBe(0);
+    }
+    expect(readIdentity(s.ctx, MANAGER)).toMatchObject({ sessionId: SELF, ticket, cwd });
+  } finally {
+    await Promise.all([a.stop(), b?.stop()]);
+  }
+}, 18_000);
+
+test("[REQ-913] a nested take throws before waiting and outer failure releases the lock", () => {
+  expect([CLI_LOCK_WAIT_MS, HOOK_LOCK_WAIT_MS]).toEqual([5000, 1000]);
+  const s = space(), name = "rec-" + MANAGER;
+  const failure = new Error("operation failed");
+  expect(() => withLock(s.ctx, name, 0, () => {
+    const start = performance.now();
+    expect(() => withLock(s.ctx, name, 700, () => expect.unreachable())).toThrow("nested lock " + name);
+    expect(performance.now() - start).toBeLessThan(650);
+    throw failure;
+  })).toThrow(failure.message);
+  expect(withLock(s.ctx, name, 0, () => "available")).toBe("available");
+});
+
+test("[REQ-913] JSON writer rejects missing lock ownership and does not write an unchanged value", () => {
+  const s = space(), path = join(s.root, "unchanged.json"), lock = "rec-" + MANAGER;
+  writeFileSync(path, '{ "present": true }\n');
+  const f = { path, lock, damaged: "refuse" as const, read: (text: string | null) => JSON.parse(text!), change: (v: unknown) => v };
+  expect(() => updateJsonLocked(s.ctx, f)).toThrow("lock " + lock + " is not held");
+  expect(updateJson(s.ctx, 0, f)).toEqual({ present: true });
+  expect(readFileSync(path, "utf8")).toBe('{ "present": true }\n');
+});
+
+for (const kind of ["progress", "tracker-ids", "refuse"] as const) {
+  test(`[REQ-914] damaged ${kind} preserves its original bytes`, () => {
+    const s = space();
+    const path = kind === "progress" ? progPath(s) : trackerIdsPath(s.ctx, MANAGER);
+    const dir = join(path, ".."), name = MANAGER + ".json";
+    mkdirSync(dir, { recursive: true });
+    const original = "{broken\n";
+    writeFileSync(path, original);
+    const f = {
+      path, lock: "rec-" + MANAGER, damaged: kind === "refuse" ? "refuse" as const : "replace" as const,
+      read: (text: string | null) => parseTrackerIds(text, MANAGER),
+      change: () => ({ schema: 1 as const, key: MANAGER, servers: { "linear-server": {
+        "DEMO-7": { uuid: "11111111-1111-4111-8111-111111111111", parent: null, at: NOW },
+      } } }),
+    };
+    if (kind === "refuse") {
+      expect(() => updateJson(s.ctx, 0, f)).toThrow(DamagedFile);
+      expect(() => updateJson(s.ctx, 0, f)).toThrow("is damaged; nothing was changed");
+      expect(readFileSync(path, "utf8")).toBe(original);
+      expect(readdirSync(dir)).toEqual([name]);
+    } else {
+      if (kind === "progress") {
+        updateProgress(s.ctx, MANAGER, { op: "block", reason: "Waiting" }, NOW);
+        expect(readProgress(s.ctx, MANAGER)).toMatchObject({ schema: 1, rev: 1, blocked: { reason: "Waiting" } });
+      } else {
+        updateJson(s.ctx, 0, f);
+        expect(readTrackerIds(s.ctx, MANAGER)).toEqual(f.change());
+      }
+      const saved = readdirSync(dir).filter(file => file.startsWith(name + ".damaged."));
+      expect(saved).toEqual([expect.stringMatching(/\.damaged\.\d+$/)]);
+      expect(readFileSync(join(dir, saved[0]!), "utf8")).toBe(original);
+    }
+  });
+}
+
+test("[REQ-914] a launch claim never overwrites a damaged identity", () => {
+  const s = space(), original = "{damaged identity";
+  writeFileSync(idPath(s), original);
+  s.claim(claim());
+  expect(bindSession(s.ctx, input(s, { claimId: MANAGER }))).toEqual({ ok: false, reason: "unbound", why: "record-exists" });
+  expect(readFileSync(idPath(s), "utf8")).toBe(original);
+  expect(ownedKey(s.ctx, SELF)).toBeNull();
+});
+
+test("[REQ-918] prune keeps a locked record and removes only orphan sidecars and old deliveries", async () => {
+  const s = space(), now = Date.now(), day = 24 * 3_600_000;
+  s.identity(identity({ updatedAt: now - 10 * day, pid: null, procStart: null, cwd: s.root }));
+  const insert = (dir: string, name: string) => {
+    mkdirSync(join(s.ctx.stateDir, dir), { recursive: true });
+    const path = join(s.ctx.stateDir, dir, name);
+    writeFileSync(path, "keep or remove");
+    return path;
+  };
+  const orphan = CHILD + ".json", preserved = MANAGER + ".json";
+  const retained = insert("tracker-ids", preserved);
+  const orphanIds = insert("tracker-ids", orphan);
+  const orphanDamage = insert("tracker-ids", orphan + ".damaged.1");
+  const orphanProgress = insert("progress", orphan);
+  const old = insert("deliveries", "old.json"), fresh = insert("deliveries", "fresh.json");
+  utimesSync(old, new Date(now - day - 1000), new Date(now - day - 1000));
+  utimesSync(fresh, new Date(now - day + 1000), new Date(now - day + 1000));
+  const result = await whileLockHeld(s, "rec-" + MANAGER, async () => {
+    expect(() => withLock(s.ctx, "rec-" + MANAGER, 0, () => expect.unreachable())).toThrow(LockBusy);
+    return prune(s.ctx, { days: 7, now, live: () => false });
+  });
+  expect(result.records).toEqual([]);
+  expect(result.sidecars).toEqual(["deliveries/old.json", "progress/" + orphan, "tracker-ids/" + orphan, "tracker-ids/" + orphan + ".damaged.1"]);
+  for (const path of [retained, fresh, idPath(s)]) expect(existsSync(path)).toBe(true);
+  for (const path of [orphanIds, orphanDamage, orphanProgress, old]) expect(existsSync(path)).toBe(false);
+}, 15_000);
+
+test("[REQ-928] the unbound hook lock wait constant is 2 s", () => {
+  expect<number>(BIND_LOCK_WAIT_MS).toBe(2000);
+});
+
+test("[REQ-928] a claim derives the cwd product before even a zero-wait busy lock attempt", async () => {
+  const s = space();
+  const c = claim({ product: s.root });
+  s.claim(c);
+  const git = join(s.bin, "git");
+  const marker = join(s.root, "git-read");
+  rmSync(git, { force: true });
+  writeFileSync(git, "#!" + process.execPath + " --no-env-file\n" +
+    'import { writeFileSync } from "node:fs";\n' +
+    'writeFileSync(process.env.QA_GIT_MARKER, process.argv.slice(2).join(" "));\n' +
+    'process.exit(1);\n');
+  chmodSync(git, 0o755);
+  const params = input(s, { claimId: c.key, waitMs: 0 });
+
+  await whileLockHeld(s, "rec-" + c.key, async () => {
+    const result = await collect(spawnEval(s, storePrelude(s) + `
+      try {
+        store.bindSession(ctx, ${JSON.stringify(params)});
+        throw new Error("bind unexpectedly returned");
+      } catch (error) {
+        if (!(error instanceof store.LockBusy)) throw error;
+      }
+    `, { QA_GIT_MARKER: marker }), "");
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+    expect(readFileSync(marker, "utf8")).toContain("rev-parse");
+    expect(readIdentity(s.ctx, c.key)).toBeNull();
+  });
+}, 15_000);
+
+test("[REQ-928] register reads product before locking and shares one wait budget with the retry", async () => {
+  const s = space();
+  const newKey = "s-" + SELF;
+  const other = identity({ key: CHILD, sessionId: "old00001", pid: null, procStart: null });
+  s.identity(other);
+  const selected = join(s.root, "product-read");
+  const firstReady = join(s.root, "register-lock-ready");
+  const first = spawnWriter(s, storePrelude(s) + `
+    store.withLock(ctx, ${JSON.stringify("rec-" + newKey)}, 0, () => {
+      mark(${JSON.stringify(firstReady)});
+      wait(${JSON.stringify(selected)});
+      Bun.sleepSync(1100);
+    });
+  `);
+  try {
+    await waitForMarker(firstReady);
+    await whileLockHeld(s, "rec-" + CHILD, async () => {
+      const writer = spawnWriter(s, storePrelude(s) + `
+        const started = performance.now();
+        try {
+          store.bindSession(ctx, {
+            ...${JSON.stringify(input(s, { waitMs: 1800 }))},
+            register: { role: "manager", name: null, ticket: null, product: () => {
+              mark(${JSON.stringify(selected)});
+              return ${JSON.stringify(s.root)};
+            } },
+          });
+          throw new Error("bind unexpectedly returned");
+        } catch (error) {
+          if (!(error instanceof store.LockBusy)) throw error;
+          console.log(performance.now() - started);
+        }
+      `);
+      try {
+        await waitForMarker(selected, 900);
+        s.alias(SELF, CHILD);
+        const firstExit = await first.result;
+        const result = await writer.result;
+        expect(firstExit.code).toBe(0);
+        expect(result.stderr).toBe("");
+        expect(result.code).toBe(0);
+        const elapsed = Number(result.stdout.trim());
+        expect(elapsed).toBeGreaterThanOrEqual(1725);
+        expect(elapsed).toBeLessThan(2400);
+        expect(readIdentity(s.ctx, newKey)).toBeNull();
+        expect(readIdentity(s.ctx, CHILD)?.sessionId).toBe(other.sessionId);
+        expect(ownedKey(s.ctx, SELF)).toBeNull();
+      } finally { await writer.stop(); }
+    });
+    const resumed = bindSession(s.ctx, input(s, { waitMs: 0 }));
+    expect(resumed).toMatchObject({ ok: true, key: CHILD, route: "resume" });
+  } finally { await first.stop(); }
+}, 18_000);
+
+for (const busy of [true, false]) {
+  test(`[REQ-935] a product lookup that uses up the bind wait still tries a ${busy ? "busy" : "free"} lock once`, async () => {
+    const s = space();
+    const key = "s-" + SELF;
+    const waitMs = 1000;
+    let lookupEnded: number | undefined;
+    const bind = () => bindSession(s.ctx, input(s, {
+      waitMs,
+      register: { role: "manager", name: null, ticket: null, product: () => {
+        Bun.sleepSync(waitMs + 100);
+        lookupEnded = performance.now();
+        return s.root;
+      } },
+    }));
+
+    if (busy) {
+      await whileLockHeld(s, "rec-" + key, async () => {
+        expect(bind).toThrow(LockBusy);
+        const returned = performance.now();
+
+        expect(lookupEnded).toBeDefined();
+        // Allow overhead for the lock attempt, not a fresh 1 s wait.
+        expect(returned - (lookupEnded ?? 0)).toBeLessThan(waitMs / 2);
+        expect(readIdentity(s.ctx, key)).toBeNull();
+        expect(ownedKey(s.ctx, SELF)).toBeNull();
+      });
+    } else {
+      expect(bind()).toMatchObject({ ok: true, key, route: "new" });
+      expect(lookupEnded).toBeDefined();
+      expect(readIdentity(s.ctx, key)?.product).toBe(s.root);
+      expect(ownedKey(s.ctx, SELF)).toBe(key);
+    }
+  }, 15_000);
+}
+
+for (const useLiveNow of [true, false]) {
+  test(`[REQ-929] prune keeps a record that becomes live at the locked recheck via ${useLiveNow ? "liveNow" : "live"}`, () => {
+    const s = space();
+    const now = Date.now(), old = now - 9 * 24 * 3600_000;
+    s.identity(identity({ pid: null, procStart: null, updatedAt: old }));
+    s.alias(SELF, MANAGER);
+    const lock = "rec-" + MANAGER;
+    let sawLockedRecheck = false;
+    const liveAtRecheck = () => {
+      try {
+        return withLock(s.ctx, lock, 0, () => false);
+      } catch (err) {
+        if (!(err instanceof Error) || !err.message.includes("nested lock " + lock)) throw err;
+        sawLockedRecheck = true;
+        return true;
+      }
+    };
+
+    const result = prune(s.ctx, {
+      days: 7, now, ...(useLiveNow ? { live: () => false, liveNow: liveAtRecheck } : { live: liveAtRecheck }),
+    });
+
+    expect(sawLockedRecheck).toBe(true);
+    expect(result.records).toEqual([]);
+    expect(result.aliases).toEqual([]);
+    expect(ownedKey(s.ctx, SELF)).toBe(MANAGER);
+  });
+}
+
+test("[REQ-930] an old orphan alias survives a busy record lock while an invalid-key alias ages out", async () => {
+  const s = space(), now = Date.now(), old = new Date(now - 3601_000);
+  const alias = (id: string) => join(s.ctx.stateDir, "by-session", id);
+  s.alias("orphan01", MANAGER);
+  s.alias("garbage1", "../invalid");
+  for (const id of ["orphan01", "garbage1"]) utimesSync(alias(id), old, old);
+
+  await whileLockHeld(s, "rec-" + MANAGER, async () => {
+    expect(prune(s.ctx, { days: 7, now }).aliases).toEqual(["garbage1"]);
+    expect(aliasKey(s.ctx, "orphan01")).toBe(MANAGER);
+    expect(existsSync(alias("garbage1"))).toBe(false);
+  });
+  expect(prune(s.ctx, { days: 7, now }).aliases).toEqual(["orphan01"]);
+  expect(existsSync(alias("orphan01"))).toBe(false);
+}, 15_000);
+
+test("[REQ-930] prune preserves sidecars and aliases once a previously deleted record exists again", () => {
+  const s = space(), now = Date.now(), old = now - 9 * 24 * 3600_000;
+  const records = [
+    identity({ key: MANAGER, sessionId: SELF, pid: null, procStart: null, updatedAt: old }),
+    identity({ key: CHILD, sessionId: "child001", pid: null, procStart: null, updatedAt: old }),
+  ];
+  for (const record of records) {
+    s.identity(record);
+    s.alias(record.sessionId, record.key);
+    mkdirSync(join(s.ctx.stateDir, "tracker-ids"), { recursive: true });
+    writeFileSync(trackerIdsPath(s.ctx, record.key), JSON.stringify({ schema: 1, key: record.key, servers: {} }));
+  }
+  const rebound: OrchestratorIdentity[] = [];
+
+  prune(s.ctx, { days: 7, now, live: () => false, liveNow: current => {
+    const other = records.find(record => record.key !== current.key && !existsSync(idPath(s, record.key)));
+    if (other) {
+      rebound.push(other);
+      s.identity({ ...other, updatedAt: now });
+      s.alias(other.sessionId, other.key);
+      writeFileSync(trackerIdsPath(s.ctx, other.key), JSON.stringify({ schema: 1, key: other.key, servers: {} }));
+      const aliasAge = new Date(now - 3601_000);
+      utimesSync(join(s.ctx.stateDir, "by-session", other.sessionId), aliasAge, aliasAge);
+    }
+    return false;
+  } });
+
+  expect(rebound).toHaveLength(1);
+  const restored = rebound[0]!;
+  expect(ownedKey(s.ctx, restored.sessionId)).toBe(restored.key);
+  expect(existsSync(trackerIdsPath(s.ctx, restored.key))).toBe(true);
+});
+
+test("[REQ-930] an old alias retargeted to a kept record survives deletion of its former record", () => {
+  const s = space(), now = Date.now(), old = now - 9 * 24 * 3600_000;
+  s.identity(identity({ pid: null, procStart: null, updatedAt: old }));
+  s.identity(identity({ key: CHILD, sessionId: "child001", pid: null, procStart: null, updatedAt: now }));
+  const path = join(s.ctx.stateDir, "by-session", SELF);
+  const date = new Date(old);
+  s.alias(SELF, MANAGER);
+  utimesSync(path, date, date);
+
+  const result = prune(s.ctx, {
+    days: 7, now, live: () => false,
+    liveNow: () => {
+      s.alias(SELF, CHILD);
+      utimesSync(path, date, date);
+      return false;
+    },
+  });
+
+  expect(result.records).toEqual([MANAGER]);
+  expect(result.aliases).toEqual([]);
+  expect(aliasKey(s.ctx, SELF)).toBe(CHILD);
+});
+
+test("[REQ-931] a dry prune reports aliases and tracker IDs beside a record it would delete", () => {
+  const s = space(), now = Date.now(), old = now - 9 * 24 * 3600_000;
+  s.identity(identity({ pid: null, procStart: null, updatedAt: old }));
+  s.alias(SELF, MANAGER);
+  mkdirSync(join(s.ctx.stateDir, "tracker-ids"), { recursive: true });
+  writeFileSync(trackerIdsPath(s.ctx, MANAGER), JSON.stringify({ schema: 1, key: MANAGER, servers: {} }));
+  const before = stateListing(s.ctx.stateDir);
+
+  const result = prune(s.ctx, { days: 7, now, live: () => false, dryRun: true });
+
+  expect(result.records).toEqual([MANAGER]);
+  expect(result.aliases).toEqual([SELF]);
+  expect(result.sidecars).toEqual([`tracker-ids/${MANAGER}.json`]);
+  expect(stateListing(s.ctx.stateDir)).toEqual(before);
 });

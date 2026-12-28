@@ -5,6 +5,7 @@ import { sandbox, runBun, spawnBun, collect, ancestor, type Sandbox } from "../s
 import { readIdentity, readRecord, ownedKey } from "../scripts/lib/record-store";
 import { CLEANUP_INTERVAL_MS, cleanupArgv, cleanupStampPath, maybeSpawnCleanup } from "../scripts/lib/cleanup-spawn";
 import { cleanupLockPath } from "../scripts/lib/cleanup";
+import { whileLockHeld } from "../scripts/lib/lock-process-testdata";
 import { identity, progress, claim, taskRows, SELF, MANAGER, CHILD } from "../tests/testdata";
 
 const spaces: Sandbox[] = [];
@@ -251,12 +252,112 @@ describe("hook failures and deadlines [R3.4; §4.3, §4.5]", () => {
       expect(readdirSync(join(s.ctx.stateDir, "sessions"))).toEqual([]);
     });
   }
-  test("[REQ-4, REQ-10, REQ-16] TEST-806 identity write failure is swallowed, not turned into a hook error or progress rewrite", async () => {
+  test("[REQ-938] a failed identity write reports no role, exits zero and leaves progress alone", async () => {
     const s = space();
-    s.claim(claim());
-    rmSync(join(s.ctx.stateDir, "sessions"), { recursive: true });
-    writeFileSync(join(s.ctx.stateDir, "sessions"), "not a directory");
-    expect(await runBun(s, "hooks/session-record.ts", [], start(s), { ORCHESTRATOR_CLAIM: MANAGER })).toEqual({ code: 0, stdout: "", stderr: "" });
-    expect(readdirSync(join(s.ctx.stateDir, "progress"))).toEqual([]);
-  });
+    s.claim(claim({ product: s.root }));
+    const sessions = join(s.ctx.stateDir, "sessions");
+    rmSync(sessions, { recursive: true });
+    writeFileSync(sessions, "not a directory");
+    const a = await ancestor(s, SELF);
+    try {
+      const result = await a.run("hooks/session-record.ts", [], start(s), { ORCHESTRATOR_CLAIM: MANAGER });
+
+      expectNoRoleAfterFailedBind(result);
+      expect(readFileSync(sessions, "utf8")).toBe("not a directory");
+      expect(ownedKey(s.ctx, SELF)).toBeNull();
+      expect(readdirSync(join(s.ctx.stateDir, "progress"))).toEqual([]);
+    } finally { await a.stop(); }
+  }, 15_000);
 });
+
+const failedBindContext = "Orchestrator: this session has no orchestrator role yet, because its record could not be written when the session started. Run its role skill again (/orchestrator:triage, /orchestrator:manager or /orchestrator:child) before any tracker call.";
+
+function expectNoRoleAfterFailedBind(result: Awaited<ReturnType<typeof runBun>>) {
+  expect(result.code).toBe(0);
+  expect(JSON.parse(result.stdout).hookSpecificOutput).toEqual({
+    hookEventName: "SessionStart", additionalContext: failedBindContext,
+  });
+}
+
+test("[REQ-938] SessionStart reports no role when the claimed record already exists but is unreadable", async () => {
+  const s = space();
+  s.claim(claim({ product: s.root }));
+  const path = join(s.ctx.stateDir, "sessions", MANAGER + ".json");
+  const damaged = "{damaged identity";
+  writeFileSync(path, damaged);
+
+  const result = await runBun(s, "hooks/session-record.ts", [], start(s), { ORCHESTRATOR_CLAIM: MANAGER });
+
+  expectNoRoleAfterFailedBind(result);
+  expect(readFileSync(path, "utf8")).toBe(damaged);
+  expect(ownedKey(s.ctx, SELF)).toBeNull();
+});
+
+test("[REQ-938] SessionStart does not report a failed write for a missing launch claim", async () => {
+  const s = space();
+
+  const result = await runBun(s, "hooks/session-record.ts", [], start(s), { ORCHESTRATOR_CLAIM: MANAGER });
+
+  expect(result.code).toBe(0);
+  expect(result.stdout).not.toContain("this session has no orchestrator role yet");
+  expect(ownedKey(s.ctx, SELF)).toBeNull();
+});
+
+function expectBusyUnbound(result: Awaited<ReturnType<typeof runBun>>) {
+  expectNoRoleAfterFailedBind(result);
+  expect(result.stderr).toMatch(/busy|lock|being written/i);
+}
+
+for (const ownsRecord of [true, false]) {
+  const waitMs = ownsRecord ? 1000 : 2000;
+  test(`[REQ-932] SessionStart waits up to ${waitMs} ms and reports a busy ${ownsRecord ? "owned" : "unbound"} record`, async () => {
+    const s = space();
+    const path = join(s.ctx.stateDir, "sessions", MANAGER + ".json");
+    if (ownsRecord) {
+      s.identity(identity({ pid: null, procStart: null }));
+      s.alias(SELF, MANAGER);
+      s.progress(progress({ blocked: { reason: "select the staging region", since: Date.now() - 5000 } }));
+    } else {
+      s.claim(claim({ product: s.root }));
+    }
+    const before = ownsRecord ? readFileSync(path, "utf8") : null;
+
+    await whileLockHeld(s, "rec-" + MANAGER, async () => {
+      const started = performance.now();
+      const result = await runBun(s, "hooks/session-record.ts", [], start(s),
+        ownsRecord ? {} : { ORCHESTRATOR_CLAIM: MANAGER });
+      const elapsed = performance.now() - started;
+      // Allow for polling and the cost of spawning the hook, not another lock wait.
+      expect(elapsed).toBeGreaterThanOrEqual(waitMs - 75);
+      expect(elapsed).toBeLessThan(waitMs + 400);
+
+      if (ownsRecord) {
+        expect(result.code).toBe(0);
+        const brief = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+        expect(brief).toContain("Orchestrator panel");
+        expect(brief).toContain("select the staging region");
+        expect(readFileSync(path, "utf8")).toBe(before);
+      } else {
+        expectBusyUnbound(result);
+        expect(existsSync(path)).toBe(false);
+        expect(ownedKey(s.ctx, SELF)).toBeNull();
+      }
+    });
+  }, 15_000);
+}
+
+test("[REQ-932] a late SessionStart input leaves less than the full lock wait before the 2.5 s deadline", async () => {
+  const s = space();
+  s.claim(claim({ product: s.root }));
+
+  await whileLockHeld(s, "rec-" + MANAGER, async () => {
+    const started = performance.now();
+    const child = spawnBun(s, "hooks/session-record.ts", [], { ORCHESTRATOR_CLAIM: MANAGER });
+    await Bun.sleep(1250);
+    const result = await collect(child, start(s));
+    // The clock includes child startup; a fresh 2 s wait after input takes at least 3.25 s.
+    expect(performance.now() - started).toBeLessThan(2800);
+    expectBusyUnbound(result);
+    expect(ownedKey(s.ctx, SELF)).toBeNull();
+  });
+}, 15_000);

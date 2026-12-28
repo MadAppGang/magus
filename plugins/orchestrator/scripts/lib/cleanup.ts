@@ -18,8 +18,9 @@
 //   decision rests on is read again with the same inspection: processes, open
 //   directories, the worktree list (HEAD, branch, lock, nested worktrees), the
 //   status with ignored files, and the records inside.
-// - A record is removed only while it is unchanged since the run read it and
-//   its session is not live by a process list read again for that phase.
+// - A record is removed only under its lock, while it is unchanged since the run
+//   read it and its session is not live by a process list read again for that
+//   phase.
 // - A branch is deleted only when the merge was proven, never the default
 //   branch or one another worktree has checked out, and only when it still
 //   points at the proven commit (`update-ref -d <ref> <sha>`).
@@ -54,19 +55,27 @@ import { cleanupDue, cleanupLogPath, cleanupStampPath } from "./cleanup-spawn.ts
 import {
   type PruneResult,
   type StoreContext,
+  HOOK_LOCK_WAIT_MS,
+  LockBusy,
   aliasPath,
   freeLock,
   identityLiveIn,
   identityPath,
   listIdentities,
+  panesLock,
   progressPath,
   prune,
   readIdentity,
   readProgress,
+  recordLock,
+  removeAlias,
+  sameIdentity,
   tryLock,
+  withLock,
   writeAtomic,
 } from "./record-store.ts";
 import { type OrchestratorIdentity, type OrchestratorRecord, ancestorsOf, familyRootLookup, inScope, mergeRecord, parentLookup, parseIdentity, parseLstart, parsePsStarts, psAllArgv, sameProcess } from "./state-core.ts";
+import { trackerIdsPath } from "./tracker-ids.ts";
 import { lockPathFor, mainCheckoutFromCommonDir } from "./window.ts";
 
 export { freeLock, tryLock } from "./record-store.ts";
@@ -100,7 +109,8 @@ export type CleanupDeps = {
   log: (line: string) => void;
 };
 
-export type CleanupItem = { action: CleanupAction; kind: CleanupKind; target: string; why: string };
+/** `sidecar` is a file `prune` took that was kept beside a record, or for one delivery. */
+export type CleanupItem = { action: CleanupAction; kind: CleanupKind | "sidecar"; target: string; why: string };
 
 export type CleanupReport = { status: "ran" | "busy" | "not-due"; dryRun: boolean; items: CleanupItem[] };
 
@@ -200,31 +210,41 @@ export type RecordRemoval =
   | { kind: "changed"; why: string }
   | { kind: "failed"; why: string };
 
-function sameIdentity(a: OrchestratorIdentity | null, b: OrchestratorIdentity): boolean {
-  return a !== null && JSON.stringify(a) === JSON.stringify(b);
-}
-
 function errText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
 /**
  * Removes a record whole, only while it is still the one the caller read:
- * identity, progress, pane list and every alias naming its key (the current
- * session id and the previous ones).
+ * identity, progress, tracker ids, pane list and every alias naming its key
+ * (the current session id and the previous ones).
  *
- * The identity is first moved aside (renamed to a `.tmp` name `prune` sweeps
- * later), so a bind starting now finds no record to resume; the moved file is
+ * Everything runs under the locks of its pane list (tried once) and of the
+ * record (up to 1 s), so no bind, progress write or pane change happens in
+ * between. While either is busy, the record is kept: `changed`.
+ *
+ * A session on an older version of this plugin writes without the lock, so the
+ * identity is still first moved aside (renamed to a `.tmp` name `prune` sweeps
+ * later): a bind starting now finds no record to resume. The moved file is
  * compared with `expected` again, and a record that changed since (a session
  * resumed or rebound it) is put back and kept, as is one whose session
- * `isLive` says runs. A bind that read the identity before the move and
- * writes it after can still lose its aliases and progress: that window is the
- * length of one rename.
+ * `isLive` says runs. An alias that names another record by the time it goes
+ * is kept too, and left out of `aliases`.
  *
  * `failed` names files that exist and could not be removed.
  */
 export function removeRecord(ctx: StoreContext, expected: OrchestratorIdentity, isLive: (identity: OrchestratorIdentity) => boolean): RecordRemoval {
-  const key = expected.key;
+  const { key } = expected;
+  try {
+    return withLock(ctx, panesLock(key), 0, () => withLock(ctx, recordLock(key), HOOK_LOCK_WAIT_MS, () => removeLocked(ctx, expected, isLive)));
+  } catch (err) {
+    if (err instanceof LockBusy) return { kind: "changed", why: "it is being written" };
+    return { kind: "failed", why: `its lock could not be taken: ${errText(err)}` };
+  }
+}
+
+function removeLocked(ctx: StoreContext, expected: OrchestratorIdentity, isLive: (identity: OrchestratorIdentity) => boolean): RecordRemoval {
+  const { key } = expected;
   const current = readIdentity(ctx, key);
   if (current === null) return { kind: "changed", why: "its identity file is gone" };
   if (!sameIdentity(current, expected)) return { kind: "changed", why: "it changed during the run" };
@@ -258,8 +278,9 @@ export function removeRecord(ctx: StoreContext, expected: OrchestratorIdentity, 
       return false;
     }
   };
-  const aliases = aliasesOf(ctx, key).filter((id) => unlink(aliasPath(ctx, id)));
+  const aliases = aliasesOf(ctx, key).filter((id) => removeAlias(ctx, id, key, (err) => failed.push(`${aliasPath(ctx, id)}: ${errText(err)}`)));
   unlink(progressPath(ctx, key));
+  unlink(trackerIdsPath(ctx, key));
   const panes = unlink(join(ctx.stateDir, "panes", `${key}.json`));
   unlink(aside);
   return { kind: "removed", aliases, panes, failed };
@@ -288,7 +309,7 @@ function unlinkQuiet(path: string): boolean {
 /** One item per thing `prune` removed. */
 export function pruneItems(result: PruneResult): CleanupItem[] {
   const items: CleanupItem[] = [];
-  const add = (kind: CleanupKind, targets: string[], why: string) => {
+  const add = (kind: CleanupItem["kind"], targets: string[], why: string) => {
     for (const target of targets) items.push({ action: "REMOVED", kind, target, why });
   };
   add("record", result.records, `not live, unchanged for ${PRUNE_DAYS} days, and no worktree of it on disk`);
@@ -296,6 +317,8 @@ export function pruneItems(result: PruneResult): CleanupItem[] {
   add("claim", result.claims, "older than 24 h");
   add("panes", result.panes, "its record is gone");
   add("prompt", result.prompts, "older than 24 h");
+  add("sidecar", result.sidecars.filter((name) => !name.startsWith("deliveries/")), "its record is gone");
+  add("sidecar", result.sidecars.filter((name) => name.startsWith("deliveries/")), "older than 24 h");
   add("temp", result.temps, "a write left it behind more than 1 h ago");
   return items;
 }
@@ -396,7 +419,7 @@ class Run {
     private readonly emit: (item: CleanupItem) => void,
   ) {}
 
-  add(action: CleanupAction, kind: CleanupKind, target: string, why: string): void {
+  add(action: CleanupAction, kind: CleanupItem["kind"], target: string, why: string): void {
     const item = { action, kind, target, why };
     this.items.push(item);
     this.emit(item);
@@ -531,11 +554,19 @@ class Run {
   /**
    * Runs `prune`, dry in a dry run. A dry run leaves the records it reported
    * above on disk, so prune may report them and their aliases again; an item
-   * already reported as removed is not repeated.
+   * already reported as removed is not repeated. A record this run reported as
+   * kept or failed stays, whatever its age. Right before a record goes, its
+   * liveness is read from a new process list; when that cannot be read, it stays.
    */
   private prune(live: (identity: OrchestratorIdentity) => boolean, keep: (identity: OrchestratorIdentity) => boolean, now: number): void {
     const reported = new Set(this.items.filter((i) => i.action === "REMOVED").map((i) => `${i.kind}\0${i.target}`));
-    for (const item of pruneItems(prune(this.ctx, { days: PRUNE_DAYS, now, live, keep, dryRun: this.dryRun }))) {
+    const spared = new Set(this.items.filter((i) => i.kind === "record" && i.action !== "REMOVED").map((i) => i.target));
+    const keepHere = (identity: OrchestratorIdentity): boolean => spared.has(identity.key) || keep(identity);
+    const liveNow = (identity: OrchestratorIdentity): boolean => {
+      const read = readStarts(this.deps);
+      return "error" in read || identityLiveIn(this.ctx, identity, read.starts);
+    };
+    for (const item of pruneItems(prune(this.ctx, { days: PRUNE_DAYS, now, live, liveNow, keep: keepHere, dryRun: this.dryRun }))) {
       if (reported.has(`${item.kind}\0${item.target}`)) continue;
       this.add(item.action, item.kind, item.target, item.why);
     }

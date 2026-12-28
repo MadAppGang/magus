@@ -1,0 +1,1247 @@
+{
+ "PostComment": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "body": {
+    "type": "string",
+    "maxLength": 100000,
+    "description": "The comment body in Markdown format. Besides standard Markdown, Linear accepts: collapsible sections, opened with `>>> Title` (or `+++ Title`) and closed with the same marker on its own line, where `>>> ## Title` makes a collapsible heading; callouts as GitHub alerts, a blockquote whose first line holds only the marker (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]` or `> [!CAUTION]`) and whose next `>` lines hold the text, with an optional `<!-- linear:callout icon=Rocket color=#26b5ce -->` line before the alert for a custom icon (icon name or `:emoji:` code) and hex color; the color must match the alert category (use `> [!NOTE]` with this example), otherwise Linear uses that category's default color; `<linear-date date=\"2026-11-03\" />` for a date; `<linear-highlight color=\"yellow\">text</linear-highlight>` for highlighted text, with color red, orange, yellow, green, teal, blue, purple or pink; `<u>text</u>` for underlined text; math blocks in a ```math fence or a `$$ ... $$` block whose opening `$$` starts a line (inline math is not supported); and the tags that RetrieveEntities returns, such as `<user id=\"...\" />` mentions, so content you read can be written back unchanged."
+   },
+   "target": {
+    "oneOf": [
+     {
+      "type": "object",
+      "properties": {
+       "type": {
+        "type": "string",
+        "enum": [
+         "Document",
+         "ProjectMilestone"
+        ],
+        "description": "The document, or the project milestone description, to post an anchored comment on."
+       },
+       "id": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+        "description": "The UUID of the target document or project milestone."
+       },
+       "anchor": {
+        "type": "object",
+        "properties": {
+         "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000,
+          "description": "The exact raw visible text fragment to comment on. Do not include tags."
+         },
+         "before": {
+          "description": "Exact raw visible text immediately before the fragment, used to disambiguate repeated text.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+         },
+         "after": {
+          "description": "Exact raw visible text immediately after the fragment, used to disambiguate repeated text.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+         }
+        },
+        "required": [
+         "text"
+        ],
+        "description": "The source text fragment to comment on. Add adjacent context when the text occurs more than once."
+       }
+      },
+      "required": [
+       "type",
+       "id",
+       "anchor"
+      ]
+     },
+     {
+      "type": "object",
+      "properties": {
+       "type": {
+        "type": "string",
+        "enum": [
+         "Issue",
+         "Project",
+         "Initiative"
+        ],
+        "description": "The entity type whose document content or parent discussion should receive the comment."
+       },
+       "id": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+        "description": "The UUID of the target entity."
+       },
+       "anchor": {
+        "description": "A source text fragment to comment on. When it resolves uniquely in commentable document content, the comment is anchored to it.",
+        "type": "object",
+        "properties": {
+         "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000,
+          "description": "The exact raw visible text fragment to comment on. Do not include tags."
+         },
+         "before": {
+          "description": "Exact raw visible text immediately before the fragment, used to disambiguate repeated text.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+         },
+         "after": {
+          "description": "Exact raw visible text immediately after the fragment, used to disambiguate repeated text.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+         }
+        },
+        "required": [
+         "text"
+        ]
+       }
+      },
+      "required": [
+       "type",
+       "id"
+      ]
+     },
+     {
+      "type": "object",
+      "properties": {
+       "type": {
+        "type": "string",
+        "const": "PullRequest",
+        "description": "The pull request to post a comment or code comment on."
+       },
+       "id": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+        "description": "The UUID of the target pull request."
+       },
+       "anchor": {
+        "description": "The file, diff side, and line range to attach a code comment to.",
+        "type": "object",
+        "properties": {
+         "filePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "The exact repository-relative path of the file in the pull request diff."
+         },
+         "side": {
+          "type": "string",
+          "enum": [
+           "source",
+           "destination"
+          ],
+          "description": "The diff side to comment on: source for the old/left file or destination for the new/right file."
+         },
+         "startLine": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "The one-based first line on the selected diff side."
+         },
+         "endLine": {
+          "description": "The one-based final line on the selected diff side. Omit for a single-line comment.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+         },
+         "headSha": {
+          "description": "The head commit SHA of the diff the line numbers come from, as returned in GetPullRequestDiff's headSha",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+         },
+         "baseSha": {
+          "description": "The base commit SHA of the diff the line numbers come from, as returned in GetPullRequestDiff's baseSha",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+         }
+        },
+        "required": [
+         "filePath",
+         "side",
+         "startLine"
+        ]
+       },
+       "reviewFindingId": {
+        "description": "A Linear Review finding to discuss, from the pull request's linearReview findings. The comment starts the finding's thread, or replies in it when the thread exists.",
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+       }
+      },
+      "required": [
+       "type",
+       "id"
+      ]
+     },
+     {
+      "type": "object",
+      "properties": {
+       "type": {
+        "type": "string",
+        "enum": [
+         "ProjectUpdate",
+         "InitiativeUpdate",
+         "Post",
+         "Comment",
+         "PullRequestComment"
+        ],
+        "description": "The entity type to post on. Target a presented comment entity to reply to its thread."
+       },
+       "id": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+        "description": "The UUID of the target entity."
+       }
+      },
+      "required": [
+       "type",
+       "id"
+      ],
+      "additionalProperties": false
+     }
+    ],
+    "description": "The entity to post the comment on. Target a comment entity to reply to its thread."
+   },
+   "addToReview": {
+    "description": "Add the comment to your pending review of the pull request instead of posting it, starting the review when you have none. Only you see it until the review is submitted, with SubmitPullRequestReview or in Linear. Works for a new code comment on a PullRequest (with an anchor), or a reply in a thread of your pending review; not with reviewFindingId. Put general feedback in the review's body when you submit it.",
+    "type": "boolean"
+   }
+  },
+  "required": [
+   "body",
+   "target"
+  ],
+  "additionalProperties": false
+ },
+ "UpdateIssue": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "assignee": {
+    "description": "The assignee.",
+    "anyOf": [
+     {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+       }
+      },
+      "required": [
+       "id"
+      ]
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "cycle": {
+    "description": "The cycle for the issue.",
+    "anyOf": [
+     {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+         }
+        },
+        "required": [
+         "id"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "type": {
+          "type": "string",
+          "enum": [
+           "current",
+           "next"
+          ]
+         }
+        },
+        "required": [
+         "type"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "date": {
+          "type": "string",
+          "description": "ISO 8601 date string (YYYY-MM-DD)"
+         }
+        },
+        "required": [
+         "date"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "delegate": {
+    "description": "The agent user to delegate the issue to.",
+    "anyOf": [
+     {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+       }
+      },
+      "required": [
+       "id"
+      ]
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "subscribers": {
+    "description": "Delta operations to add/remove subscribers on the issue.",
+    "minItems": 1,
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "add",
+        "remove"
+       ]
+      },
+      "ids": {
+       "minItems": 1,
+       "type": "array",
+       "items": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+       },
+       "description": "Entity UUIDs to add or remove."
+      }
+     },
+     "required": [
+      "type",
+      "ids"
+     ]
+    }
+   },
+   "dueDate": {
+    "description": "The due date for the issue.",
+    "anyOf": [
+     {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "date": {
+          "type": "string",
+          "description": "ISO 8601 date string (YYYY-MM-DD)"
+         }
+        },
+        "required": [
+         "date"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "duration": {
+          "type": "string",
+          "description": "ISO 8601 duration string (e.g., P1D, P1W, PT24H)"
+         }
+        },
+        "required": [
+         "duration"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "next": {
+          "type": "string",
+          "enum": [
+           "monday",
+           "tuesday",
+           "wednesday",
+           "thursday",
+           "friday",
+           "saturday",
+           "sunday",
+           "week"
+          ],
+          "description": "Next occurrence of a day or time period"
+         }
+        },
+        "required": [
+         "next"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "labels": {
+    "description": "Labels to add or remove, by ID or name.",
+    "minItems": 1,
+    "type": "array",
+    "items": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "type": {
+         "type": "string",
+         "enum": [
+          "add",
+          "remove"
+         ]
+        },
+        "ids": {
+         "minItems": 1,
+         "type": "array",
+         "items": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+         },
+         "description": "Entity UUIDs to add or remove."
+        }
+       },
+       "required": [
+        "type",
+        "ids"
+       ]
+      },
+      {
+       "type": "object",
+       "properties": {
+        "type": {
+         "type": "string",
+         "enum": [
+          "add",
+          "remove"
+         ]
+        },
+        "labels": {
+         "minItems": 1,
+         "type": "array",
+         "items": {
+          "anyOf": [
+           {
+            "type": "object",
+            "properties": {
+             "id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+             }
+            },
+            "required": [
+             "id"
+            ]
+           },
+           {
+            "type": "object",
+            "properties": {
+             "name": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The issue label name."
+             }
+            },
+            "required": [
+             "name"
+            ]
+           }
+          ]
+         }
+        }
+       },
+       "required": [
+        "type",
+        "labels"
+       ],
+       "additionalProperties": false
+      }
+     ]
+    }
+   },
+   "parent": {
+    "description": "The parent issue, if this is a sub-issue.",
+    "anyOf": [
+     {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+       }
+      },
+      "required": [
+       "id"
+      ]
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "priority": {
+    "anyOf": [
+     {
+      "type": "object",
+      "properties": {
+       "type": {
+        "type": "string",
+        "enum": [
+         "No priority",
+         "Urgent",
+         "High",
+         "Medium",
+         "Low"
+        ]
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     {
+      "type": "object",
+      "properties": {
+       "value": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "value"
+      ]
+     },
+     {
+      "type": "number"
+     }
+    ],
+    "description": "The priority of the issue. 0 = No priority, 1 = Urgent, 2 = High, 3 = Medium, 4 = Low."
+   },
+   "estimate": {
+    "description": "The estimate of the complexity of the issue. Pass null to clear the estimate.",
+    "anyOf": [
+     {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "points": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "points"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "size": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "size"
+        ]
+       }
+      ],
+      "description": "The estimate of the complexity of the issue in size. Can be either points (numbers with different scales like 1-5, fibonacci, etc.) or t-shirt sizes (strings like 'XS', 'S', 'M', 'L', 'XL'). Scale varies per team, so stick to verbatim user-provided values."
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "project": {
+    "description": "The project to add the issue to.",
+    "anyOf": [
+     {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+       }
+      },
+      "required": [
+       "id"
+      ]
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "milestone": {
+    "description": "The project milestone for the issue. When moving an issue with a milestone to another project, supply a destination milestone or null to explicitly clear the assignment.",
+    "anyOf": [
+     {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+         }
+        },
+        "required": [
+         "id"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "type": {
+          "type": "string",
+          "enum": [
+           "active",
+           "current",
+           "next"
+          ]
+         }
+        },
+        "required": [
+         "type"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "releases": {
+    "description": "Delta operations to add/remove releases on the issue.",
+    "minItems": 1,
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "add",
+        "remove"
+       ]
+      },
+      "ids": {
+       "minItems": 1,
+       "type": "array",
+       "items": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+       },
+       "description": "Entity UUIDs to add or remove."
+      }
+     },
+     "required": [
+      "type",
+      "ids"
+     ]
+    }
+   },
+   "state": {
+    "description": "The issue state.",
+    "anyOf": [
+     {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+       }
+      },
+      "required": [
+       "id"
+      ]
+     },
+     {
+      "type": "object",
+      "properties": {
+       "type": {
+        "type": "string",
+        "enum": [
+         "triage",
+         "backlog",
+         "unstarted",
+         "started",
+         "completed",
+         "canceled",
+         "duplicate"
+        ]
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     {
+      "type": "object",
+      "properties": {
+       "name": {
+        "type": "string",
+        "minLength": 1,
+        "description": "The status name, such as \"In Progress\"."
+       }
+      },
+      "required": [
+       "name"
+      ]
+     }
+    ]
+   },
+   "team": {
+    "description": "The team for this issue.",
+    "anyOf": [
+     {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+       }
+      },
+      "required": [
+       "id"
+      ]
+     },
+     {
+      "type": "object",
+      "properties": {
+       "key": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 7
+       }
+      },
+      "required": [
+       "key"
+      ]
+     }
+    ]
+   },
+   "slaBreachDate": {
+    "description": "When the issue's SLA will be considered breached",
+    "anyOf": [
+     {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "date": {
+          "type": "string",
+          "description": "ISO 8601 date string (YYYY-MM-DD)"
+         }
+        },
+        "required": [
+         "date"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "dateTime": {
+          "type": "string",
+          "description": "ISO 8601 datetime string (YYYY-MM-DDTHH:mm:ss[Z])"
+         }
+        },
+        "required": [
+         "dateTime"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "duration": {
+          "type": "string",
+          "description": "ISO 8601 duration string (e.g., P1D, P1W, PT24H)"
+         }
+        },
+        "required": [
+         "duration"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "next": {
+          "type": "string",
+          "enum": [
+           "monday",
+           "tuesday",
+           "wednesday",
+           "thursday",
+           "friday",
+           "saturday",
+           "sunday",
+           "week"
+          ],
+          "description": "Next occurrence of a day or time period"
+         }
+        },
+        "required": [
+         "next"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "snoozedUntil": {
+    "description": "Hide a triage issue from triage until this time. Dates snooze until 9 a.m. in the user's timezone. Pass null to unsnooze.",
+    "anyOf": [
+     {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "date": {
+          "type": "string",
+          "description": "ISO 8601 date string (YYYY-MM-DD)"
+         }
+        },
+        "required": [
+         "date"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "dateTime": {
+          "type": "string",
+          "description": "ISO 8601 datetime string (YYYY-MM-DDTHH:mm:ss[Z])"
+         }
+        },
+        "required": [
+         "dateTime"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "duration": {
+          "type": "string",
+          "description": "ISO 8601 duration string (e.g., P1D, P1W, PT24H)"
+         }
+        },
+        "required": [
+         "duration"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "next": {
+          "type": "string",
+          "enum": [
+           "monday",
+           "tuesday",
+           "wednesday",
+           "thursday",
+           "friday",
+           "saturday",
+           "sunday",
+           "week"
+          ],
+          "description": "Next occurrence of a day or time period"
+         }
+        },
+        "required": [
+         "next"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "issueRelations": {
+    "description": "Set relationships between the current issue and other issues.",
+    "type": "array",
+    "items": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "isRelatedTo": {
+         "type": "string",
+         "description": "The UUID of the related issue."
+        }
+       },
+       "required": [
+        "isRelatedTo"
+       ]
+      },
+      {
+       "type": "object",
+       "properties": {
+        "isBlocking": {
+         "type": "string",
+         "description": "The UUID of the issue that the current issue blocks."
+        }
+       },
+       "required": [
+        "isBlocking"
+       ]
+      },
+      {
+       "type": "object",
+       "properties": {
+        "isBlockedBy": {
+         "type": "string",
+         "description": "The UUID of the issue that blocks the current issue."
+        }
+       },
+       "required": [
+        "isBlockedBy"
+       ]
+      },
+      {
+       "type": "object",
+       "properties": {
+        "isDuplicateOf": {
+         "type": "string",
+         "description": "The UUID of the issue that the current issue is a duplicate of."
+        }
+       },
+       "required": [
+        "isDuplicateOf"
+       ]
+      },
+      {
+       "type": "object",
+       "properties": {
+        "isDuplicatedBy": {
+         "type": "string",
+         "description": "The UUID of the issue that the current issue is duplicated by."
+        }
+       },
+       "required": [
+        "isDuplicatedBy"
+       ]
+      },
+      {
+       "type": "object",
+       "properties": {
+        "unrelatedTo": {
+         "type": "string",
+         "description": "The UUID of the issue to remove all relations with."
+        }
+       },
+       "required": [
+        "unrelatedTo"
+       ]
+      }
+     ]
+    }
+   },
+   "slaType": {
+    "description": "Whether the SLA counts all days or only business days.",
+    "anyOf": [
+     {
+      "type": "string",
+      "enum": [
+       "all",
+       "onlyBusinessDays"
+      ]
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "sharedWith": {
+    "description": "Delta operations to share or unshare the issue with users.",
+    "minItems": 1,
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "add",
+        "remove"
+       ]
+      },
+      "ids": {
+       "minItems": 1,
+       "type": "array",
+       "items": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+       },
+       "description": "Entity UUIDs to add or remove."
+      }
+     },
+     "required": [
+      "type",
+      "ids"
+     ]
+    }
+   },
+   "template": {
+    "description": "The template to apply to the issue.",
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   },
+   "description": {
+    "description": "The issue description as Markdown, or ordered rich-text operations to apply to the current description. Never include Slack thread/channel IDs. Besides standard Markdown, Linear accepts: collapsible sections, opened with `>>> Title` (or `+++ Title`) and closed with the same marker on its own line, where `>>> ## Title` makes a collapsible heading; callouts as GitHub alerts, a blockquote whose first line holds only the marker (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]` or `> [!CAUTION]`) and whose next `>` lines hold the text, with an optional `<!-- linear:callout icon=Rocket color=#26b5ce -->` line before the alert for a custom icon (icon name or `:emoji:` code) and hex color; the color must match the alert category (use `> [!NOTE]` with this example), otherwise Linear uses that category's default color; `<linear-date date=\"2026-11-03\" />` for a date; `<linear-highlight color=\"yellow\">text</linear-highlight>` for highlighted text, with color red, orange, yellow, green, teal, blue, purple or pink; `<u>text</u>` for underlined text; math blocks in a ```math fence or a `$$ ... $$` block whose opening `$$` starts a line (inline math is not supported); and the tags that RetrieveEntities returns, such as `<user id=\"...\" />` mentions, so content you read can be written back unchanged.",
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "minItems": 1,
+      "maxItems": 100,
+      "type": "array",
+      "items": {
+       "anyOf": [
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "patch"
+          },
+          "value": {
+           "type": "string",
+           "maxLength": 500000,
+           "description": "A v4a diff patch to apply to the current rich-text Markdown. Follow the rich-text-editing skill's patch format and prefer this over replace for most edits."
+          }
+         },
+         "required": [
+          "type",
+          "value"
+         ]
+        },
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "replace"
+          },
+          "value": {
+           "type": "string",
+           "maxLength": 500000,
+           "description": "The full new content, replacing the current rich-text Markdown entirely. Follow the rich-text-editing skill's guidance and use this only for heavy rewrites."
+          }
+         },
+         "required": [
+          "type",
+          "value"
+         ]
+        }
+       ]
+      },
+      "description": "Ordered operations to apply to the current rich-text markdown. Operation values must total at most 1000000 characters."
+     }
+    ]
+   },
+   "title": {
+    "description": "The issue title",
+    "type": "string",
+    "maxLength": 512,
+    "minLength": 1
+   },
+   "links": {
+    "description": "Links to append, skipping duplicates. Select attachments and customerRequests to read existing links. If shouldSyncSlackThread is true, omit the Slack thread link from this array.",
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "title": {
+       "type": "string",
+       "minLength": 0
+      }
+     },
+     "required": [
+      "url",
+      "title"
+     ]
+    }
+   },
+   "shouldSyncSlackThread": {
+    "description": "Whether to sync the issue to the current Slack thread. Set to false unless explicitly requested. If true, omit the thread link from links.",
+    "type": "boolean"
+   },
+   "shouldUnsyncSlackThread": {
+    "description": "Whether to unsync/unlink the issue from its synced Slack thread. Set to true only when the user explicitly asks to stop syncing, unlink, or detach a Slack thread from the issue.",
+    "type": "boolean"
+   },
+   "issue": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "description": "The issue to update."
+   }
+  },
+  "required": [
+   "issue"
+  ],
+  "additionalProperties": false
+ },
+ "PrepareFileUpload": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "filename": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 255,
+    "description": "Filename, including its extension."
+   },
+   "contentType": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 255,
+    "pattern": "^[^\\s/;]+\\/[^\\s/;]+(?:;[^\\r\\n]*)?$",
+    "description": "MIME type, such as image/png or application/pdf."
+   },
+   "size": {
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 2147483647,
+    "description": "Exact raw file size in bytes, smaller than 2 GB."
+   },
+   "issue": {
+    "description": "Issue the file is for. This records the issue on the upload; it does not attach the file.",
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  "required": [
+   "filename",
+   "contentType",
+   "size"
+  ],
+  "additionalProperties": false
+ },
+ "CreateAttachmentFromUpload": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "issue": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "description": "Issue whose Resources should include the uploaded file."
+   },
+   "assetUrl": {
+    "type": "string",
+    "maxLength": 8192,
+    "format": "uri",
+    "description": "assetUrl of a file uploaded to this workspace."
+   },
+   "title": {
+    "description": "Attachment title; defaults to the uploaded file's name.",
+    "type": "string",
+    "maxLength": 2048
+   },
+   "subtitle": {
+    "type": "string",
+    "maxLength": 2048,
+    "description": "Subtitle displayed below the title, up to 2,048 characters."
+   }
+  },
+  "required": [
+   "issue",
+   "assetUrl"
+  ],
+  "additionalProperties": false
+ }
+}

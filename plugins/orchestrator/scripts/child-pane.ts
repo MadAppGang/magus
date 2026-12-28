@@ -95,17 +95,19 @@ import {
   aliasKey,
   claimPath,
   claudeConfigDirOf,
+  freeLock,
   handLockTo,
   identityPath,
   incarnationLive,
   ownPid,
-  pidAlive,
+  panesLock,
   readClaimAttempt,
   readIdentity,
+  tryLock,
   writableKey,
   writeAtomic,
 } from "./lib/record-store.ts";
-import { lockIsStale, lockPathFor, mainCheckoutFromCommonDir, promptStillInInput, screenShowsTrustError, stateDir } from "./lib/window.ts";
+import { lockPathFor, mainCheckoutFromCommonDir, promptStillInInput, screenShowsTrustError, stateDir } from "./lib/window.ts";
 
 const EXIT_ERROR = 1;
 const EXIT_NAME_TAKEN = 3;
@@ -168,7 +170,7 @@ function warn(message: string): void {
 const heldLocks = new Set<string>();
 
 function releaseLock(path: string): void {
-  rmSync(path, { recursive: true, force: true });
+  freeLock(path);
   heldLocks.delete(path);
 }
 
@@ -181,38 +183,19 @@ function readTextOrNull(path: string): string | null {
   }
 }
 
-function lockIsDead(lock: string): boolean {
-  let infoText: string | null;
-  try {
-    infoText = readTextOrNull(join(lock, "info.json"));
-  } catch {
-    infoText = "";
-  }
-  let lockMtimeMs: number | null;
-  try {
-    lockMtimeMs = statSync(lock).mtimeMs;
-  } catch {
-    lockMtimeMs = null;
-  }
-  return lockIsStale({ infoText, lockMtimeMs, now: Date.now(), pidAlive });
-}
-
 /** Takes a lock directory, waiting up to `waitMs`. False when it stayed busy. */
 function takeLock(lock: string, name: string, waitMs: number): boolean {
-  mkdirSync(dirname(lock), { recursive: true });
   const deadline = Date.now() + waitMs;
   for (;;) {
+    let taken: boolean;
     try {
-      mkdirSync(lock); // the atomic step
-      heldLocks.add(lock);
-      writeAtomic(join(lock, "info.json"), JSON.stringify({ pid: process.pid, name, since: Date.now() }));
-      return true;
+      taken = tryLock(lock, name);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw new CliExit(EXIT_ERROR, `cannot create the lock ${lock}: ${String(err)}`);
+      throw new CliExit(EXIT_ERROR, `cannot create the lock ${lock}: ${String(err)}`);
     }
-    if (lockIsDead(lock)) {
-      rmSync(lock, { recursive: true, force: true });
-      continue;
+    if (taken) {
+      heldLocks.add(lock);
+      return true;
     }
     if (Date.now() >= deadline) return false;
     Bun.sleepSync(LOCK_POLL_MS);
@@ -277,7 +260,7 @@ function locate(m: Manager): Session {
 }
 
 function takeManagerLock(s: Session): void {
-  const lock = join(s.ctx.stateDir, "locks", `panes-${s.key}`);
+  const lock = join(s.ctx.stateDir, "locks", panesLock(s.key));
   if (!takeLock(lock, "child-pane", LOCK_WAIT_MS)) throw new CliExit(EXIT_LOCK_BUSY, `another child-pane call for this manager still holds ${lock} after 120 s`);
 }
 

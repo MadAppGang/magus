@@ -3,19 +3,30 @@
 //
 // Layout under the state dir:
 //
-//   sessions/<key>.json      identity: written only by bindSession (hook, register)
+//   sessions/<key>.json      identity: written by bindSession (hook, register) and fillTicket
+//                            (register); removed by prune and by cleanup's removeRecord, which
+//                            moves it aside first and puts back one that changed meanwhile
 //   progress/<key>.json      progress: written only by updateProgress (the owner's CLI verbs)
+//   tracker-ids/<key>.json   the tracker ids this session has read: written by the tracker-ids hook
 //   by-session/<sessionId>   the key, one line: an alias that finds a record, never ownership
 //   claims/<launch id>.json  a launch claim: written once by the launcher, deleted only by prune
 //   claims/<launch id>.attempt  the last bind attempt under that claim: the SessionStart hook's breadcrumb
 //
-// Each file has one writer, and no session writes another session's files,
-// except the attempt breadcrumb, which any session started under the claim replaces.
+// No session writes another session's files, except the attempt breadcrumb,
+// which any session started under the claim replaces, and a triage that takes
+// over the record of one that has ended.
 // Every write goes to `<file>.<pid>.<rand>.tmp` and is renamed over the file,
-// so a reader always sees a whole file. A file that must be created exactly
-// once (a claim's record, a triage key) is published with `linkSync`, which
-// fails when the file exists. No lock guards a record's files; lock
-// directories (`tryLock`) serialise only a hold on one name and the cleanup.
+// so a reader always sees a whole file and needs no lock. A file that must be
+// created exactly once (a claim's record, a triage key) is published with
+// `linkSync`, which fails when the file exists.
+//
+// A whole file is not enough for a writer: two that read the same text each
+// lose the other's change. So every change to the files of one record (identity,
+// progress, tracker ids) is read, made and written under the lock
+// `locks/rec-<key>` (`withLock`, `updateJson`). A public function takes the lock;
+// its `…Locked` form is for code that already holds it, since a lock is never
+// taken twice by one process. `hold-*` and `panes-*` are taken before `rec-*`,
+// never after it.
 //
 // Ownership: a record is owned by the session whose id equals its identity's
 // `sessionId`. Liveness is by the recorded incarnation (pid + procStart),
@@ -74,9 +85,17 @@ export type Incarnation = { pid: number; procStart: string | null };
 
 const CLAIM_MAX_AGE_MS = 24 * 3_600_000;
 const PROMPT_MAX_AGE_MS = 24 * 3_600_000;
+const DELIVERY_MAX_AGE_MS = 24 * 3_600_000;
 const TMP_MAX_AGE_MS = 3_600_000;
 const OWN_PID_MAX_STEPS = 4;
 const LOCK_HAND_OVER_POLL_MS = 25;
+const LOCK_POLL_MS = 25;
+/** How long a command waits for a lock before it gives up, having changed nothing. */
+export const CLI_LOCK_WAIT_MS = 5_000;
+/** The same for a hook, which has to end well inside its own time limit. */
+export const HOOK_LOCK_WAIT_MS = 1_000;
+/** The same for a hook that has to bind a session with no record yet: without the bind the guard does not know its role. */
+export const BIND_LOCK_WAIT_MS = 2_000;
 
 /** Claude Code's config dir: `CLAUDE_CONFIG_DIR` when set and non-empty, else `<home>/.claude`. */
 export function claudeConfigDirOf(env: Readonly<Record<string, string | undefined>>, home: string): string {
@@ -137,6 +156,9 @@ export function writeAtomic(path: string, text: string): void {
   replaceFile(path, text);
 }
 
+/** The locks this process holds, by path: entered by `tryLock`, left by `freeLock` and `handLockTo`. */
+const heldLocks = new Set<string>();
+
 /** The pid a lock directory names; null when its `info.json` is missing, half-written or names none. */
 function lockHolderPid(lock: string): number | null {
   const text = readText(join(lock, "info.json"));
@@ -158,12 +180,14 @@ function lockHolderPid(lock: string): number | null {
  * lock being gone.
  */
 export function handLockTo(lock: string, holder: number, name: string): void {
-  if (lockHolderPid(lock) !== process.pid) return;
-  try {
-    replaceFile(join(lock, "info.json"), JSON.stringify({ pid: holder, name, since: Date.now() }));
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  if (lockHolderPid(lock) === process.pid) {
+    try {
+      replaceFile(join(lock, "info.json"), JSON.stringify({ pid: holder, name, since: Date.now() }));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
   }
+  heldLocks.delete(lock);
 }
 
 /**
@@ -184,8 +208,12 @@ export function awaitLockHandOver(lock: string, waitMs: number): boolean {
 /** A takeover directory older than this belongs to a taker that died mid-takeover. */
 const TAKEOVER_STALE_MS = 60_000;
 
-function lockIsDead(lock: string): boolean {
-  return lockIsStale({ infoText: readText(join(lock, "info.json")), lockMtimeMs: mtimeMs(lock), now: Date.now(), pidAlive });
+/** `free` when the directory is not there: a lock just freed must not be taken for one whose holder died. */
+function lockState(lock: string): "free" | "dead" | "busy" {
+  const infoText = readText(join(lock, "info.json"));
+  const lockMtimeMs = mtimeMs(lock);
+  if (lockMtimeMs === null) return "free";
+  return lockIsStale({ infoText, lockMtimeMs, now: Date.now(), pidAlive }) ? "dead" : "busy";
 }
 
 /** Creates `dir` (the atomic step); false when it exists. Throws on any other failure. */
@@ -211,11 +239,19 @@ export function tryLock(lock: string, name: string, steps: { beforeTakeover?: ()
   mkdirSync(dirname(lock), { recursive: true });
   const take = (): boolean => {
     if (!mkdirExclusive(lock)) return false;
-    writeAtomic(join(lock, "info.json"), JSON.stringify({ pid: process.pid, name, since: Date.now() }));
+    try {
+      writeAtomic(join(lock, "info.json"), JSON.stringify({ pid: process.pid, name, since: Date.now() }));
+    } catch (err) {
+      rmSync(lock, { recursive: true, force: true });
+      throw err;
+    }
+    heldLocks.add(lock);
     return true;
   };
   if (take()) return true;
-  if (!lockIsDead(lock)) return false;
+  const state = lockState(lock);
+  if (state === "free") return take();
+  if (state === "busy") return false;
   const takeover = `${lock}.takeover`;
   if (!mkdirExclusive(takeover)) {
     const m = mtimeMs(takeover);
@@ -226,8 +262,9 @@ export function tryLock(lock: string, name: string, steps: { beforeTakeover?: ()
   try {
     steps.beforeTakeover?.();
     // Judged again under the takeover: another taker may have replaced it in between.
-    if (!lockIsDead(lock)) return false;
-    rmSync(lock, { recursive: true, force: true });
+    const again = lockState(lock);
+    if (again === "busy") return false;
+    if (again === "dead") rmSync(lock, { recursive: true, force: true });
     return take();
   } finally {
     rmSync(takeover, { recursive: true, force: true });
@@ -240,8 +277,118 @@ export function tryLock(lock: string, name: string, steps: { beforeTakeover?: ()
  * written yet (another taker between its `mkdir` and its write), is left alone.
  */
 export function freeLock(lock: string): void {
+  heldLocks.delete(lock);
   if (lockHolderPid(lock) !== process.pid) return;
   rmSync(lock, { recursive: true, force: true });
+}
+
+// --- locked read-change-write -------------------------------------------------------
+
+/** Another process kept the lock for the whole wait. Nothing was read or written under it. */
+export class LockBusy extends Error {
+  override name = "LockBusy";
+}
+
+/** The file is there and cannot be parsed, and its rule is "refuse": nothing was written. */
+export class DamagedFile extends Error {
+  override name = "DamagedFile";
+  constructor(readonly path: string) {
+    super(`${path} is damaged; nothing was changed. Repair it, or set it aside: mv '${path}' '${path}.damaged'`);
+  }
+}
+
+/** The name of the lock every change to the files of the record `key` runs under. */
+export function recordLock(key: string): string {
+  return `rec-${key}`;
+}
+
+/** The name of the lock of a manager's child pane registry. */
+export function panesLock(key: string): string {
+  return `panes-${key}`;
+}
+
+function lockPathOf(ctx: StoreContext, name: string): string {
+  return join(ctx.stateDir, "locks", name);
+}
+
+/**
+ * Runs `fn` while holding `<state>/locks/<name>`, and frees the lock whatever
+ * `fn` does. `fn` is synchronous: the lock is gone once it returns. Waits up to
+ * `waitMs` (0: one try), then throws `LockBusy`, having run nothing.
+ *
+ * Not re-entrant: when this process already holds that name it throws at once,
+ * since waiting for itself could only end in `LockBusy`.
+ */
+export function withLock<T>(ctx: StoreContext, name: string, waitMs: number, fn: () => T): T {
+  const lock = lockPathOf(ctx, name);
+  if (heldLocks.has(lock)) throw new Error(`nested lock ${name}`);
+  const deadline = Date.now() + waitMs;
+  while (!tryLock(lock, name)) {
+    if (Date.now() >= deadline) throw new LockBusy(`${lock} is held by another process; waited ${waitMs} ms`);
+    Bun.sleepSync(LOCK_POLL_MS);
+  }
+  try {
+    return fn();
+  } finally {
+    freeLock(lock);
+  }
+}
+
+/** One shared JSON file: its lock, its place, and how its text is read and changed. */
+export type JsonFile<T> = {
+  /** The lock's name, as `withLock` takes it. */
+  lock: string;
+  path: string;
+  /**
+   * What to do with a file `read` throws on. "replace": it reads as
+   * `read(null)`, and just before the write the damaged file is renamed to
+   * `<path>.damaged.<epoch ms>`. "refuse": throws `DamagedFile`, writing nothing.
+   */
+  damaged: "replace" | "refuse";
+  /** Parses the text, null for no file. Throws when the text is not this file's. */
+  read(text: string | null): T;
+  /** The new value; returning `before` itself means there is nothing to write. */
+  change(before: T): T;
+};
+
+/** Points between the steps of a locked change, for driving an interleaving in tests. */
+export type ChangeSteps = { afterRead?: () => void };
+
+/** Takes `f.lock` for up to `waitMs`, then does what `updateJsonLocked` does. */
+export function updateJson<T>(ctx: StoreContext, waitMs: number, f: JsonFile<T>, steps: ChangeSteps = {}): T {
+  return withLock(ctx, f.lock, waitMs, () => updateJsonLocked(ctx, f, steps));
+}
+
+/**
+ * Reads the file, changes it and writes it whole, for code that already holds
+ * `f.lock`; throws when this process does not. Returns the value now stored.
+ * A file that is there and cannot be read is never taken for a missing one: the
+ * read's error is thrown and nothing is written.
+ */
+export function updateJsonLocked<T>(ctx: StoreContext, f: JsonFile<T>, steps: ChangeSteps = {}): T {
+  if (!heldLocks.has(lockPathOf(ctx, f.lock))) throw new Error(`lock ${f.lock} is not held`);
+  let text: string | null = null;
+  try {
+    text = readFileSync(f.path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  let before: T;
+  let setAside = false;
+  try {
+    before = f.read(text);
+  } catch (err) {
+    if (text === null) throw err;
+    if (f.damaged === "refuse") throw new DamagedFile(f.path);
+    before = f.read(null);
+    setAside = true;
+  }
+  steps.afterRead?.();
+  const next = f.change(before);
+  if (next === before) return before;
+  if (setAside) renameSync(f.path, `${f.path}.damaged.${Date.now()}`);
+  writeAtomic(f.path, json(next));
+  return next;
 }
 
 /**
@@ -274,6 +421,11 @@ export function readIdentity(ctx: StoreContext, key: string): OrchestratorIdenti
   if (!isFamilyKey(key)) return null;
   const text = readText(identityPath(ctx, key));
   return text === null ? null : parseIdentity(text);
+}
+
+/** Whether two reads of an identity gave the same record, field for field. */
+export function sameIdentity(a: OrchestratorIdentity | null, b: OrchestratorIdentity): boolean {
+  return a !== null && JSON.stringify(a) === JSON.stringify(b);
 }
 
 export function readProgress(ctx: StoreContext, key: string): OrchestratorProgress {
@@ -535,15 +687,73 @@ function writeAlias(ctx: StoreContext, sessionId: string, key: string): void {
 }
 
 /**
- * Applies `op` to the progress file of `key` and writes it (temp + rename).
- * Only the owning session's CLI calls this; the caller checks ownership.
- * Returns the written progress. Throws when the write fails.
+ * Removes the alias `by-session/<sessionId>` while it names `key`, and says
+ * whether it did. Holding the lock of `key` is not enough to check and unlink
+ * it: the session may be binding to another record, whose lock is a different
+ * one, and write its alias in between. So the file is first moved aside, to a
+ * `.tmp` name `prune` sweeps, and the moved file is read: one that names
+ * another key is linked back, unless a newer alias has taken the place. A
+ * failure to move or delete it, other than its being gone, goes to `onError`.
  */
-export function updateProgress(ctx: StoreContext, key: string, op: OrchestratorOp, now: number): OrchestratorProgress {
+export function removeAlias(ctx: StoreContext, sessionId: string, key: string, onError: (err: unknown) => void = () => {}): boolean {
+  const path = aliasPath(ctx, sessionId);
+  const names = (file: string): boolean => (readText(file)?.trim() ?? "") === key;
+  if (!names(path)) return false;
+  const aside = tempPathFor(path);
+  try {
+    renameSync(path, aside);
+    if (names(aside)) {
+      rmSync(aside, { force: true });
+      return true;
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") onError(err);
+    return false;
+  }
+  try {
+    linkSync(aside, path);
+  } catch {
+    // The session wrote its alias again meanwhile: that one is newer.
+  }
+  rmSync(aside, { force: true });
+  return false;
+}
+
+/** `parseProgress` for a writer: throws on a text it would read as empty although it is not a progress file of `key`. */
+function progressToChange(text: string | null, key: string): OrchestratorProgress {
+  if (text !== null) {
+    const o = JSON.parse(text) as { schema?: unknown; key?: unknown } | null;
+    if (typeof o !== "object" || o === null || o.schema !== 1 || o.key !== key) throw new Error(`not a progress file of ${key}`);
+  }
+  return parseProgress(text, key);
+}
+
+/**
+ * Applies `op` to the progress file of `key` under the record's lock and
+ * writes it (temp + rename). Only the owning session's CLI calls this; the
+ * caller checks ownership. A damaged file is set aside and replaced. Returns
+ * the written progress. Throws `LockBusy` when another writer keeps the lock
+ * for 5 s, and when the write fails.
+ */
+export function updateProgress(ctx: StoreContext, key: string, op: OrchestratorOp, now: number, steps: ChangeSteps = {}): OrchestratorProgress {
   if (!isFamilyKey(key)) throw new Error(`invalid family key ${JSON.stringify(key)}`);
-  const next = applyOp(readProgress(ctx, key), op, now);
-  writeAtomic(progressPath(ctx, key), json(next));
-  return next;
+  return withLock(ctx, recordLock(key), CLI_LOCK_WAIT_MS, () => updateProgressLocked(ctx, key, op, now, steps));
+}
+
+/** `updateProgress` for code that already holds the record's lock. */
+export function updateProgressLocked(ctx: StoreContext, key: string, op: OrchestratorOp, now: number, steps: ChangeSteps = {}): OrchestratorProgress {
+  if (!isFamilyKey(key)) throw new Error(`invalid family key ${JSON.stringify(key)}`);
+  return updateJsonLocked(
+    ctx,
+    {
+      lock: recordLock(key),
+      path: progressPath(ctx, key),
+      damaged: "replace",
+      read: (text) => progressToChange(text, key),
+      change: (before) => applyOp(before, op, now),
+    },
+    steps,
+  );
 }
 
 /** Writes a launch claim. Each launch id is fresh, so the file is written once. Throws on failure. */
@@ -572,6 +782,8 @@ export type BindInput = {
   self: Incarnation | null;
   /** Whether the `clear` route may run: a SessionStart with source `clear`, or `register`. */
   allowClear: boolean;
+  /** How long the bind may take before it stops waiting for the record's lock, counted from its start; 5 s when not given. */
+  waitMs?: number;
   /** Present for `register`: enables the `new` route. */
   register?: {
     role: OrchestratorRole;
@@ -688,81 +900,140 @@ function newIdentity(key: string, input: BindInput, reg: NonNullable<BindInput["
  *   creates it over a progress file left behind, starts with no progress: the
  *   previous triage's blocks, holds, dependencies and tasks are deleted.
  *
- * When nothing binds, `why` says why (`BindMiss`). Throws when a write fails.
+ * The route is chosen with no lock, which names the record. That record's lock
+ * is then taken and the choice made again from what is on disk under it: the
+ * identity, the alias and a taken-over progress are written only when the same
+ * record still comes out. Otherwise the lock is freed and the whole choice is
+ * made once more; a second miss is `record-exists`. The product, which git is
+ * asked for, is read in the first look, so git does not run under the lock.
+ *
+ * When nothing binds, `why` says why (`BindMiss`). Throws when a write fails,
+ * and `LockBusy` when the record's lock is still busy `input.waitMs` after the
+ * start. What the looks take counts too; with nothing left, the lock is still
+ * tried once.
  */
 export function bindSession(ctx: StoreContext, input: BindInput): BindResult {
+  const deadline = Date.now() + (input.waitMs ?? CLI_LOCK_WAIT_MS);
   if (!isSessionId(input.sessionId)) return { ok: false, reason: "unbound", why: "bad-session-id" };
 
+  // Each is read once: git answers the same for both looks, and the second one runs under the lock.
+  let claimed: string | null = null;
+  let registered: string | null = null;
+  const products: BindProducts = {
+    claim: () => (claimed ??= productOf(input.cwd)),
+    register: (reg) => (registered ??= reg.product()),
+  };
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const choice = chooseBind(ctx, input, products);
+    if (!("write" in choice)) return choice;
+    const bound = withLock(ctx, recordLock(choice.key), Math.max(0, deadline - Date.now()), () => {
+      const again = chooseBind(ctx, input, products);
+      return "write" in again && again.key === choice.key ? again.write() : null;
+    });
+    if (bound !== null) return bound;
+  }
+  return { ok: false, reason: "unbound", why: "record-exists" };
+}
+
+/** A record a session may bind to, and the write that does it, to run only under that record's lock. Null: another session created it first. */
+type BindPlan = { key: string; write: () => BindResult | null };
+
+/** The product of a record made from a claim, and of one `register` makes. */
+type BindProducts = { claim: () => string; register: (reg: NonNullable<BindInput["register"]>) => string };
+
+/** Which record `input` binds to by the routes of `bindSession`, or why it binds to none. Writes nothing. */
+function chooseBind(ctx: StoreContext, input: BindInput, products: BindProducts): BindPlan | BindResult {
   const alias = aliasKey(ctx, input.sessionId);
   if (alias !== null) {
     const identity = readIdentity(ctx, alias);
     if (identity !== null) {
-      if (mayTakeOver(ctx, identity, input.self)) return rebind(ctx, identity, input, identity.sessionId === input.sessionId ? "owned" : "resume");
-      return { ok: false, reason: "live-owner", key: identity.key, sessionId: identity.sessionId, pid: identity.pid, why: "owner-live" };
+      if (!mayTakeOver(ctx, identity, input.self)) return liveOwner(identity);
+      return { key: alias, write: () => rebind(ctx, identity, input, identity.sessionId === input.sessionId ? "owned" : "resume") };
     }
   }
 
   let why: BindMiss = "no-claim-env";
   if (input.claimId !== null) {
-    const claimed = bindClaim(ctx, input, input.claimId);
-    if (claimed.ok) return claimed;
+    const claimed = chooseClaim(ctx, input, input.claimId, products.claim);
+    if ("write" in claimed) return claimed;
     why = claimed.why;
   }
 
   if (input.allowClear && alias === null && input.self !== null) {
     const mine = listIdentities(ctx).find((identity) => isSelf(identity, input.self));
-    if (mine !== undefined) return rebind(ctx, mine, input, "clear");
+    if (mine !== undefined) return { key: mine.key, write: () => rebind(ctx, mine, input, "clear") };
   }
 
   const reg = input.register;
   if (reg === undefined) return { ok: false, reason: "unbound", why };
 
-  const product = reg.product();
+  const product = products.register(reg);
   const triage = reg.role === "triage";
   const key = triage ? triageKey(productHash(product)) : sessionKey(input.sessionId);
-  // Two attempts: a racing session may create the key between the read and the create.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const existing = readIdentity(ctx, key);
-    if (existing === null) {
-      const created = create(ctx, newIdentity(key, input, reg, product), input, "new");
-      if (created === null) continue;
-      if (triage) remove(progressPath(ctx, key));
-      return created;
-    }
-    if (!mayTakeOver(ctx, existing, input.self)) return { ok: false, reason: "live-owner", key, sessionId: existing.sessionId, pid: existing.pid, why: "owner-live" };
-    if (triage && existing.sessionId !== input.sessionId) remove(progressPath(ctx, key));
-    return rebind(ctx, existing, input, "new");
+  const existing = readIdentity(ctx, key);
+  if (existing === null) {
+    return {
+      key,
+      write: () => {
+        const created = create(ctx, newIdentity(key, input, reg, product), input, "new");
+        if (created !== null && triage) remove(progressPath(ctx, key));
+        return created;
+      },
+    };
   }
-  return { ok: false, reason: "unbound", why: "record-exists" };
+  if (!mayTakeOver(ctx, existing, input.self)) return liveOwner(existing);
+  return {
+    key,
+    write: () => {
+      if (triage && existing.sessionId !== input.sessionId) remove(progressPath(ctx, key));
+      return rebind(ctx, existing, input, "new");
+    },
+  };
 }
 
-/** The claim route of `bindSession`: the record created or rebound, or why neither happened. */
-function bindClaim(ctx: StoreContext, input: BindInput, claimId: string): BindResult | { ok: false; why: BindMiss } {
+function liveOwner(identity: OrchestratorIdentity): BindResult {
+  return { ok: false, reason: "live-owner", key: identity.key, sessionId: identity.sessionId, pid: identity.pid, why: "owner-live" };
+}
+
+/** The claim route of `bindSession`: the record to create or rebind, or why there is neither. */
+function chooseClaim(ctx: StoreContext, input: BindInput, claimId: string, productNow: () => string): BindPlan | { why: BindMiss } {
   const claim = readClaim(ctx, claimId);
-  if (claim === null) return { ok: false, why: isFamilyKey(claimId) && existsSync(claimPath(ctx, claimId)) ? "claim-unreadable" : "claim-missing" };
+  if (claim === null) return { why: isFamilyKey(claimId) && existsSync(claimPath(ctx, claimId)) ? "claim-unreadable" : "claim-missing" };
+  // Read even when the record exists: it may be gone by the second look, which runs under the lock.
+  const product = productNow();
   if (!existsSync(identityPath(ctx, claim.key))) {
-    const created = create(ctx, recordFromClaim(claim, bindFacts(input), productOf(input.cwd)), input, "claim");
-    if (created !== null) return created;
+    return { key: claim.key, write: () => create(ctx, recordFromClaim(claim, bindFacts(input), product), input, "claim") };
   }
   const identity = readIdentity(ctx, claim.key);
-  if (identity === null) return { ok: false, why: "record-exists" };
-  if (isSelf(identity, input.self)) return rebind(ctx, identity, input, identity.sessionId === input.sessionId ? "owned" : "claim");
-  if (identityLive(ctx, identity, input.self?.pid ?? null)) return { ok: false, why: "owner-live" };
+  if (identity === null) return { why: "record-exists" };
+  const take: BindPlan = { key: claim.key, write: () => rebind(ctx, identity, input, identity.sessionId === input.sessionId ? "owned" : "claim") };
+  if (isSelf(identity, input.self)) return take;
+  if (identityLive(ctx, identity, input.self?.pid ?? null)) return { why: "owner-live" };
   // Taking the record needs proof that its holder has gone: a recorded incarnation that no longer runs,
   // seen by a caller that knows its own. Without it, two fresh sessions racing for one claim could both win.
-  if (input.self === null || identity.pid === null || identity.procStart === null) return { ok: false, why: "record-exists" };
-  return rebind(ctx, identity, input, identity.sessionId === input.sessionId ? "owned" : "claim");
+  if (input.self === null || identity.pid === null || identity.procStart === null) return { why: "record-exists" };
+  return take;
 }
 
 /**
- * Sets the ticket of an identity the caller owns, only while it is null. The
- * identity file has one writer per session (bind, then this, sequentially).
+ * Sets the ticket of the record `key`, which the caller owns, only while it is
+ * null. The identity is read under the record's lock, so a bind that ran since
+ * the caller last read it keeps what it wrote. Returns the stored identity.
+ * Throws `LockBusy` when the lock stays busy for `waitMs`, when the record has
+ * no readable identity, and when the write fails.
  */
-export function fillTicket(ctx: StoreContext, identity: OrchestratorIdentity, ticket: OrchestratorTicket, now: number): OrchestratorIdentity {
-  if (identity.ticket !== null) return identity;
-  const next: OrchestratorIdentity = { ...identity, ticket, updatedAt: Math.max(now, identity.updatedAt + 1) };
-  writeAtomic(identityPath(ctx, identity.key), json(next));
-  return next;
+export function fillTicket(ctx: StoreContext, key: string, ticket: OrchestratorTicket, now: number, waitMs: number, steps: ChangeSteps = {}): OrchestratorIdentity {
+  if (!isFamilyKey(key)) throw new Error(`invalid family key ${JSON.stringify(key)}`);
+  return withLock(ctx, recordLock(key), waitMs, () => {
+    const identity = readIdentity(ctx, key);
+    if (identity === null) throw new Error(`${identityPath(ctx, key)} is missing or cannot be read as an identity`);
+    steps.afterRead?.();
+    if (identity.ticket !== null) return identity;
+    const next: OrchestratorIdentity = { ...identity, ticket, updatedAt: Math.max(now, identity.updatedAt + 1) };
+    writeAtomic(identityPath(ctx, key), json(next));
+    return next;
+  });
 }
 
 // --- holds ------------------------------------------------------------------------
@@ -840,7 +1111,8 @@ export type TakeHoldSteps = { afterCheck?: () => void; beforeVerify?: () => void
  *
  * The verify is a second guard behind the lock, for a taker that bypassed it.
  * Holders that are not live never refuse; they come back in `gone`. Throws
- * when a write fails, or when the lock stays busy for the whole wait.
+ * when a write fails, or when the name's lock or the record's stays busy for
+ * the whole wait.
  */
 export function takeHold(ctx: StoreContext, self: OrchestratorIdentity, what: string, clock: () => number, steps: TakeHoldSteps = {}): TakeHold {
   const own = readProgress(ctx, self.key);
@@ -866,7 +1138,12 @@ export function takeHold(ctx: StoreContext, self: OrchestratorIdentity, what: st
 
     const winner = liveHolders(ctx, self, name).live[0];
     if (mine !== undefined && winner !== undefined && holdOrder(winner, { since: mine.since, key: self.key }) < 0) {
-      updateProgress(ctx, self.key, { op: "release", what }, clock());
+      try {
+        updateProgress(ctx, self.key, { op: "release", what }, clock());
+      } catch (err) {
+        if (!(err instanceof LockBusy)) throw err;
+        throw new Error(`${JSON.stringify(what)} was written, but ${winner.name ?? winner.key} took the name first and the entry could not be taken back (${err.message}); run release ${JSON.stringify(what)}`);
+      }
       return { ok: false, holder: winner, withdrawn: true };
     }
     return { ok: true, progress: written, gone: checked.gone };
@@ -879,10 +1156,11 @@ export function takeHold(ctx: StoreContext, self: OrchestratorIdentity, what: st
 
 /**
  * What `prune` removed, by name, sorted: record keys, alias session ids, claim
- * launch ids, temp files as `<dir>/<name>`, pane registry keys and prompt file
- * names.
+ * launch ids, temp files as `<dir>/<name>`, pane registry keys, prompt file
+ * names, and sidecars as `<dir>/<name>`: files kept beside a record that is
+ * gone, and old delivery files.
  */
-export type PruneResult = { records: string[]; aliases: string[]; claims: string[]; temps: string[]; panes: string[]; prompts: string[] };
+export type PruneResult = { records: string[]; aliases: string[]; claims: string[]; temps: string[]; panes: string[]; prompts: string[]; sidecars: string[] };
 
 function mtimeMs(path: string): number | null {
   try {
@@ -899,6 +1177,14 @@ function remove(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Removes an old delivery file. A lock directory goes only by being taken first, so one in use stays. */
+function removeDelivery(path: string): boolean {
+  if (remove(path)) return true;
+  if (!statSync(path, { throwIfNoEntry: false })?.isDirectory() || !tryLock(path, "prune")) return false;
+  freeLock(path);
+  return true;
 }
 
 function listDir(path: string): string[] {
@@ -930,20 +1216,32 @@ export function pruneNow(env: NodeJS.ProcessEnv): number {
  *   one `opts.keep` names, and one on the parent chain of a live session: a
  *   session can be resumed in its worktree for as long as both exist, so its
  *   record goes only with or after the worktree;
- * - aliases naming a record deleted in this run, and aliases older than 1 h
- *   naming a key that has no identity file (bind writes the identity before
- *   the alias, so such an alias is never a bind in progress);
+ * - aliases naming a record deleted in this run and not bound again since, and
+ *   aliases older than 1 h naming a key that has no identity file (bind writes
+ *   the identity before the alias, so such an alias is never a bind in progress);
  * - claims older than 24 h;
  * - child pane registries whose session record is gone;
- * - prompt files older than 24 h;
+ * - files kept per record whose session record is gone: tracker ids, a progress
+ *   file left behind, and the damaged copies of either;
+ * - prompt files and delivery files older than 24 h;
  * - `*.tmp` leftovers older than 1 h.
  *
  * A record whose session is live is never deleted, whatever its age. Liveness
- * is `opts.live` when given, else `identityLive`.
+ * is `opts.live` when given, else `identityLive`. It is asked once more under
+ * the record's lock, right before the deletion, through `opts.liveNow` when
+ * given: a caller whose `live` answers from a snapshot passes a fresh reading.
+ *
+ * Each deletion of a record, an alias, a pane registry or a file kept beside a
+ * record runs under the lock that file is written under, tried once: a record
+ * another process is writing stays, as does one that changed since this call
+ * read it. Whether a record is there is read from disk each time, and again
+ * under the lock, since a session may bind it anew while this runs. An alias
+ * that names another record by the time it goes stays (`removeAlias`).
  *
  * With `opts.dryRun` it decides the same way and returns what it would delete,
  * deleting nothing. A record it would delete counts as already gone, so the
- * aliases and pane registry that go with it are reported too.
+ * aliases, pane registry and sidecars that go with it are reported too. It
+ * takes no lock, since a lock is a file too.
  */
 export function prune(
   ctx: StoreContext,
@@ -951,14 +1249,26 @@ export function prune(
     days: number;
     now: number;
     live?: (identity: OrchestratorIdentity) => boolean;
+    liveNow?: (identity: OrchestratorIdentity) => boolean;
     keep?: (identity: OrchestratorIdentity) => boolean;
     dryRun?: boolean;
   },
 ): PruneResult {
-  const result: PruneResult = { records: [], aliases: [], claims: [], temps: [], panes: [], prompts: [] };
+  const result: PruneResult = { records: [], aliases: [], claims: [], temps: [], panes: [], prompts: [], sidecars: [] };
   const cutoff = opts.now - opts.days * 86_400_000;
   const live = opts.live ?? ((identity: OrchestratorIdentity) => identityLive(ctx, identity));
+  const liveNow = opts.liveNow ?? live;
   const drop = (path: string): boolean => opts.dryRun === true || remove(path);
+  /** `fn` under the lock `name`; false, having run nothing, while another process holds it. */
+  const underLock = (name: string, fn: () => boolean): boolean => {
+    if (opts.dryRun === true) return true;
+    try {
+      return withLock(ctx, name, 0, fn);
+    } catch (err) {
+      if (err instanceof LockBusy) return false;
+      throw err;
+    }
+  };
   const worktreeOnDisk = (identity: OrchestratorIdentity): boolean => {
     const root = worktreeRootOf(identity.cwd);
     return root !== null && existsSync(root);
@@ -983,22 +1293,34 @@ export function prune(
 
   for (const identity of candidates) {
     if (onLiveChain.has(identity.key)) continue;
-    // A record whose identity file cannot be removed is still there: not reported, and its aliases stay.
-    if (!drop(identityPath(ctx, identity.key))) continue;
-    drop(progressPath(ctx, identity.key));
-    result.records.push(identity.key);
+    const { key } = identity;
+    const removed = underLock(recordLock(key), () => {
+      if (!sameIdentity(readIdentity(ctx, key), identity) || readProgress(ctx, key).updatedAt >= cutoff || liveNow(identity)) return false;
+      // A record whose identity file cannot be removed is still there: not reported, and its aliases stay.
+      if (!remove(identityPath(ctx, key))) return false;
+      remove(progressPath(ctx, key));
+      return true;
+    });
+    if (removed) result.records.push(key);
   }
 
-  const gone = new Set(result.records);
-  const hasRecord = (key: string): boolean => !gone.has(key) && existsSync(identityPath(ctx, key));
+  const taken = new Set(result.records);
+  /** Whether the record is on disk now. In a dry run, one it would have deleted counts as gone. */
+  const hasRecord = (key: string): boolean => !(opts.dryRun === true && taken.has(key)) && existsSync(identityPath(ctx, key));
   const aliasDir = join(ctx.stateDir, "by-session");
   for (const name of listDir(aliasDir)) {
     if (name.endsWith(".tmp")) continue;
     const path = join(aliasDir, name);
     const key = readText(path)?.trim() ?? "";
     const m = mtimeMs(path);
-    const orphan = !(isFamilyKey(key) && hasRecord(key)) && m !== null && opts.now - m > TMP_MAX_AGE_MS;
-    if ((gone.has(key) || orphan) && drop(path)) result.aliases.push(name);
+    const old = m !== null && opts.now - m > TMP_MAX_AGE_MS;
+    if (!isFamilyKey(key)) {
+      // It names no record, so there is no lock to take.
+      if (old && (opts.dryRun === true || removeAlias(ctx, name, key))) result.aliases.push(name);
+      continue;
+    }
+    if (hasRecord(key) || !(taken.has(key) || old)) continue;
+    if (underLock(recordLock(key), () => !hasRecord(key) && removeAlias(ctx, name, key))) result.aliases.push(name);
   }
 
   const claimDir = join(ctx.stateDir, "claims");
@@ -1021,7 +1343,24 @@ export function prune(
   for (const name of listDir(panesDir)) {
     if (!name.endsWith(".json")) continue;
     const key = name.slice(0, -".json".length);
-    if (!hasRecord(key) && drop(join(panesDir, name))) result.panes.push(key);
+    if (!hasRecord(key) && underLock(panesLock(key), () => !hasRecord(key) && remove(join(panesDir, name)))) result.panes.push(key);
+  }
+
+  for (const sub of ["progress", "tracker-ids"]) {
+    for (const name of listDir(join(ctx.stateDir, sub))) {
+      const key = /^(.+?)\.json(?:\.damaged\.\d+)?$/.exec(name)?.[1];
+      if (key === undefined || !isFamilyKey(key) || hasRecord(key)) continue;
+      // A real run deleted it with its record above; a dry run still sees it.
+      if (opts.dryRun === true && sub === "progress" && name === `${key}.json` && taken.has(key)) continue;
+      if (underLock(recordLock(key), () => !hasRecord(key) && remove(join(ctx.stateDir, sub, name)))) result.sidecars.push(`${sub}/${name}`);
+    }
+  }
+
+  const deliveryDir = join(ctx.stateDir, "deliveries");
+  for (const name of listDir(deliveryDir)) {
+    const path = join(deliveryDir, name);
+    const m = mtimeMs(path);
+    if (m !== null && opts.now - m > DELIVERY_MAX_AGE_MS && (opts.dryRun === true || removeDelivery(path))) result.sidecars.push(`deliveries/${name}`);
   }
 
   const promptDir = join(ctx.stateDir, "prompts");
@@ -1031,7 +1370,7 @@ export function prune(
     if (m !== null && opts.now - m > PROMPT_MAX_AGE_MS && drop(path)) result.prompts.push(name);
   }
 
-  for (const sub of ["sessions", "progress", "by-session", "claims", "panes"]) {
+  for (const sub of ["sessions", "progress", "by-session", "claims", "panes", "tracker-ids"]) {
     const dir = join(ctx.stateDir, sub);
     for (const name of listDir(dir)) {
       if (!name.endsWith(".tmp")) continue;

@@ -43,8 +43,8 @@
 //
 // The session is CLAUDE_CODE_SESSION_ID. Every verb but register, show, prune
 // and cleanup works on the record this session owns. Run one call at a time, never
-// in the background: each file has one writer, and one session's calls must
-// not overlap.
+// in the background: calls that overlap wait for each other on the record's lock,
+// and which goes first is chance.
 //
 // Output: one JSON line { ok, key, sessionId, rev, record?, herdr } on stdout.
 // `herdr` is "reported", "skipped" or "failed: <reason>": after every write the
@@ -63,9 +63,10 @@
 //   2  no session id (CLAUDE_CODE_SESSION_ID unset)
 //   3  this session owns no record (run the role skill, or register --role <role>),
 //      or another live process holds the record under the same session id
-//   4  the write failed; the message names the path. cleanup (not
-//      --background): an item FAILED, so something it set out to read or
-//      remove was not; the FAILED lines say what
+//   4  the write failed; the message names the path. Also when another call kept
+//      the record's lock for 5 s ("another call is writing this record"): nothing
+//      was changed, run it again. cleanup (not --background): an item FAILED, so
+//      something it set out to read or remove was not; the FAILED lines say what
 //   5  hold only: a live session of the product or family holds that name. stderr names
 //      the holder; the JSON line has ok: false and `held` { name, what, since,
 //      by { key, name, role, sessionId } }
@@ -73,7 +74,10 @@
 import { homedir } from "node:os";
 import {
   type BindResult,
+  CLI_LOCK_WAIT_MS,
+  DamagedFile,
   type HoldClaim,
+  LockBusy,
   type StoreContext,
   type TakeHold,
   bindSession,
@@ -214,6 +218,8 @@ function originRepoOf(cwd: string): string | null {
 }
 
 function writeFailed(err: unknown): never {
+  if (err instanceof LockBusy) die(EXIT_WRITE_FAILED, "another call is writing this record; nothing was changed; run it again");
+  if (err instanceof DamagedFile) die(EXIT_WRITE_FAILED, err.message);
   const message = err instanceof Error ? err.message : String(err);
   return die(EXIT_WRITE_FAILED, `the state write failed: ${message}`);
 }
@@ -301,6 +307,7 @@ function register(argv: readonly string[]): void {
       now,
       self: ownPid(ctx.claudeConfigDir),
       allowClear: true,
+      waitMs: CLI_LOCK_WAIT_MS,
       register: { role, name: parsed.flags.get("name") ?? null, ticket, product: () => productOf(cwd) },
     });
   } catch (err) {
@@ -314,6 +321,7 @@ function register(argv: readonly string[]): void {
           (role === "triage" ? "one product has one triage" : "a session cannot take a live session's record"),
       );
     }
+    if (bound.why === "record-exists") die(EXIT_BAD_INPUT, "this session's record is there but could not be taken: its file cannot be read, or another session kept changing it; nothing was changed");
     die(EXIT_BAD_INPUT, `invalid session id ${JSON.stringify(sessionId)}`);
   }
   if (bound.identity.role !== role) {
@@ -321,8 +329,9 @@ function register(argv: readonly string[]): void {
   }
   if (ticket !== null && bound.identity.ticket === null) {
     try {
-      fillTicket(ctx, bound.identity, ticket, now);
+      fillTicket(ctx, bound.key, ticket, now, CLI_LOCK_WAIT_MS);
     } catch (err) {
+      if (err instanceof LockBusy) die(EXIT_WRITE_FAILED, "the session is bound, but another call is writing this record, so its ticket was not set; run it again");
       writeFailed(err);
     }
   }

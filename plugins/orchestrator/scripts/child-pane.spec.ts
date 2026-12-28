@@ -923,3 +923,17 @@ test("[REQ-429] TEST-2725 standalone layout returns unchanged/applied/failed JSO
   const failed = await c.run(["layout"]); expect(failed.code).toBe(1);
   expect(json(failed)).toMatchObject({ status: "failed", children: 1, stranded: [], error: expect.any(String) });
 }, 15_000);
+
+test("[REQ-916] open, layout and close finish and remove the child from its simulated tab and registry", async () => {
+  const c = await space();
+  const opened = await c.open();
+  expect(opened.code).toBe(0);
+  const pane = opened.json.pane;
+  expect(c.registry().children.map(entry => entry.pane)).toContain(pane);
+  expect(c.s.sim().tabs.flatMap(t => panesOf(t.tree)).some(p => p.id === pane)).toBe(true);
+
+  expect((await c.run(["layout"])).code).toBe(0);
+  expect((await c.run(["close", "--pane", pane, "--force"])).code).toBe(0);
+  expect(c.registry().children.map(entry => entry.pane)).not.toContain(pane);
+  expect(c.s.sim().tabs.flatMap(t => panesOf(t.tree)).some(p => p.id === pane)).toBe(false);
+}, 25_000);

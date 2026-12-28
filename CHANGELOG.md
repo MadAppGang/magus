@@ -4,6 +4,40 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [orchestrator 0.12.0] - 2026-12-29
+
+### Fixed
+
+- **A manager can read its ticket and write progress again.** Linear renamed its tools, and
+  the guard refused every one of them, reads included. The guard now knows the current names
+  and the older ones. A manager reads any ticket, comments on its own tickets and their
+  sub-issues, and sets the state, assignee, links and attachments of its own. A child reads.
+  Creating, deleting and changing the scope of a ticket stay with triage.
+- **Tickets named by UUID are recognised.** Linear's tools name an issue by its UUID. The
+  guard learns the UUIDs of a manager's tickets and sub-issues from the session's own reads,
+  per server. A write by an id it has not seen is refused, and the refusal gives the read
+  that repairs it.
+- **Two writers no longer lose each other's change.** Every change to a session's record runs
+  under one lock. A command that finds it busy for 5 s exits 4 and says that nothing changed.
+  A damaged record is set aside, not silently replaced.
+- **Cleanup no longer cuts off a session that comes back.** A session that binds again while
+  old records are being removed keeps its role, and a record reported as kept is kept.
+- **A session that could not get its role says so,** and names the skill to run again. Before,
+  it went on with no role and no guard.
+- **A second ticket in one call is checked too.** On Jira and other trackers, a call that
+  named the manager's own ticket and another ticket under a second key passed.
+
+### Changed
+
+- **A guard that Claude Code times out lets the call through.** Before, a timeout refused the
+  call, which stopped work on a busy machine. The cost: under heavy load, a ticket change can
+  pass unchecked.
+- **Plugin scripts can run with `bun --cwd <folder>`.** The guard no longer refuses the flag.
+- **A manager can no longer set its ticket to Duplicate.** That merges tickets, which is
+  triage's decision.
+
+---
+
 ## [claudish 2.19.0] - 2026-12-24
 
 ### Changed

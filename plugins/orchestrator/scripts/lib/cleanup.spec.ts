@@ -2,11 +2,12 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { type CleanupDeps, type CleanupItem, type GitRun, appendCleanupLog, cleanup, cleanupLockPath, freeLock, runCleanup, systemGit, tryLock } from "./cleanup";
+import { type CleanupDeps, type CleanupItem, type GitRun, appendCleanupLog, cleanup, cleanupLockPath, freeLock, removeRecord, runCleanup, systemGit, tryLock } from "./cleanup";
 import { CLEANUP_INTERVAL_MS, cleanupLogPath, cleanupStampPath } from "./cleanup-spawn";
 import { type StoreContext, bindSession, prune } from "./record-store";
 import type { OrchestratorDep } from "./state-core";
 import { runBun, sandbox, type Sandbox } from "./process-testdata";
+import { whileLockHeld } from "./lock-process-testdata";
 import { START, claim, identity, progress } from "../../tests/testdata";
 
 const HOUR = 3_600_000;
@@ -952,3 +953,81 @@ describe("orch-state cleanup", () => {
     expect(readFileSync(cleanupLogPath(s.ctx), "utf8")).toContain("REMOVED alias orphan03: ");
   });
 });
+
+test("[REQ-936] record removal leaves an alias that changes to another record during the liveness check", () => {
+  const s = sandbox();
+  spaces.push(s);
+  const original = identity({ previousIds: ["previous1"], pid: null, procStart: null });
+  const successor = identity({ key: "l-000000000099", sessionId: "previous1", pid: null, procStart: null });
+  s.identity(original);
+  s.identity(successor);
+  s.alias(original.sessionId, original.key);
+  s.alias(successor.sessionId, original.key);
+  const alias = (id: string) => join(s.ctx.stateDir, "by-session", id);
+
+  const removed = removeRecord(s.ctx, original, () => {
+    s.alias(successor.sessionId, successor.key);
+    return false;
+  });
+
+  expect(removed).toMatchObject({ kind: "removed", aliases: [original.sessionId], failed: [] });
+  expect(existsSync(join(s.ctx.stateDir, "sessions", original.key + ".json"))).toBe(false);
+  expect(existsSync(alias(original.sessionId))).toBe(false);
+  expect(readFileSync(alias(successor.sessionId), "utf8")).toBe(successor.key + "\n");
+});
+
+test("[REQ-937] cleanup reports an old ended record as KEPT and leaves its progress while its pane lock is busy", async () => {
+  const w = world();
+  const lockSpace = { ...sandbox(), ctx: w.ctx };
+  spaces.push(lockSpace);
+  const s = session(w, join(w.main, ".claude", "worktrees", "long-gone"), {
+    doneAgo: 9 * DAY, panes: true, pid: null, procStart: null,
+  });
+  const progressPath = join(w.ctx.stateDir, "progress", s.key + ".json");
+  const originalProgress = readFileSync(progressPath, "utf8");
+  const actionsForRecord = (report: ReturnType<typeof run>) =>
+    report.items.filter(item => item.kind === "record" && item.target === s.key).map(item => item.action);
+
+  await whileLockHeld(lockSpace, "panes-" + s.key, async () => {
+    const report = run(w);
+
+    expect(report.status).toBe("ran");
+    const actions = actionsForRecord(report);
+    expect(actions).toContain("KEPT");
+    expect(actions).not.toContain("REMOVED");
+    expect(hasRecord(w, s.key)).toBe(true);
+    expect(readFileSync(progressPath, "utf8")).toBe(originalProgress);
+  });
+
+  expect(actionsForRecord(run(w))).toContain("REMOVED");
+  expect(hasRecord(w, s.key)).toBe(false);
+}, 30_000);
+
+for (const lockKind of ["rec", "panes"] as const) {
+  test(`[REQ-917] busy ${lockKind} lock keeps identity, progress, panes, tracker IDs and all aliases`, async () => {
+    const s = sandbox();
+    spaces.push(s);
+    const original = identity({ previousIds: ["previous-id"], pid: null, procStart: null, cwd: s.root });
+    const key = original.key;
+    s.identity(original);
+    s.progress(progress({ key }));
+    s.alias(original.sessionId, key);
+    s.alias("previous-id", key);
+    for (const dir of ["panes", "tracker-ids"]) mkdirSync(join(s.ctx.stateDir, dir));
+    const panes = join(s.ctx.stateDir, "panes", key + ".json");
+    const tracker = join(s.ctx.stateDir, "tracker-ids", key + ".json");
+    writeFileSync(panes, JSON.stringify({ schema: 1, manager: key, mux: "herdr", main: "w1:p1", children: [], ended: [] }));
+    writeFileSync(tracker, JSON.stringify({ schema: 1, key, servers: {} }));
+    const paths = [
+      join(s.ctx.stateDir, "sessions", key + ".json"), join(s.ctx.stateDir, "progress", key + ".json"),
+      join(s.ctx.stateDir, "by-session", original.sessionId), join(s.ctx.stateDir, "by-session", "previous-id"),
+      panes, tracker,
+    ];
+    const before = paths.map(path => readFileSync(path));
+    const removal = await whileLockHeld(s, lockKind + "-" + key, async () => removeRecord(s.ctx, original, () => false));
+    expect(removal).toEqual({ kind: "changed", why: "it is being written" });
+    expect(paths.map(path => readFileSync(path))).toEqual(before);
+    expect(removeRecord(s.ctx, original, () => false).kind).toBe("removed");
+    expect(paths.filter(path => existsSync(path))).toEqual([]);
+  }, 15_000);
+}

@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import catalog from "./testdata/linear-tool-names.json";
+import schemas from "./testdata/linear-input-schemas.json";
+import { OWN, SUB, OTHER, EXTERNAL, OWN_KEY, SUB_KEY, OTHER_KEY, SERVER, comment } from "./testdata/linear-issues";
+import type { TrackerIds } from "./tracker-ids";
 import {
   decide, ownTicketOf, isOwn, mcpToolParts, isTrackerTool, isTrackerRead,
   type GuardInput, type OwnTicket, type GuardDecision,
@@ -100,7 +104,7 @@ describe("qualified ticket identity [R3.3; §4.3]", () => {
       { tracker: "github" as const, repo: "other/product", number: 7 },
       { tracker: "github" as const, repo: "example/product", number: 8 },
       { tracker: "github" as const, repo: null, number: 7 },
-      { tracker: "key" as const, key: "DEMO-8" }, { tracker: "uuid" as const }, { tracker: "unknown" as const },
+      { tracker: "key" as const, key: "DEMO-8" }, { tracker: "uuid" as const, uuid: OWN }, { tracker: "unknown" as const },
     ]) {
       expect(isOwn(github, target)).toBe(false);
       expect(isOwn(null, target)).toBe(false);
@@ -395,7 +399,7 @@ describe("tracker MCP shapes [R3.1, R3.3; §4.3 and final decisions]", () => {
   for (const server of [...allServers, ...issueServers]) {
     test(`[REQ-13, REQ-15, REQ-16] TEST-312 ${server} reads pass and an unfamiliar issue write fails`, () => {
       expect(isTrackerTool(server, "update_issue")).toBe(true);
-      for (const name of ["get_issue", "list_issues", "search_issues", "extract_issue", "issue_read", "getJiraIssue", "listIssues", "searchIssues"]) {
+      for (const name of ["get_issue", "list_issues", "search_issues", "extract_issue", "getJiraIssue", "listIssues", "searchIssues", ...(server === "linear-server" ? [] : ["issue_read"])]) {
         expect(isTrackerRead(name)).toBe(true);
         for (const role of ["manager", "child"] as const) allow(mcp(`mcp__${server}__${name}`, { id: "DEMO-8" }, role));
       }
@@ -414,23 +418,26 @@ describe("tracker MCP shapes [R3.1, R3.3; §4.3 and final decisions]", () => {
     allow(mcp("mcp__github__create_release", { title: "x" }));
   });
 
-  for (const target of ["id", "issueId", "issue_id", "issue", "number", "issue_number", "issueNumber"]) {
+  for (const target of ["id", "issue"]) {
     test(`[REQ-13, REQ-15, REQ-16] TEST-313 manager status update matches target ${target} case-insensitively, not another ticket`, () => {
       allow(mcp("mcp__linear-server__update_issue", { [target]: "demo-7", state: "Done", assignee: "me" }));
       deny(mcp("mcp__linear-server__update_issue", { [target]: "DEMO-8", state: "Done" }));
     });
   }
-  for (const name of ["update_issue", "save_issue", "issue_write"]) {
-    test(`[REQ-13, REQ-15, REQ-16] TEST-313 permits own ${name} state/assignee/links but not missing/creating target`, () => {
-      const method = name === "issue_write" ? { method: "update" } : {};
-      allow(mcp(`mcp__linear-server__${name}`, { ...method, id: "DEMO-7", state: "Done", assignee: "me", links: [{ url: "https://example.test/report", title: "proof" }] }));
-      deny(mcp(`mcp__linear-server__${name}`, { ...method, state: "Done" }));
-      if (name === "issue_write") {
-        deny(mcp("mcp__linear-server__issue_write", { id: "DEMO-7", state: "Done" }));
-        deny(mcp("mcp__linear-server__issue_write", { method: "create", id: "DEMO-7" }));
-      }
+  for (const name of ["update_issue", "save_issue"]) {
+    test(`[REQ-905] permits own ${name} state/assignee/links but not a missing target`, () => {
+      allow(mcp(`mcp__linear-server__${name}`, { id: "DEMO-7", state: "Done", assignee: "me", links: [{ url: "https://example.test/report", title: "proof" }] }));
+      deny(mcp(`mcp__linear-server__${name}`, { state: "Done" }));
     });
   }
+  test("[REQ-902, REQ-905] refuses unlisted Linear writes and update target aliases", () => {
+    for (const method of [undefined, "create", "update"]) {
+      expect(mcp("mcp__linear-server__issue_write", { method, id: "DEMO-7", state: "Done" }).kind).toBe("deny");
+    }
+    for (const field of ["issueId", "issue_id", "number", "issue_number", "issueNumber"]) {
+      expect(mcp("mcp__linear-server__update_issue", { [field]: "DEMO-7", state: "Done" }).kind).toBe("deny");
+    }
+  });
   for (const target of ["issueId", "issue_id", "issue", "number", "issue_number", "issueNumber"]) {
     test(`[REQ-13, REQ-15, REQ-16] TEST-313 new comment/reply uses ${target} and never comment id as ownership`, () => {
       allow(mcp("mcp__linear-server__save_comment", { [target]: "DEMO-7", body: "progress", parentId: "thread" }));
@@ -476,17 +483,16 @@ describe("tracker MCP shapes [R3.1, R3.3; §4.3 and final decisions]", () => {
       allow(mcp("mcp__linear-server__save_issue", { id: "DEMO-7", state: "Done" }));
     });
   }
-  test("[REQ-13, REQ-15, REQ-16] TEST-314 state reasons reject duplicate while ordinary reasons pass", () => {
+  test("[REQ-13, REQ-15, REQ-16] TEST-314 Linear updates refuse state reason fields", () => {
     for (const field of ["state_reason", "stateReason"]) {
-      allow(mcp("mcp__linear-server__update_issue", { id: "DEMO-7", state: "Done", [field]: "completed" }));
+      expect(mcp("mcp__linear-server__update_issue", { id: "DEMO-7", state: "Done", [field]: "completed" }).kind).toBe("deny");
       deny(mcp("mcp__linear-server__update_issue", { id: "DEMO-7", state: "Done", [field]: "duplicate" }));
     }
   });
   test("[REQ-13, REQ-15, REQ-16] TEST-314 UUID refusal names the key, while no-ticket refusal names registration", () => {
     const uuid = "bb836761-5bd2-4a96-bc3c-957f507a7203";
-    const why = deny(mcp("mcp__linear-server__save_issue", { id: uuid, state: "Done" }), /key/);
-    expect(why).toContain("DEMO-7");
-    expect(why).toMatch(/triage/);
+    const why = deny(mcp("mcp__linear-server__save_issue", { id: uuid, state: "Done" }), /has not read that id/);
+    expect(why).toContain("Read DEMO-7 on the same server first: RetrieveEntities");
     const none = deny(mcp("mcp__linear-server__save_issue", { id: "DEMO-7", state: "Done" }, "manager", null));
     expect(none).toMatch(/no ticket recorded/i);
     expect(none).toMatch(/orchestrator:manager/);
@@ -507,4 +513,275 @@ describe("tracker MCP shapes [R3.1, R3.3; §4.3 and final decisions]", () => {
     allow(decide({ role: "child", own: keyed, toolName: "Read", toolInput: { file_path: launcher } }));
     allow(mcp("mcp__unlisted__create_issue", { title: "x" }, "child"));
   });
+});
+
+for (const [name, kind] of Object.entries(catalog)) {
+  if (kind !== "read") continue;
+  for (const spelling of [name, name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()]) {
+    test(`[REQ-903] ${spelling} can read an unrelated ticket as manager and child`, () => {
+      for (const role of ["manager", "child"] as const) allow(mcp(`mcp__${SERVER}__${spelling}`, { id: "DEMO-999" }, role));
+    });
+  }
+}
+
+for (const server of ["linear-server", "jira"]) {
+  for (const name of ["DeleteComment", "DeleteAttachment", "delete_comment", "delete_attachment"]) {
+    test(`[REQ-902] ${server} refuses ${name} on an own ticket`, () => {
+      expect(mcp(`mcp__${server}__${name}`, { issue: OWN_KEY, issueId: OWN_KEY }).kind).toBe("deny");
+    });
+  }
+}
+
+function linear(name: string, toolInput: unknown, role: GuardInput["role"] = "manager", subAge = 0, server = SERVER) {
+  const now = Date.now();
+  const learned: TrackerIds = {
+    schema: 1, key: "l-000000000002",
+    servers: { [SERVER]: {
+      [OWN_KEY]: { uuid: OWN, parent: null, at: now },
+      [SUB_KEY]: { uuid: SUB, parent: OWN_KEY, at: now - subAge },
+      [OTHER_KEY]: { uuid: OTHER, parent: null, at: now },
+    } },
+  };
+  return decide({ role, own: keyed, toolName: `mcp__${server}__${name}`, toolInput, learned });
+}
+
+const update = (id = OWN) => ({ issue: { id }, state: { name: "Done" } });
+const upload = { filename: "log.txt", contentType: "text/plain", size: 12 };
+const attachment = (id = OWN) => ({ issue: { id }, assetUrl: "https://example.test/log.txt" });
+
+for (const [post, edit, prepare, attach] of [
+  ["PostComment", "UpdateIssue", "PrepareFileUpload", "CreateAttachmentFromUpload"],
+  ["post_comment", "update_issue", "prepare_file_upload", "create_attachment_from_upload"],
+] as const) {
+  test(`[REQ-904, REQ-905] ${post} accepts only issue comments on own and direct sub-issues`, () => {
+    for (const type of ["Issue", "issue"]) allow(linear(post, comment(OWN, type)));
+    allow(linear(post, comment(SUB)));
+    for (const payload of [comment(OTHER), comment(OWN, "Comment"), { ...comment(), addToReview: true }, { ...comment(), addToReview: false }]) {
+      expect(linear(post, payload).kind).toBe("deny");
+    }
+    expect(linear(post, comment(), "child").kind).toBe("deny");
+  });
+
+  test(`[REQ-904, REQ-905] ${edit} permits only own state, assignee, and links`, () => {
+    allow(linear(edit, { ...update(), assignee: { id: EXTERNAL }, links: [{ url: "https://example.test/report", title: "Report" }], shouldSyncSlackThread: false }));
+    allow(linear(edit, { id: OWN, stateId: EXTERNAL, assigneeId: OTHER }));
+    expect(linear(edit, { ...update(), shouldSyncSlackThread: true }).kind).toBe("deny");
+    for (const id of [SUB, OTHER]) expect(linear(edit, update(id)).kind).toBe("deny");
+    expect(linear(edit, update(), "child").kind).toBe("deny");
+  });
+
+  test(`[REQ-905] ${prepare} and ${attach} accept live own payloads and refuse foreign targets`, () => {
+    allow(linear(prepare, { ...upload, issue: { id: OWN } }));
+    allow(linear(prepare, upload));
+    allow(linear(attach, attachment()));
+    for (const id of [SUB, OTHER, EXTERNAL]) {
+      expect(linear(prepare, { ...upload, issue: { id } }).kind).toBe("deny");
+      expect(linear(attach, attachment(id)).kind).toBe("deny");
+    }
+    expect(linear(prepare, upload, "child").kind).toBe("deny");
+    expect(linear(attach, attachment(), "child").kind).toBe("deny");
+  });
+}
+
+test("[REQ-904] unknown UUID, stale child and wrong server require a fresh read on that server", () => {
+  const recovery = 'This session has not read that id. Read DEMO-7 on the same server first: RetrieveEntities, entities [{type:"Issue", id:"DEMO-7"}], selecting identifier, parentIssue and subIssues. Then repeat this call. If the id belongs to another ticket, send the change to triage by SendMessage.';
+  for (const decision of [
+    linear("PostComment", comment(EXTERNAL)),
+    linear("UpdateIssue", update(EXTERNAL)),
+    linear("PostComment", comment(SUB), "manager", 24 * 60 * 60 * 1000 + 1),
+    linear("PostComment", comment(), "manager", 0, "another-linear"),
+  ]) expect(decision).toEqual({ kind: "deny", reason: recovery });
+});
+
+test("[REQ-904] triage and unbound callers are not scope-restricted", () => {
+  for (const role of ["triage", null] as const) {
+    allow(linear("CreateIssue", { title: "Example" }, role));
+    allow(linear("PostComment", comment(EXTERNAL), role));
+  }
+});
+
+type Schema = {
+  type?: string; enum?: readonly unknown[]; anyOf?: readonly Schema[]; oneOf?: readonly Schema[];
+  items?: Schema; properties?: Record<string, Schema | undefined>; required?: readonly string[];
+  format?: string; minItems?: number; minimum?: number;
+};
+
+function example(schema: Schema): unknown {
+  const alternatives = schema.anyOf ?? schema.oneOf;
+  if (alternatives?.length) return example(alternatives[0]!);
+  if (schema.enum?.length) return schema.enum[0];
+  switch (schema.type) {
+    case "string": return schema.format === "uuid" ? EXTERNAL : "2026-01-02";
+    case "number": case "integer": return schema.minimum ?? 1;
+    case "boolean": return true;
+    case "null": return null;
+    case "array": return Array.from({ length: Math.max(1, schema.minItems ?? 0) }, () => example(schema.items!));
+    case "object": return Object.fromEntries((schema.required ?? []).map(k => [k, example(schema.properties![k]!)]));
+    default: throw new Error("No sample for schema: " + JSON.stringify(schema));
+  }
+}
+
+const legalUpdateFields = new Set(["issue", "id", "state", "stateId", "assignee", "assigneeId", "links", "shouldSyncSlackThread"]);
+for (const [field, schema] of Object.entries(schemas.UpdateIssue.properties)) {
+  if (legalUpdateFields.has(field)) continue;
+  test(`[REQ-905] live UpdateIssue refuses ${field} even with an own UUID and valid state`, () => {
+    expect(linear("UpdateIssue", { ...update(), [field]: example(schema) }).kind).toBe("deny");
+  });
+}
+
+for (const value of ['"${CLAUDE_PLUGIN_ROOT}"', '"$CLAUDE_PLUGIN_ROOT"', "./plugin"]) {
+  test(`[REQ-906] Bun plugin commands allow plain cwd ${value}`, () => {
+    for (const cwd of ["--cwd " + value, "--cwd=" + value]) {
+      allow(bash(`bun ${cwd} scripts/child-pane.ts list`));
+      allow(bash(`bun ${cwd} scripts/ticket-window.ts ${flags} --dry-run`));
+      allow(bash(`bun ${cwd} scripts/orch-state.ts show`));
+    }
+  });
+}
+
+for (const value of ['"$(pwd)"', '"`pwd`"']) {
+  test(`[REQ-906] cwd ${value} cannot reach child or launch forms but show is outside the guard`, () => {
+    expect(bash(`bun --cwd ${value} scripts/child-pane.ts list`).kind).toBe("deny");
+    expect(bash(`bun --cwd ${value} scripts/ticket-window.ts ${flags} --dry-run`).kind).toBe("deny");
+    allow(bash(`bun --cwd ${value} scripts/orch-state.ts show`));
+  });
+}
+
+for (const [name, kind] of Object.entries(catalog)) {
+  if (kind !== "refused") continue;
+  for (const spelling of [name, name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()]) {
+    test(`[REQ-902, REQ-904] guard refuses ${spelling} for a manager or child even with an own target`, () => {
+      for (const role of ["manager", "child"] as const) {
+        expect(linear(spelling, { ...update(), ...comment() }, role).kind).toBe("deny");
+      }
+    });
+  }
+}
+
+for (const [tool, payload] of [
+  ["UpdateIssue", update(EXTERNAL)],
+  ["PostComment", comment(EXTERNAL)],
+  ["CreateAttachmentFromUpload", attachment(EXTERNAL)],
+  ["PrepareFileUpload", { ...upload, issue: { id: EXTERNAL } }],
+] as const) {
+  test(`[REQ-924] ${tool} reports the first unlisted key before asking for a target read`, () => {
+    const reason = deny(linear(tool, { ...payload, extraFirst: true, extraSecond: true }), /Refused:/);
+    expect(reason).toContain("This session may set DEMO-7's state and assignee, comment on it and on its Linear sub-issues, and attach links or files: progress goes in a comment.");
+    expect(reason.endsWith("Refused: extraFirst.")).toBe(true);
+    expect(reason).not.toContain("extraSecond");
+    expect(reason).not.toContain("has not read");
+  });
+}
+
+test("[REQ-924] only boolean false disables Slack sync without a refusal", () => {
+  allow(linear("UpdateIssue", { ...update(), shouldSyncSlackThread: false }));
+  for (const value of [true, "false", 0, null]) {
+    const reason = deny(linear("UpdateIssue", { ...update(), shouldSyncSlackThread: value }), /Refused:/);
+    expect(reason.endsWith("Refused: shouldSyncSlackThread.")).toBe(true);
+  }
+});
+
+test("[REQ-924] attachment and upload accept their respective listed metadata fields", () => {
+  const url = "https://example.test/file";
+  for (const [key, value] of Object.entries({
+    assetUrl: url, title: "log", subtitle: "Build log", url, filename: "log.txt",
+    contentType: "text/plain", base64Content: "bG9n",
+  })) {
+    allow(linear("CreateAttachmentFromUpload", { ...attachment(), [key]: value }));
+  }
+  for (const [key, value] of Object.entries({ title: "log", url })) {
+    allow(linear("PrepareFileUpload", { ...upload, issue: { id: OWN }, [key]: value }));
+  }
+  expect(deny(linear("PrepareFileUpload", { ...upload, assetUrl: url }), /Refused:/).endsWith("Refused: assetUrl.")).toBe(true);
+  expect(deny(linear("CreateAttachmentFromUpload", { ...attachment(), size: 12 }), /Refused:/).endsWith("Refused: size.")).toBe(true);
+});
+
+for (const [tool, payload] of [
+  ["PostComment", comment()],
+  ["save_comment", { issueId: OWN_KEY, body: "progress" }],
+] as const) {
+  test(`[REQ-925] ${tool} distinguishes an existing comment edit from addToReview`, () => {
+    for (const field of ["id", "commentId"]) {
+      const reason = deny(linear(tool, { ...payload, [field]: EXTERNAL }), /editing an existing comment/);
+      expect(reason.endsWith(`Refused: mcp__${SERVER}__${tool} editing an existing comment.`)).toBe(true);
+    }
+    for (const value of [true, false]) {
+      const reason = deny(linear(tool, { ...payload, addToReview: value }), /Refused:/);
+      expect(reason.endsWith("Refused: addToReview.")).toBe(true);
+    }
+  });
+}
+
+for (const field of ["state", "stateId"]) {
+  test(`[REQ-926] ${field} refuses the duplicate state by text, type or name but allows a UUID`, () => {
+    for (const value of [" DuPLiCaTe ", { type: " DUPLICATE " }, { name: " duplicate " }]) {
+      const reason = deny(linear("UpdateIssue", { id: OWN, [field]: value }), /merges tickets/);
+      expect(reason.endsWith("Refused: state duplicate, which merges tickets.")).toBe(true);
+    }
+    allow(linear("UpdateIssue", { id: OWN, [field]: EXTERNAL }));
+  });
+}
+
+test("[REQ-927] multiple own keys appear in scope and in the same-server recovery text in claim order", () => {
+  const own: OwnTicket = { ...keyed, also: [
+    { tracker: "key", key: "DEMO-3", label: "DEMO-3" },
+  ] };
+  const denied = mcp(`mcp__${SERVER}__UpdateIssue`, { id: "DEMO-3", title: "blocked" }, "manager", own);
+  expect(deny(denied, /Refused:/)).toContain(
+    "This session may set the state and assignee of DEMO-7, DEMO-3, comment on them and on their Linear sub-issues, and attach links or files: progress goes in a comment.",
+  );
+  for (const id of [EXTERNAL, "DEMO-999"]) {
+    const decision = mcp(`mcp__${SERVER}__UpdateIssue`, { id, state: "Done" }, "manager", own);
+    expect(decision).toEqual({
+      kind: "deny",
+      reason: 'This session has not read that id. Read DEMO-7, DEMO-3 on the same server first: RetrieveEntities, entities [{type:"Issue", id:"DEMO-7"}, {type:"Issue", id:"DEMO-3"}], selecting identifier, parentIssue and subIssues. Then repeat this call. If the id belongs to another ticket, send the change to triage by SendMessage.',
+    });
+  }
+});
+
+test("[REQ-927] stale sub-issue recovery names every own key, even when it belongs to the second", () => {
+  const second = "DEMO-3";
+  const own: OwnTicket = { ...keyed, also: [{ tracker: "key", key: second, label: second }] };
+  const learned: TrackerIds = {
+    schema: 1, key: "l-000000000002",
+    servers: { [SERVER]: {
+      [second]: { uuid: OTHER, parent: null, at: 0 },
+      [SUB_KEY]: { uuid: SUB, parent: second, at: Date.now() - 25 * 60 * 60 * 1000 },
+    } },
+  };
+
+  const decision = decide({
+    role: "manager", own, toolName: `mcp__${SERVER}__PostComment`, toolInput: comment(SUB), learned,
+  });
+
+  expect(decision).toEqual({
+    kind: "deny",
+    reason: 'This session has not read that id. Read DEMO-7, DEMO-3 on the same server first: RetrieveEntities, entities [{type:"Issue", id:"DEMO-7"}, {type:"Issue", id:"DEMO-3"}], selecting identifier, parentIssue and subIssues. Then repeat this call. If the id belongs to another ticket, send the change to triage by SendMessage.',
+  });
+});
+
+for (const [tool, fields] of [
+  ["add_comment", { body: "progress" }],
+  ["update_issue", { state: "Done" }],
+  ["create_attachment", { url: "https://example.test/log.txt", title: "Log" }],
+] as const) {
+  test(`[REQ-934] Jira ${tool} requires both target keys to name the manager's ticket`, () => {
+    const own: OwnTicket = { tracker: "key", key: "ABC-7", label: "ABC-7" };
+    const call = (targets: Record<string, string>) => mcp(`mcp__jira__${tool}`, { ...targets, ...fields }, "manager", own);
+
+    allow(call({ issueKey: "ABC-7", issueId: "ABC-7" }));
+    for (const [issueKey, issueId] of [["ABC-7", "ABC-9"], ["ABC-9", "ABC-7"]] as const) {
+      expect(call({ issueKey, issueId }).kind).toBe("deny");
+      expect(call({ issueId, issueKey }).kind).toBe("deny");
+    }
+  });
+}
+
+test("[REQ-927] GitHub-only scope text omits Linear sub-issues", () => {
+  const reason = deny(mcp("mcp__github__update_issue", {
+    owner: "example", repo: "product", issue_number: 7, title: "blocked",
+  }, "manager", github), /This session may set/);
+
+  expect(reason).toContain("state and assignee");
+  expect(reason).not.toContain("Linear sub-issues");
 });

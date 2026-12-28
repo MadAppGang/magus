@@ -31,9 +31,15 @@
 //
 // Stdin: { session_id, hook_event_name, source?, reason?, cwd }. SessionStart
 // of a session that owns its record prints one JSON line whose
-// hookSpecificOutput.additionalContext is the brief; every other path prints
-// nothing. Exits 0 on every path, within a 3 s watchdog: a slow herdr publish
-// that uses the watchdog up leaves the brief out, never the session blocked.
+// hookSpecificOutput.additionalContext is the brief. One that had a record to
+// bind and could not (another process kept it locked, the write failed, or the
+// record was there and could not be taken) is told there to run its role skill
+// again: until it is bound, the guard takes it for a session with no role. Every
+// other path prints nothing. Exits 0 on every path, within a
+// 3 s watchdog: a slow herdr publish that uses the watchdog up leaves the brief
+// out, never the session blocked. A record another process keeps locked is not
+// written, and stderr says so: after 1 s for a session that owns it, after 2 s
+// for one that has still to bind.
 // Writes only the identity file and the attempt breadcrumb, never the progress file.
 
 import { existsSync } from "node:fs";
@@ -43,8 +49,11 @@ import { herdrIdsOf } from "../scripts/lib/herdr-meta.ts";
 import { clearRecord, publishRecord } from "../scripts/lib/herdr-publish.ts";
 import { recordMuxOf, sessionMuxNow } from "../scripts/lib/mux/session.ts";
 import {
+  BIND_LOCK_WAIT_MS,
   type BindResult,
   type ClaimAttempt,
+  HOOK_LOCK_WAIT_MS,
+  LockBusy,
   type StoreContext,
   aliasPath,
   bindSession,
@@ -62,6 +71,13 @@ import { isSessionId } from "../scripts/lib/state-core.ts";
 import { stateDir } from "../scripts/lib/window.ts";
 
 const WATCHDOG_MS = 3_000;
+const STARTED_AT = Date.now();
+/** What is kept back of the watchdog's time for the work around the wait for a lock. */
+const REPLY_MS = 500;
+/** What a session is told when it stays unbound although it had a record to bind. */
+const NOT_BOUND =
+  "Orchestrator: this session has no orchestrator role yet, because its record could not be written when the session started. " +
+  "Run its role skill again (/orchestrator:triage, /orchestrator:manager or /orchestrator:child) before any tracker call.";
 /** The orch-state CLI the brief names, beside this plugin's hooks. */
 const ORCH_STATE = join(import.meta.dir, "..", "scripts", "orch-state.ts");
 
@@ -101,6 +117,10 @@ function sessionStart(ctx: StoreContext, sessionId: string, payload: HookPayload
   const now = Date.now();
   const home = env.HOME || homedir();
   const session = sessionMuxNow(env, { home, stateDir: ctx.stateDir });
+  const self = ownPid(ctx.claudeConfigDir);
+  const lockWaitMs = ownedKey(ctx, sessionId) === null ? BIND_LOCK_WAIT_MS : HOOK_LOCK_WAIT_MS;
+  // Read last: finding the own process can take a while, and that time is gone too.
+  const leftMs = Math.max(0, STARTED_AT + WATCHDOG_MS - REPLY_MS - Date.now());
   let bound: BindResult;
   try {
     bound = bindSession(ctx, {
@@ -110,15 +130,20 @@ function sessionStart(ctx: StoreContext, sessionId: string, payload: HookPayload
       herdr: herdrIdsOf(env, session),
       mux: recordMuxOf(session),
       now,
-      self: ownPid(ctx.claudeConfigDir),
+      self,
       allowClear: source === "clear",
+      waitMs: Math.min(leftMs, lockWaitMs),
     });
   } catch (err) {
     if (claimId !== null) leaveAttempt(ctx, claimId, { sessionId, result: "unbound", reason: `write-failed: ${err instanceof Error ? err.message : String(err)}`, at: now });
-    throw err;
+    // A session that already owns its record can still be told its row; the missed write only left it unrefreshed.
+    if (err instanceof LockBusy) console.error(`orchestrator session-record: the record was not written: ${err.message}`);
+    const key = ownedKey(ctx, sessionId);
+    return key === null ? hookContext("SessionStart", NOT_BOUND) : briefOf(ctx, key);
   }
   if (claimId !== null) leaveAttempt(ctx, claimId, { sessionId, result: bound.ok ? "bound" : "unbound", reason: bound.ok ? bound.route : bound.why, at: now });
-  if (!bound.ok) return null;
+  // Any other miss leaves a session that has no record to bind, or one that is another live process's.
+  if (!bound.ok) return bound.why === "record-exists" ? hookContext("SessionStart", NOT_BOUND) : null;
 
   const record = readRecord(ctx, bound.key);
   if (record !== null) publishRecord(record, env);
