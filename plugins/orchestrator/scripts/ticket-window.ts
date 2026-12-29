@@ -6,10 +6,14 @@
 //
 // <launch> defaults to a Claude Code session in a new worktree named --name:
 //
-//   CLAUDE_WT_NAME=<name> CLAUDE_WT_COLOUR=<colour> claude -w <name> -n <name> --plugin-dir <dir> … [--model M] [--effort E] '/color <colour>'
+//   CLAUDE_WT_NAME=<name> CLAUDE_WT_COLOUR=<colour> claude -w <name> -n <name> --plugin-dir <dir> … [--settings <file>] [--model M] [--effort E] '/color <colour>'
 //
 // The --plugin-dir folders are this plugin and everything it depends on, so the
-// session has them whatever its repo installs. --launch, or ORCHESTRATOR_LAUNCH, replaces the
+// session has them whatever its repo installs. The --settings file,
+// <state dir>/launch-settings/<claim>.json, lets the session run the routine
+// commands the user has granted for the repo of the checkout (grants.ts) without a
+// permission dialog; without a grant there is none. When that file cannot be used,
+// the session starts without it and `grantsNote` in the output says why. --launch, or ORCHESTRATOR_LAUNCH, replaces the
 // default with `<launch> <name> <colour> -- <claude flags>`.
 //
 // Either launch is preceded by `ORCHESTRATOR_CLAIM='l-<id>'` (and
@@ -69,7 +73,7 @@
 //  11  which pane this runs in is not known, so neither is where to open. Read again after waiting
 //      for the checkout's lock
 //
-// A start that opened nothing leaves no claim and no copy of the ticket's text.
+// A start that opened nothing leaves no claim, no settings file and no copy of the ticket's text.
 //
 // One start at a time per checkout: `git pull`, `magus sync` and the worktree
 // creation all touch the same main checkout. A lock directory under the state
@@ -137,8 +141,9 @@
 // Internal: --print-line, with the flags of a start that name the session, is
 // how child-pane.ts gets a child's line. It runs the checkout checks, writes the
 // child's claim and prints, as JSON, cd '<dir>' && git pull --ff-only &&
-// { magus sync, where magus is installed } && <launch>, with the claim id. It
-// opens nothing, takes no lock and needs no multiplexer.
+// { magus sync, where magus is installed } && <launch>, with the claim id, and as
+// `grants` whether the user has answered every offer of that repo ("settled") or
+// not ("unasked"). It opens nothing, takes no lock and needs no multiplexer.
 //
 //   ticket-window.ts --cancel-deliver <pane>
 //
@@ -159,6 +164,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { HERDR_TIMEOUT_MS } from "./lib/herdr-cli.ts";
 import { callerCwd, callerPath } from "./lib/caller-cwd.ts";
+import { type LaunchGrants, launchGrants, launchSettingsPath, writeLaunchSettings } from "./lib/grants-file.ts";
 import { chooseStartMux } from "./lib/mux-choice.ts";
 import { BRIEF_ATTEMPTS, INLINE_PROMPT_LIMIT, briefPathFor, claimBriefPath, inlinePrompt } from "./lib/child-pane-core.ts";
 import { type PaneIO, type Result, TMUX_TIMEOUT_MS, herdr, herdrJson, leftInInput, paneIO } from "./lib/mux/io.ts";
@@ -938,7 +944,27 @@ function launchEnv(claimId: string): Array<readonly [string, string]> {
   return env;
 }
 
-function launchSpec(args: StartArgs | PrintLineArgs, claimId: string, pluginDirs: readonly string[]) {
+/**
+ * The grants of the checkout `dir` for the session of `claim`, its settings file
+ * written. One that cannot be written costs the session its grants, not its start.
+ */
+function giveGrants(dir: string, claim: string): LaunchGrants {
+  const given = launchGrants(storeContext(), dir, claim, PLUGIN_ROOT);
+  if (given.settings === null) return given;
+  try {
+    writeLaunchSettings(given.settings);
+    return given;
+  } catch (err) {
+    return { ...given, settings: null, note: `the session starts without the grants of ${dir}: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/** What a start prints about the grants: nothing unless the user should know something. */
+function grantsNote({ note }: LaunchGrants): { grantsNote?: string } {
+  return note === null ? {} : { grantsNote: note };
+}
+
+function launchSpec(args: StartArgs | PrintLineArgs, claimId: string, pluginDirs: readonly string[], granted: LaunchGrants) {
   return {
     name: args.name,
     colour: args.colour,
@@ -946,6 +972,7 @@ function launchSpec(args: StartArgs | PrintLineArgs, claimId: string, pluginDirs
     ...(args.effort !== undefined ? { effort: args.effort } : {}),
     ...(args.launch !== undefined ? { launch: args.launch } : {}),
     pluginDirs,
+    ...(granted.settings !== null ? { settingsFile: granted.settings.path } : {}),
     env: launchEnv(claimId),
   };
 }
@@ -1008,13 +1035,14 @@ function printLine(args: PrintLineArgs): never {
   const pluginDirs = launchPlugins();
   // Validate the line before a claim exists, so a bad value leaves nothing behind.
   try {
-    buildChildLine({ ...launchSpec(args, DRY_RUN_CLAIM, pluginDirs), dir });
+    buildChildLine({ ...launchSpec(args, DRY_RUN_CLAIM, pluginDirs, launchGrants(storeContext(), dir, DRY_RUN_CLAIM, PLUGIN_ROOT)), dir });
   } catch (err) {
     fail(err instanceof Error ? err.message : String(err));
   }
   const claim = writeLaunchClaim(args, "child", dir);
-  const line = buildChildLine({ ...launchSpec(args, claim, pluginDirs), dir });
-  console.log(JSON.stringify({ dir, branch, name: args.name, colour: args.colour, claim, line }, null, 2));
+  const granted = giveGrants(dir, claim);
+  const line = buildChildLine({ ...launchSpec(args, claim, pluginDirs, granted), dir });
+  console.log(JSON.stringify({ dir, branch, name: args.name, colour: args.colour, claim, grants: granted.grants, ...grantsNote(granted), line }, null, 2));
   process.exit(0);
 }
 
@@ -1168,9 +1196,10 @@ function start(args: StartArgs): never {
   const dir = resolveCheckout(args.dir);
   const branch = checkCheckout(dir, args.name);
 
+  let granted = launchGrants(storeContext(), dir, DRY_RUN_CLAIM, PLUGIN_ROOT);
   let line: string;
   try {
-    line = buildLaunchLine(launchSpec(args, DRY_RUN_CLAIM, pluginDirs));
+    line = buildLaunchLine(launchSpec(args, DRY_RUN_CLAIM, pluginDirs, granted));
   } catch (err) {
     fail(err instanceof Error ? err.message : String(err));
   }
@@ -1205,6 +1234,7 @@ function start(args: StartArgs): never {
           name: args.name,
           colour: args.colour,
           claim: DRY_RUN_CLAIM,
+          ...grantsNote(granted),
           line,
           prompt: args.prompt || null,
           lock: lockPath,
@@ -1220,9 +1250,10 @@ function start(args: StartArgs): never {
 
   // The claim exists before the line is typed; the line carries its id.
   const claim = writeLaunchClaim(args, "manager", dir);
-  line = buildLaunchLine(launchSpec(args, claim, pluginDirs));
+  granted = giveGrants(dir, claim);
+  line = buildLaunchLine(launchSpec(args, claim, pluginDirs, granted));
   const briefPath = join(state, "briefs", `${claim}.md`);
-  const written = [claimPath(storeContext(), claim), briefPath];
+  const written = [claimPath(storeContext(), claim), launchSettingsPath(state, claim), briefPath];
   dropClaim = () => {
     for (const path of written) {
       try {
@@ -1339,6 +1370,7 @@ function start(args: StartArgs): never {
         dir,
         sessionCreated: !hasSession,
         claim,
+        ...grantsNote(granted),
         typed: line,
         prompt: args.prompt || null,
         log: logFile,

@@ -67,7 +67,10 @@
 // the record's own (pid and start time), whatever id it reports.
 //
 // Output: one JSON document on stdout (plain text for a successful `read`); a
-// failure is { "error": "<sentence>", … }.
+// failure is { "error": "<sentence>", … }. `open` says as "grants" whether the user
+// has answered what sessions may do in the child's repo ("settled", or "unasked":
+// `grants.ts question --dir <repo>` asks), and as "grantsNote" why the child starts
+// without the grants of its repo, when it does.
 //
 // Exit codes:
 //   0   done (for open and close, also when the layout was refused or failed with nothing stranded).
@@ -662,6 +665,10 @@ interface PrintedLine {
   branch: string;
   claim: string;
   line: string;
+  /** Whether the user has answered every offer of the child's repo (grants.ts). */
+  grants: "settled" | "unasked";
+  /** Why the child starts without the grants of its repo, when it does. */
+  grantsNote?: string;
 }
 
 function printLine(cmd: Extract<ChildPaneCommand, { cmd: "open" }>): PrintedLine {
@@ -688,11 +695,11 @@ function printLine(cmd: Extract<ChildPaneCommand, { cmd: "open" }>): PrintedLine
   } catch {
     // Reported just below, with the output that could not be read.
   }
-  const { dir, branch, claim, line } = printed ?? {};
-  if (typeof dir !== "string" || typeof branch !== "string" || typeof claim !== "string" || typeof line !== "string") {
+  const { dir, branch, claim, line, grants, grantsNote } = printed ?? {};
+  if (typeof dir !== "string" || typeof branch !== "string" || typeof claim !== "string" || typeof line !== "string" || (grants !== "settled" && grants !== "unasked")) {
     throw new CliExit(EXIT_ERROR, `ticket-window.ts --print-line gave no usable answer: ${p.stdout.toString().trim()}`);
   }
-  return { dir, branch, claim, line };
+  return { dir, branch, claim, line, grants, ...(typeof grantsNote === "string" ? { grantsNote } : {}) };
 }
 
 function open(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "open" }>): Outcome {
@@ -773,6 +780,8 @@ function open(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "open" }>): Outc
       dir: printed.dir,
       branch: printed.branch,
       claim: printed.claim,
+      grants: printed.grants,
+      ...(printed.grantsNote !== undefined ? { grantsNote: printed.grantsNote } : {}),
       typed,
       children: children.length,
       promptDir,

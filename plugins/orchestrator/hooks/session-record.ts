@@ -140,10 +140,10 @@ async function bind(ctx: StoreContext, sessionId: string, payload: HookPayload, 
   return bound.key;
 }
 
-async function giveBrief(ctx: StoreContext, key: string, sessionId: string): Promise<void> {
+async function giveBrief(ctx: StoreContext, key: string, sessionId: string, launched: boolean): Promise<void> {
   const record = readRecord(ctx, key);
   if (record === null) return;
-  await print(startBrief(ctx, record, Date.now(), warn));
+  await print(startBrief(ctx, record, Date.now(), warn, launched));
   attempt("the brief is not noted", () => noteBrief(ctx, key, sessionId, Date.now()));
 }
 
@@ -155,7 +155,8 @@ function ownVersion(): string {
 async function sessionStart(ctx: StoreContext, sessionId: string, payload: HookPayload, env: NodeJS.ProcessEnv): Promise<void> {
   const key = await bind(ctx, sessionId, payload, env);
   if (key === null) return;
-  await giveBrief(ctx, key, sessionId);
+  // The launch line carries the claim and the settings together, and a resumed session has another line.
+  await giveBrief(ctx, key, sessionId, payload.source !== "resume" && claimIdOf(env) === key);
 
   maybeSpawnCleanup(ctx, env);
   attempt("the plugin's folder is not noted", () => void notePluginRoot(ctx, { root: PLUGIN_ROOT, version: ownVersion(), waitMs: LATE_LOCK_WAIT_MS }));

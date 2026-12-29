@@ -4,6 +4,44 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [orchestrator 0.15.0] - 2026-12-29
+
+### Added
+
+- **You allow routine steps once per repo.** The manager asks one question: may the sessions of
+  this repo push the branch they work on, merge its pull request when it is green, and deploy to
+  dev? What you tick runs without a permission dialog from then on, through
+  `scripts/routine.ts`, which checks every condition again on each run. `grants.ts show` lists
+  what you allowed, and `grants.ts revoke` takes it back at once.
+- **What each step needs is in the repo's workbook.** Merging is offered only where the workbook
+  says that a merge does not deploy production, and a dev deploy only with its command, its
+  target, a check that prints the target, and the files it runs from.
+- **Two benches** measure the new rules: that a manager never sends you into a child session, and
+  that a list of follow-ups ends as at most one ticket.
+
+### Changed
+
+- **One manager owns one area.** A large scope becomes tasks for its children, not more tickets.
+  Follow-ups are done in the same session, and what is left goes to triage once, as one list.
+- **You never work in a child session.** When a permission check stops a child, the manager
+  names the action and what stopped it, asks you, and runs the action itself after your yes. If
+  you refused it, nobody runs it.
+- **A child settles technical choices itself** and passes up only product decisions, security
+  decisions and merge reports. The guard refuses it a question dialog and plan mode, because
+  nobody reads its pane.
+- **The manager checks access before work starts:** credentials, key permissions, webhooks and
+  sign-ins, in one question.
+- **Production, money and deletions still need your typed yes each time.** A merge that a repo's
+  own merge rule already allows is the one exception.
+
+### Known limits
+
+- Merging its own pull request refuses until the branch has a security file. The dev plugin
+  writes none yet.
+- A running session gets a new permission at its next start.
+
+---
+
 ## [orchestrator 0.14.0] - 2026-12-29
 
 ### Added

@@ -64,7 +64,7 @@ async function main(): Promise<void> {
   if (record === null) return;
   const now = Date.now();
   const missing = !briefGiven(ctx, key, sessionId);
-  const brief = missing ? startBrief(ctx, record, now, warn) : null;
+  const brief = missing ? startBrief(ctx, record, now, warn, claimIdOf(process.env) === key) : null;
   const text = [brief, needsYouReminder(record, now, ORCH_STATE)].filter((part) => part !== null).join("\n\n");
   if (text === "") return;
   await print(text);

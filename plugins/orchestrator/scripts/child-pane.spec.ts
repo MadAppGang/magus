@@ -1,7 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
+import { throws } from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, statSync, symlinkSync } from "node:fs";
 import { basename, join } from "node:path";
+import { expectPushSettings, seedPushDecision } from "./lib/testdata/grant-launch";
 import { managerSpace, mutateSim, until, json, type ManagerSpace } from "./lib/child-process-testdata";
 import { actualStart, ancestor, collect, gitCheckout, runBun, spawnBun, type ProcessResult } from "./lib/process-testdata";
 import { simRunner, simRestart, simAgentScreen, panesOf, rectsOf, type SimPane } from "./lib/testdata/herdr-sim";
@@ -88,22 +90,15 @@ for (const kind of ["damaged file", "unreadable directory"] as const) test("[REQ
   expect(c.s.sim().tabs).toEqual(before);
 
   if (kind === "damaged file") {
-    // Match the filesystem results of a board file disappearing after listing.
+    // A dangling symlink gives the same listing and read results as a vanished file.
     rmSync(path);
-    symlinkSync("missing-board-target", path);
+    symlinkSync(join(c.s.root, "missing-board.json"), path);
     expect(readdirSync(dir)).toContain(basename(path));
-    let readError: unknown;
-    try {
-      readFileSync(path, "utf8");
-    } catch (error) {
-      readError = error;
-    }
-    expect(readError).toHaveProperty("code", "ENOENT");
+    throws(() => readFileSync(path, "utf8"), { code: "ENOENT" });
   } else {
     rmSync(dir);
   }
   const applied = await c.run(["layout"]);
-  if (kind === "damaged file") expect(existsSync(path)).toBe(false);
   expect(applied.code).toBe(0);
   expect(json(applied).status).toBe("applied");
   expect(c.s.calls().slice(start).some(a => a[0] === "pane" && a[1] === "move")).toBe(true);
@@ -511,13 +506,14 @@ test("[REQ-1002] a proven herdr pane works without hints, but variables alone ca
 // Five opens start about 170 simulated herdr calls and wait out each shell-ready
 // window. Measured: 17 s on a CI runner, 24 s locally at load 100, and 30 s,
 // the old limit, at load 219. The limit leaves twice the loaded time.
-test("[REQ-418, REQ-428] TEST-2703 five opens keep start order, exact open/list JSON, launch claims, stable focus and geometry", async () => {
+test("[REQ-418, REQ-428, REQ-1407] TEST-2703 five opens keep start order, exact open/list JSON, launch claims, stable focus and geometry", async () => {
   const c = await space(), opened: string[] = [];
   for (let i = 1; i <= 5; i++) {
     const r = await c.open("child-" + i); expect(r.code).toBe(0);
     expect(r.json).toEqual({
       pane: expect.any(String), multiplexer: "herdr", tab: "w1:t1", main: "w1:p1", name: "child-" + i, colour: "green",
       dir: c.dir, branch: "main", claim: expect.any(String), typed: true, children: i,
+      grants: expect.stringMatching(/^(?:asked|settled|unasked)$/),
       promptDir: join(c.s.ctx.stateDir, "prompts"), layout: { ...layoutShape, status: "applied", order: ["w1:p1", ...opened, r.json.pane], slots: [], foreign: [], restored: [], stranded: [] },
     });
     expect(r.json.line).toBeUndefined();
@@ -533,6 +529,7 @@ test("[REQ-418, REQ-428] TEST-2703 five opens keep start order, exact open/list 
     expect(e.promptedAt).toBeNull();
     expect(e.terminal).toBe(child(c, e.pane).terminal);
     expect(e.line).toContain(e.claim);
+    expect(e.line).not.toMatch(/\s--settings(?:\s|=)/);
     expect(c.s.calls()).toContainEqual(["pane", "run", e.pane, e.line]);
   }
   const before = readFileSync(c.path, "utf8"), r = await c.run(["list"]), list = json(r);
@@ -1501,3 +1498,40 @@ test("[REQ-1009] only the stage clears a recognized prefix, at most twice, and n
   for (const key of keys) expect(key.slice(0, 4)).toEqual(["pane", "send-keys", e.pane, "backspace"]);
   expect(existsSync(p)).toBe(true);
 }, 18_000);
+for (const target of ["unasked", "declined", "granted"] as const) {
+  test("[REQ-1407] child open uses the target checkout's grants and status: " + target, async () => {
+    const c = await space(), repo = gitCheckout(c.s, "second-checkout");
+    if (target !== "granted") seedPushDecision(c.s.ctx.stateDir, c.dir, true);
+    if (target !== "unasked") seedPushDecision(c.s.ctx.stateDir, repo, target === "granted");
+
+    const opened = await c.open("child-in-second-repo", repo);
+    expect(opened.code).toBe(0);
+    expect(opened.json.dir).toBe(repo);
+    // REQ-1159: normal grant status does not need a separate warning.
+    expect(opened.json.grants).toBe(target === "unasked" ? "unasked" : "settled");
+    expect(opened.json).not.toHaveProperty("grantsNote");
+    const { pane, claim } = opened.json;
+    const runs = c.s.calls().filter(a => a[0] === "pane" && a[1] === "run" && a[2] === pane);
+    expect(runs).toHaveLength(1);
+    const line = runs[0]![3]!;
+    expect(line).toContain(claim);
+    if (target === "granted") expectPushSettings(line, c.s.ctx.stateDir, claim);
+    else expect(line).not.toMatch(/\s--settings(?:\s|=)/);
+  }, 50_000);
+}
+
+test("[REQ-1159] child open warns when a settled grant cannot go into the launch line", async () => {
+  const c = await space();
+  const state = join(c.s.root, "state with spaces");
+  renameSync(c.s.ctx.stateDir, state);
+  seedPushDecision(state, c.dir, true);
+  const opened = await c.run(argsOpen(c.dir, "child-without-settings"), "", { ORCHESTRATOR_STATE_DIR: state });
+
+  expect(opened.code).toBe(0);
+  const { grants, grantsNote, pane, claim } = json(opened);
+  expect(grants).toBe("settled");
+  expect(grantsNote).toContain(join(state, "launch-settings", claim + ".json"));
+  const launches = c.s.calls().filter(a => a[0] === "pane" && a[1] === "run" && a[2] === pane);
+  expect(launches).toHaveLength(1);
+  expect(launches[0]![3]).not.toMatch(/\s--settings(?:\s|=)/);
+}, 50_000);

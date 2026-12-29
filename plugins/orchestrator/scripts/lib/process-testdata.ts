@@ -76,7 +76,20 @@ export function sandbox() {
     reports(): string[][] { return callLog(log).map(row => row.argv).filter(argv => argv[0] === "pane" && argv[1] === "report-metadata"); },
     sim(): SimState { return JSON.parse(readFileSync(env.QA_HERDR_STATE!, "utf8")); },
     saveSim(state: SimState) { writeFileSync(env.QA_HERDR_STATE!, JSON.stringify(state)); },
-    cleanup() { rmSync(root, { recursive: true, force: true }); },
+    cleanup() {
+      const deadline = performance.now() + 3_000;
+      for (;;) {
+        try {
+          rmSync(root, { recursive: true, force: true });
+          return;
+        } catch (error) {
+          // A late child write can refill a directory while rm is walking it.
+          const remaining = deadline - performance.now();
+          if ((error as NodeJS.ErrnoException).code !== "ENOTEMPTY" || remaining <= 0) throw error;
+          Bun.sleepSync(Math.min(50, remaining));
+        }
+      }
+    },
   };
 }
 

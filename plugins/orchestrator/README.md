@@ -206,7 +206,9 @@ bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLA
 | `layout` | Brings children whose pane was moved to another tab back, and re-applies the layout now |
 
 Each prints one JSON document on stdout (`read` prints text); a failure is
-`{"error":"<sentence>", …}`. `open` and `list` name the `multiplexer`.
+`{"error":"<sentence>", …}`. `open` and `list` name the `multiplexer`. `open` also says whether you
+have answered what sessions may do in the child's repo: `"grants": "settled"` or `"unasked"`, with
+`grantsNote` when the child starts without the grants there are.
 
 A child whose pane was moved keeps its place in the list: `open`, `close` and `layout` write its
 new pane id, and its old id on a command line still means it until then.
@@ -299,12 +301,17 @@ session's own workspace. Neither takes the focus. When both are in play, "Choosi
 says which. By default `<launch>` starts Claude Code in a new worktree named after the ticket:
 
 ```
-ORCHESTRATOR_CLAIM='l-<id>' CLAUDE_WT_NAME=<name> CLAUDE_WT_COLOUR=<colour> claude -w <name> -n <name> --plugin-dir <folder> … [--model M] [--effort E] '/color <colour>'
+ORCHESTRATOR_CLAIM='l-<id>' CLAUDE_WT_NAME=<name> CLAUDE_WT_COLOUR=<colour> claude -w <name> -n <name> --plugin-dir <folder> … [--settings <file>] [--model M] [--effort E] '/color <colour>'
 ```
 
 The `--plugin-dir` folders are this plugin and every plugin it depends on, so the session has them
 whatever the repo installs. They are typed without quotes: a folder whose path holds a space, a
 quote, `~` or `$` is refused with exit 1 before anything opens, and so is a missing dependency.
+
+`--settings` is there only when you have granted something for the repo (see
+[Standing permissions](#standing-permissions)): the file allows exactly those commands. When it
+cannot be used, because its path needs quotes, or the grants cannot be read or the file cannot be
+written, the session starts without it, and `grantsNote` in the launcher's output says why.
 
 **The launch claim.** Before it types or prints a line, the launcher writes a one-shot claim
 under a fresh launch id: the new session's role (manager for a window, child for a line that
@@ -322,8 +329,8 @@ called as:
 <launch> <name> <colour> [-- <claude flags>]
 ```
 
-The flags after `--` are the `--plugin-dir` folders, and the `--model` and `--effort` the start
-asked for, if any. The
+The flags after `--` are the `--plugin-dir` folders, the `--settings` file when there is one, and
+the `--model` and `--effort` the start asked for, if any. The
 command must start Claude Code in a worktree named `<name>`, and must type no prompt itself:
 the launcher's second stage waits for Claude Code to come up and types the prompt.
 
@@ -348,7 +355,8 @@ child's Bash call.
 
 The JSON a start prints names the `multiplexer`, the tmux `session` and `window` or the
 herdr `workspace` and `tab`, `via` (how this session's own pane was found: `process`, `session` or
-`variable`; null with `--session`), the `pane`, the `dir`, whether it typed the line, and the `log`.
+`variable`; null with `--session`), the `pane`, the `dir`, whether it typed the line, the `log`, and
+`grantsNote` when the session's grants need a word.
 
 | Exit | Meaning |
 |---|---|
@@ -359,7 +367,8 @@ herdr `workspace` and `tab`, `via` (how this session's own pane was found: `proc
 | `6` | Another start in the same checkout still holds the lock |
 | `11` | Which pane this session runs in is unknown or could not be read, or the stored multiplexer has no place for this session. The place is read again after a wait for the checkout's lock, so this exit can also come then (`after waiting for the checkout's lock: …`). Nothing was opened |
 
-A start that opened nothing leaves no claim and no copy of the ticket's text, whatever its exit.
+A start that opened nothing leaves no claim, no settings file and no copy of the ticket's text,
+whatever its exit.
 
 The detached second stage that types the prompt has exits of its own: `0` sent or ready, `1`
 `FAILED`, `4` `TIMEOUT`, `5` `GONE`, `7` `UNTRUSTED`, `8` `NOT_SENT`, `9` `DUPLICATE`, `10`
@@ -380,6 +389,9 @@ set, else in `~/.claude/orchestrator/`:
 | `progress/<key>.json` | A session's progress: tasks, dependencies, a block, holds, done. Written only by that session's own `orch-state` calls; a triage that takes over from one that has ended starts it afresh |
 | `notes/<key>.json` | A session's notes: the questions it has for you, what moved in its task table, and for triage the tickets filed out of each job. Written by that session's own `orch-state` calls, by the answer hook, and by triage when it closes a question of its product. Each write also stores whose notes they are (name, product, parent), so an open question can still be listed when the record is gone. A triage that takes over from one that has ended keeps the open questions and the filed tickets, and goes on counting the questions, so no id comes back. Removed with the record |
 | `release-blocks/<hash>.json` | What must be in place before a repo's next production release, one file per repo: its main checkout, or the git folder itself for a submodule or a bare repo. Written only by `orch-state release-block`, never pruned |
+| `grants/<hash>.json` | What you allow the sessions of a repo to do without a dialog, and every offer you have answered, one file per repo. Written only by the answer hook and by `grants.ts revoke`, never pruned |
+| `grants/<hash>.pending.json` | The question about a repo's permissions one session is asking now. Written by `grants.ts question`, removed by the answer. One that cannot be parsed is never replaced: `question` exits 4 with the `mv` command that sets it aside, and an answer grants nothing until then |
+| `launch-settings/<launch id>.json` | The permission rules a session was started with. Written by the launcher; deleted by `orch-state prune` after 24 hours |
 | `tracker-ids/<key>.json` | A manager's own tickets and their sub-issues as its Linear reads showed them: key, UUID, parent and when. Written only by the `PostToolUse` hook, read by the guard, removed with the record |
 | `by-session/<session id>` | The key a session id belongs to, so a resumed session finds its record |
 | `config.json` | The per-user answer to where new ticket windows open. Written only by `orch-config.ts --set`, never pruned |
@@ -395,6 +407,7 @@ set, else in `~/.claude/orchestrator/`:
 | `locks/rec-<key>` | Held for a moment by every change to that session's identity, progress, notes and tracker ids, so two writers at once both keep their change. A command waits 5 s for it, and a hook 1 s at most; one that cannot get it writes nothing. `cleanup` waits 1 s and `prune` tries once, and both keep a record they cannot lock |
 | `locks/panes-<key>` | Held by a `child-pane.ts open`, `close` or `layout` of that manager while it changes the pane list. `cleanup` and `prune` try it once before they remove that list, and leave it when it is busy |
 | `locks/blocks-<hash>` | Held for a moment by every change to a repo's release blocks |
+| `locks/grants-<hash>` | Held for a moment by every change to a repo's grants, and to the question about them |
 | `locks/board-<key>` | Held by `board.ts open` while it finds or opens the board pane, and for a moment by the watcher when it starts, so two calls never open two panes |
 | `locks/hold-<hash>` | Held for a moment while one session takes a hold on a name, so two sessions never take the same name at once |
 
@@ -406,7 +419,8 @@ takes no lock. A `progress` or `tracker-ids` file that cannot be parsed reads as
 next write keeps it beside the new one as `<file>.damaged.<epoch ms>`. A `notes` or
 `release-blocks` file that cannot be parsed is never replaced, because nothing could write its
 questions and blocks again: each write to it is refused, with the `mv` command that sets the file
-aside, and the band says `notes could not be read` on that session's row.
+aside, and the band says `notes could not be read` on that session's row. The same holds for a
+`grants` file: until it is set aside, nothing counts as granted.
 
 `SENT` means Claude Code took the prompt. After Enter the stage reads the session's own transcript
 for up to 23 s: the prompt counts when one user turn begins with the whole typed line. The transcript is
@@ -615,7 +629,7 @@ bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLA
 | `done` | the session finished, after its final report | manager, child |
 | `title "<words>"` | names this session's own tab or window `<ticket>-<words>`: lower-case letters and digits, the last words dropped over 48 characters. The session keeps the name others address it by | manager |
 | `show [--table]` | prints the record, or its task table | anyone |
-| `prune [--days 7]` | deletes records of sessions gone that long with their pane registries (never a record whose worktree is still on disk, one on the parent chain of a live session, or one whose notes hold an open question or cannot be read), aliases that name no record, files kept for a record that is gone (tracker ids, a leftover progress file, notes with no open question, the file of its board and that file's lock, damaged copies), claims, prompt and delivery files older than 24 hours, and stale temporary files; logs each to `cleanup.log`. A record another process is writing at that moment is kept. A record counts as gone only when its file is not there: when that cannot be looked at, nothing that goes with a missing record is deleted. Prints `{pruned, kept}`; `kept` gives the `key` and the `why` of each record that stays only for its notes, of notes that stay although their record is gone, and of what could not be looked at, a damaged record file among it. While a copy of a record that was set aside lies in `sessions/`, what belongs to its key stays, and `kept` names the copy | anyone |
+| `prune [--days 7]` | deletes records of sessions gone that long with their pane registries (never a record whose worktree is still on disk, one on the parent chain of a live session, or one whose notes hold an open question or cannot be read), aliases that name no record, files kept for a record that is gone (tracker ids, a leftover progress file, notes with no open question, the file of its board and that file's lock, damaged copies), claims, launch settings, prompt and delivery files older than 24 hours, and stale temporary files; logs each to `cleanup.log`. A record another process is writing at that moment is kept. A record counts as gone only when its file is not there: when that cannot be looked at, nothing that goes with a missing record is deleted. Prints `{pruned, kept}`; `kept` gives the `key` and the `why` of each record that stays only for its notes, of notes that stay although their record is gone, and of what could not be looked at, a damaged record file among it. While a copy of a record that was set aside lies in `sessions/`, what belongs to its key stays, and `kept` names the copy | anyone |
 | `cleanup [--dry-run] [--json] [--background]` | removes what ended sessions left behind (see [Ended sessions](#ended-sessions)), then prunes. `--dry-run` prints `WOULD REMOVE` and `WOULD KEEP` lines and writes nothing anywhere; a worktree only a squash or rebase merge could clear is `WOULD CHECK`, because that proof writes objects. `--json` prints the report as one JSON line, `ok: false` when an item failed; `--background` is what the SessionStart hook starts. A foreground run with a `FAILED` item exits 4 | the hook, every 15 minutes at most; triage runs `--dry-run` in its status round |
 
 The session is `CLAUDE_CODE_SESSION_ID`, so the CLI runs from inside a Claude Code session.
@@ -660,8 +674,9 @@ own record:
 | Session | Refused | Allowed |
 |---|---|---|
 | **Manager** | `/orchestrator:start-ticket`; the launcher, except as a `--dry-run`; `tmux` and `herdr` commands that open or move a pane, tab, window or session; creating, deleting or transferring a ticket; editing a title or description; every label change; any write to another ticket; any `gh issue` write without `-R <owner/repo>`, or with `GH_REPO` set | On its own ticket, and on each ticket its launch bound with `--also-ticket`: state, assignee, comments, and attached links or files. On a Linear sub-issue of one: comments. Reads of any ticket. The launcher as a `--dry-run`, which opens nothing, and `child-pane.ts`, to start a child |
-| **Child** | Every tracker write, comments included, every launcher call, `child-pane.ts`, and the same `tmux` and `herdr` commands | Reads |
-| **Triage**, or a session with no record | Nothing | Everything |
+| **Child** | Every tracker write, comments included, every launcher call, `child-pane.ts`, and the same `tmux` and `herdr` commands. Also `AskUserQuestion` and `EnterPlanMode`: nobody reads its pane, so both go to its manager by message | Reads |
+| **Triage** | A question to you that already carries its answers; the same for a manager. Only you answer | Everything else |
+| A session with no record | Nothing | Everything |
 
 A refusal names triage as the route, and the field, flag or tool that decided it. Progress
 goes into comments on the session's own ticket, because a hook cannot tell a progress edit
@@ -784,6 +799,123 @@ does not try to become one by matching more patterns. Known limits:
 - `orch-state register --role triage` in a plain session makes it triage, by design. A
   session that already has a role cannot change it.
 
+## Standing permissions
+
+Some steps come back in every job: push the branch, merge the green pull request, deploy to dev.
+You can allow them once per repo, and sessions started there from then on run them without a
+permission dialog. A manager asks once, for its own repo at its start and for a child's repo
+before it opens the child:
+
+| You allow | What a session may then do | Offered when |
+|---|---|---|
+| **Push a branch** | Push the branch that is checked out in its folder to the same name on origin | Always |
+| **Merge its own green PR** | Merge the pull request of that branch into the default branch | The workbook says `Merging deploys production: no` |
+| **Deploy to dev** | Run the one dev deploy command the question shows | The workbook has all four `Dev deploy` lines, and they keep [the rules for them](#the-dev-deploy-lines) |
+| **None** | Nothing. Claude Code asks you as before | Always |
+
+Each is one fixed command of `scripts/routine.ts`, with no arguments. A session's settings allow
+exactly that text, and the script checks its conditions again on every run. Production is never
+offered. An answer in your own words, instead of the options, grants nothing, and neither does a
+question that closed by itself while you were away.
+
+Only your answer to that question grants anything: a hook stores it, and only when the question was
+shown word for word as the script made it. No command grants. The question comes back only for an
+offer you have not answered yet, for example after the workbook's deploy lines changed.
+
+```
+bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/grants.ts" <command> [--dir <repo>]
+```
+
+| Command | Does |
+|---|---|
+| `question` | Says who asks you: `{"status":"settled"}`, nobody has to; `{"status":"pending","by":<session>}`, that session is asking now; `{"status":"ask","input":…}`, this one does, with `input` for `AskUserQuestion`. A session's question stands for 30 minutes, or until its process ends. For a manager or triage |
+| `show` | The offers of the repo and whether each was answered, and the grants, each with its exact command |
+| `revoke <id>\|all` | Takes back `push`, `merge-own` or `deploy-dev`. It holds at once, also for sessions that run now |
+
+`--dir` is any folder of the repo; without it, the folder the script is called from. When the workbook
+has lines for a power that is not offered, `question` and `show` say why in `notOffered`.
+
+| Exit | Meaning |
+|---|---|
+| `0` | Done |
+| `1` | Bad input, a folder whose repo git does not name, or a workbook that cannot be read. `question`, when an offer is open: this session is a child, owns no record, or another process holds it. `revoke`: that was not granted |
+| `4` | Another call held the repo's grants for 5 seconds, or the grants file, or for `question` the pending one, is damaged or could not be read or written. Nothing was changed; for a damaged file the message gives the command that sets it aside |
+
+### The dev deploy lines
+
+They stand in the workbook ([its form](#the-workbook)). The check is a command that prints the
+target, exactly as its line has it, and nothing else. The power is not offered when the command or
+the check:
+
+- holds a quote, a `$`, a pipe or anything else a shell would read;
+- names `prod`, `production` or `live` (the command and the target);
+- names an absolute path, or one with `..`;
+- is not written in the form its program has below;
+- uses a file or folder of the repo that `Dev deploy files` leaves out. Every word that names one
+  counts, also after a `=` or a one-letter option. So does the task runner's own file at the root: the
+  `package.json`, `Makefile`, `justfile` or `Taskfile.yml`.
+
+| Program | The one form it may have |
+|---|---|
+| `make`, `just`, `task` | `make <target> …`, then further targets and `NAME=value` words. No word begins with `-`, so no `-C`, `-f` or `-s`; for `just`, none holds a `/` |
+| `npm`, `pnpm`, `yarn`, `bun` | `npm run <script> …`, with `run` as the second word. No word begins with `-` before a `--`; what follows the `--` goes to the script: `npm run deploy -- --stage=dev` |
+| `node`, `bun`, `deno`, `python3` and other interpreters | `python3 <file> …`. The file is one of the repo, and its word has a `/` or a `.` in it: `python3 deploy.py -e dev`, never `python3 -m deploy` |
+| A script file of the repo | `./deploy.sh …`, with any words after it |
+| Any other program | No shell and no program that runs another one, such as `bash`, `env`, `sudo` or `ssh`, and none that may fetch the code it runs: `npx`, `pnpx`, `bunx`. A path is a word of its own or stands after a `=`: `terraform -chdir=infra/dev …`, never `-xCinfra/dev` |
+
+To deploy from another folder, add a target or a script at the root that does it, and list both files.
+
+### The routine commands
+
+```
+bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/routine.ts" push | merge-own | deploy-dev
+```
+
+They work on the repo and the branch of the folder they are called from. The grants and the
+workbook are read from the main checkout, never from the session's worktree, so a branch cannot
+change its own rules. The default branch is the one origin names at that moment. Directly before the
+push, the merge or the deploy, the grant and the workbook's lines are read again, and a line that
+changed meanwhile is a refusal. So is what cannot be read.
+
+Give the Bash call a timeout of 600000 ms: a push runs the repo's own hooks, and a deploy takes its time.
+
+| Command | Refused unless |
+|---|---|
+| `push` | The branch is neither the default branch nor the workbook's `Release branch`. Without that line, a branch with `prod`, `production`, `live` or `release` in its name is refused as well. Origin has one push address, of the repository it is fetched from; https for one and ssh for the other is fine. It never forces |
+| `merge-own` | The workbook says `Merging deploys production: no` and has a `Release branch` line; the branch's security decisions are on file and each is approved as it now reads; the open pull request comes from this repo and no fork, has this commit as its head and the default branch as its base; it is no draft, nobody asks for changes, at least one check passed, none failed or still runs, and GitHub would merge it at once. The repository is the one origin's address names, whatever `gh` has as its default. It makes a merge commit, for exactly the commit it checked, at that moment or not at all, never through a merge queue. It says so only when GitHub then calls the pull request merged, also when `gh` reported an error; the JSON line then has a `note` |
+| `deploy-dev` | The workbook's four `Dev deploy` lines are those you granted; every listed file is as on the default branch, before the check and again after it, and so is a configuration file of the task runner that nobody has to list (`.npmrc`, `.pnpmfile.cjs`, `pnpm-workspace.yaml`, `.yarnrc`, `.yarnrc.yml`, `bunfig.toml`); the check command exits 0 within 60 seconds and prints the target and nothing else. Both commands run without a shell, from the root of the caller's worktree |
+
+The security decisions of a branch are in `magus/security/<branch>.md` in the repo's common git
+folder, one `## S<n>: <title>` entry each. `Status: approved <digest>` holds only for the text it
+was given for: an entry edited later counts as not approved.
+
+| Exit | Meaning |
+|---|---|
+| `0` | Done. One JSON line says what |
+| `1` | Refused, with the reason; nothing was pushed, merged or deployed |
+| `2` | `git`, `gh` or the deploy command failed, or origin does not name its default branch. `merge-own`: also an origin whose address is no repository on GitHub, a merge that GitHub refused, with its reason, and one of which it is not known whether it happened: look at the pull request's page |
+| `3` | Not granted for this repo, taken back, or its grants could not be read. The message says what to do instead: the ordinary command for a push or a merge, a question to you for a deploy |
+
+Limits:
+
+- A session learns of its grants when it starts. One that runs already meets the dialog until its
+  next launch; a `revoke` holds at once.
+- A session resumed or started by hand has no such settings, and asks as usual.
+- A repo that allows only squash or rebase merges answers `merge-own` with exit 2.
+- An account that may bypass the rules of the default branch merges past a merge queue: `merge-own` then
+  merges at once, where another account is refused.
+- The files listed under `Dev deploy files` are what is compared with the default branch. A file that
+  only another file names, such as a script a `Makefile` calls, is not noticed, so name them all. Nor
+  is a folder that other programs take glued to several one-letter options, as in `-xCinfra`.
+- `bun run deploy` and `yarn run deploy` run a file or an installed program of that name when the
+  `package.json` has no such script.
+- A word that is meant otherwise and is also the name of a folder at the root, such as the `dev` of
+  `ENV=dev` beside a folder `dev/`, counts as that folder: list it.
+- An ssh alias (`git@work:owner/repo`) is a host of its own, and not GitHub.
+- A check that GitHub has not created yet is not seen, unless the repo requires it.
+- A pull request whose base branch is changed in the seconds between the check and the merge is merged
+  into the new base.
+
 ## The herdr sidebar
 
 Under herdr, each orchestrated session also publishes its state to herdr's own sidebar
@@ -806,13 +938,35 @@ line in the product's `CLAUDE.md` makes every session find it.
 # Orchestration workbook
 
 ## Rules                your standing rules, quoted
-## Release              release branch, release procedure, merge rule, scope check
+## Release              release branch, release procedure, scope check
+## Merge rule           who merges when, and the lines below
 ## Status script        where it lives, how to run it
 ## Repos for children   which repos take a child, trust already granted
 ## Shared environments  what sessions share; one live session holds each at a time
 ## Areas                which parts collide (feeds the packing rule and overlap checks)
 ## Decisions            your words, quoted, and where each was recorded
 ```
+
+Scripts read these lines of `## Merge rule` ([Standing permissions](#standing-permissions)). Each
+stands alone, once, as written here and outside a code block; leave out what the product does not have.
+A line written another way, such as `* **Release branch**: prod` or `- The release branch: prod`, is not
+taken for a missing one: push and merge are refused, or the power is not offered, and the line is
+quoted. The same holds for a line anywhere in the workbook that begins with one of these names, such
+as `- Release branches: stable, prod`, and for another heading that says "merge rule", such as
+`### Merge Rule` or `## Merge rule (main repo)`.
+
+```markdown
+- Merging deploys production: no
+- Release branch: `prod`
+- Dev deploy command: `make deploy ENV=dev`
+- Dev deploy target: `dev`
+- Dev deploy check: `make deploy-target ENV=dev`
+- Dev deploy files: `Makefile`, `deploy/`
+```
+
+`Release branch` is `none` when there is no such branch, else the branch's name without `origin/`.
+What the dev deploy lines may hold is in [The dev deploy lines](#the-dev-deploy-lines). `make` prints
+each command it runs, so the recipe of such a check begins with `@`: `@echo $(ENV)`.
 
 Answers are stored by their content:
 
@@ -834,7 +988,7 @@ the workbook (for example `prod..main`), and says whether anything in it is unpr
 
 | Variable | Read by | Does |
 |---|---|---|
-| `ORCHESTRATOR_STATE_DIR` | launcher, hooks, `orch-state`, `board`, band | Where the log, locks, claims and records live (an absolute path). Default `~/.claude/orchestrator/`. The launcher passes it on to the sessions it starts |
+| `ORCHESTRATOR_STATE_DIR` | launcher, hooks, `orch-state`, `board`, `grants`, `routine`, band | Where the log, locks, claims and records live (an absolute path). Default `~/.claude/orchestrator/`. The launcher passes it on to the sessions it starts |
 | `ORCHESTRATOR_LAUNCH` | launcher | Your own launch command, as `--launch` |
 | `ORCHESTRATOR_MULTIPLEXER` | launcher, hooks, `orch-state`, `orch-config`, `child-pane` | `tmux` or `herdr` overrides detection and the stored choice; any other value is an error |
 | `ORCHESTRATOR_CLAIM` | hooks, `orch-state` | Set by the launcher on the line it types: the launch claim the new session binds to. Never set it yourself |
@@ -845,9 +999,9 @@ the workbook (for example `prod..main`), and says whether anything in it is unpr
 | `HERDR_ENV`, `HERDR_PANE_ID` | launcher, hooks, `orch-state`, `orch-config`, `child-pane` | herdr detection, and the herdr pane to check first. It counts only when that pane hosts this process |
 | `HERDR_SOCKET_PATH` | `orch-config`, `child-pane`, hooks | Where terminal-slot records are found, and whether a herdr server can be there at all |
 | `XDG_STATE_HOME` | `child-pane` | Where terminal-slot records are found. Default `~/.local/state` |
-| `CLAUDE_CODE_SESSION_ID` | launcher, `child-pane`, `orch-state`, `orch-config`, hooks | The session a call belongs to, set by Claude Code; also used to find the herdr pane that carries it |
+| `CLAUDE_CODE_SESSION_ID` | launcher, `child-pane`, `orch-state`, `orch-config`, `grants`, hooks | The session a call belongs to, set by Claude Code; also used to find the herdr pane that carries it |
 | `PWD` | every script | The folder a script was called from, since `--cwd` makes the plugin's folder its own |
-| `CLAUDE_CONFIG_DIR` | `orch-state`, `board`, hooks, band | Where Claude Code's session files are. Default `~/.claude` |
+| `CLAUDE_CONFIG_DIR` | `orch-state`, `board`, `grants`, hooks, band | Where Claude Code's session files are. Default `~/.claude` |
 
 ## Ended sessions
 

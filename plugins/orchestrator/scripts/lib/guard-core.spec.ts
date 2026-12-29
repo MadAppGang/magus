@@ -872,3 +872,31 @@ test("[REQ-1059] shell wrappers, substitutions and tmux subcommands do not hide 
     allow(bash(command));
   }
 });
+const questionInput = {
+  questions: [{ question: "Which region?", header: "Region", multiSelect: false, options: [
+    { label: "East", description: "Use the east region" },
+    { label: "West", description: "Use the west region" },
+  ] }],
+};
+
+for (const role of ["triage", "manager"] as const) {
+  test("[REQ-1402] " + role + " can ask and enter plan mode but cannot supply an answer", () => {
+    const call = (toolName: string, toolInput: unknown) => decide({ role, own: null, toolName, toolInput });
+    allow(call("AskUserQuestion", questionInput));
+    allow(call("AskUserQuestion", { ...questionInput, answers: {} }));
+    expect(deny(call("AskUserQuestion", { ...questionInput, answers: { "Which region?": "East" } }), /Only the user/))
+      .toBe("Only the user answers a question. Call it again without answers.");
+    allow(call("EnterPlanMode", {}));
+  });
+}
+
+test("[REQ-1402] a child must send its question or plan to the manager instead", () => {
+  const call = (toolName: string, toolInput: unknown) => decide({ role: "child", own: null, toolName, toolInput });
+  for (const toolInput of [questionInput, { ...questionInput, answers: { "Which region?": "East" } }]) {
+    expect(deny(call("AskUserQuestion", toolInput)))
+      .toBe("Nobody reads this pane. Send the question to your manager with SendMessage, with the options and your recommendation, and wait for the reply.");
+  }
+  expect(deny(call("EnterPlanMode", {})))
+    .toBe("Nobody reads this pane, so nobody can approve a plan here. Write the plan to a file, send its path to your manager with SendMessage, and wait for the reply.");
+  allow(call("Bash", { command: "git status" }));
+});

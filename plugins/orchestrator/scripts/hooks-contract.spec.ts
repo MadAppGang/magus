@@ -9,10 +9,17 @@ const registration = () => JSON.parse(readFileSync(script("hooks/hooks.json"), "
   hooks: Record<string, Registration[]>;
 };
 
-test("[REQ-910] guard timeout continues only on the inner registered command", () => {
+test("[REQ-910, REQ-1403] the guard routes questions and plan mode and continues only on command timeout", () => {
   const { hooks } = registration();
   const guard = hooks.PreToolUse!.find(row => row.hooks.some(h => h.command.includes("/hooks/guard.ts")))!;
-  expect(guard.matcher).toBe("^(Bash|Skill|SlashCommand|mcp__.*)$");
+  expect(guard.matcher).toBe("^(Bash|Skill|SlashCommand|AskUserQuestion|EnterPlanMode|mcp__.*)$");
+  const routes = new RegExp(guard.matcher!);
+  for (const name of ["AskUserQuestion", "EnterPlanMode", "Bash", "Skill", "SlashCommand", "mcp__example__Read"]) {
+    expect(routes.test(name)).toBe(true);
+  }
+  for (const name of ["ExitPlanMode", "Read", "OtherAskUserQuestion", "EnterPlanModeExtra"]) {
+    expect(routes.test(name)).toBe(false);
+  }
   expect(guard).not.toHaveProperty("onFailure");
   const command = guard.hooks.find(h => h.command.includes("/hooks/guard.ts"))!;
   expect(command).toMatchObject({ type: "command", timeout: 5, onFailure: "continue" });

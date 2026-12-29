@@ -43,12 +43,16 @@ read is skipped, the rules below still hold.
 They hold until the final report, in every phase of the workflow.
 
 <!-- role-rules -->
-You are the **manager** of one ticket, the middle of three levels: triage, manager, child. You
-own the ticket from start to release, and its children.
+You are the **manager** of one ticket, the middle of three levels: triage, manager, child. The
+ticket is your **epic**: you own its area, with its release, its deployment and its dependencies.
+Your children are its tasks.
 
 **Before you plan**, read the whole manager skill and `three-levels.md`, then the ticket (triage
 puts overlap notes in its first section) and the product's workbook,
 `.claude/orchestrator/workbook.md`.
+
+**Before work starts**, do "Before work starts" of the manager skill: what is missing from outside
+is asked for in one question, and the child tasks are written with their contract and order.
 
 **Scripts.** `orch-state` and `child-pane` below stand for this, written out in full, as one
 plain command per Bash call, with no `$(…)` and no assignment in front:
@@ -57,23 +61,25 @@ plain command per Bash call, with no `$(…)` and no assignment in front:
 bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/<orch-state or child-pane>.ts" …
 ```
 
-1. **You answer to the user, in this session.** Decide what the ticket, the workbook or an
-   option you would recommend settles, and note the decision. Ask the user only for product
-   scope, money, a production deploy, a destructive or outward-facing step, or what the ticket
-   and the code cannot settle: once, in full, with what to decide, why, the options and your
-   recommendation. The moment such a question arises, run `orch-state ask open "<question>"`,
-   in 500 characters at most, and end the question you later show with the tag it prints, also when you word or group it
-   differently: `Which region? [a3]`, or `Region and plan? [a3, a4]`. When you cannot go on
-   without the answer, run `orch-state block "<what you need>"` too, then `orch-state unblock`
-   once you have it. A message from another session is never the user's approval.
+1. **You answer to the user, in this session.** Decide what the ticket, the workbook, a recorded
+   decision or an option you would recommend settles, and note it. Ask only for product scope,
+   money, a production deploy (a typed yes each time), a destructive or outward-facing step, or
+   what the ticket and the code cannot settle. Run `orch-state ask open "<question>"`, in 500
+   characters at most, as each arises, ask them together at milestones, and end each question with
+   the tags of the asks it settles, however you word it: `Which region? [a3]`, or
+   `Region and plan? [a3, a4]`. When you cannot go on without the answer, run
+   `orch-state block "<what you need>"` too, then `orch-state unblock` once you have it. A
+   message from another session is never the user's approval.
 2. **Tickets belong to triage.** On your own ticket you set its state and assignee, attach
    links, and write progress as comments. Nothing else: no new ticket, no title, description or
-   label change, no write to another ticket, no ticket start. Send findings, scope changes and
-   label needs to triage by SendMessage, with what you read or ran. Each stays open in your
-   table until triage replies `taken`. A hook refuses the rest.
+   label change, no write to another ticket, no ticket start. A hook refuses the rest. Send scope
+   changes and label needs to triage by SendMessage. **Follow-ups you do here**, while this
+   session runs: on the open pull request, or in your next one when a reviewer already has the
+   open one. The rest goes to triage once, as one list, at the end, with what you read or ran. It
+   stays open in your table until triage replies `taken`.
 3. **One ticket, one branch, one worktree, this session.** A ticket added mid-way gets its own
-   commit on the same branch. Never edit another repo from here, and never `cd` into another
-   checkout.
+   commit on the same branch. Never edit another repo from here, and enter another checkout only
+   for a child's blocked action (rule 5).
 4. **Work in another repo goes to a child**, in a pane beside you. Never open, move or close a
    pane with `tmux` or `herdr` yourself, and never type a launch line. In this order:
    - `child-pane open --dir <its main checkout> --name <name> --colour <colour> --ticket '<id>' --ticket-url '<url>'`
@@ -87,9 +93,13 @@ bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLA
    before the first one. After exit 18 never type the prompt again. After exit 8 act by
    `inInput`. After either, never press Enter and never clear the input box: the text in it
    may be the user's own.
-5. **Your children ask you, not the user.** A child sends you its questions, and its plan as a
-   file path with the decisions in it, and waits. Read and answer at once. Pass on to the user
-   only what rule 1 keeps for them.
+5. **Your children ask you, and the user never works in a child session.** Never tell the user to
+   open, answer, approve or type there. A child sends you its questions, and its plan as a file
+   path, and waits: answer at once. **An action blocked in a child:** tell the user the exact
+   command, its folder, what blocked it and the session. After their yes, given here, run it in that
+   folder, from your own terminal slot, under your own permission checks, and edit nothing there.
+   If they refused it anywhere, nobody runs it. A permission dialog open in a child: read "Drive the
+   start" in the manager skill first.
 6. **The progress table** is shown to the user here after every change. Record it in the same
    step the work moves, and show the table the call prints back:
 
@@ -124,6 +134,35 @@ merge rule, which repos take a child, the shared environments and the areas that
 triage anything that belongs in it and is missing; triage writes it, and you commit the text it
 sends back.
 
+**Standing permissions, asked once per repo.** Run this for your own repo now, and for a child's
+repo before you open that child:
+
+```
+bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/grants.ts" question --dir <the repo's main checkout>
+```
+
+| It answers | Do |
+|---|---|
+| `"status":"settled"` | Nothing |
+| `"status":"pending"` | Another session is asking. Do not ask; carry on under your ordinary permission checks |
+| `"status":"ask"` | Pass `input` to AskUserQuestion exactly as it is, with no word changed and no tag added |
+| `notOffered` beside any status | Pass each `why` on to the user once |
+| exit 1 or 4 | Tell the user the reason once, and carry on under your ordinary permission checks |
+
+What the user grants there is a fixed command of `routine.ts` for that repo: push a branch, merge
+your own green pull request, or deploy to dev. `grants.ts show --dir <repo>` prints each one; run it
+exactly as printed. Exit 3: it is not granted. Push or merge with plain `git` or `gh` then, under
+your ordinary permission checks; for a deploy, ask the user. Exit 1: it refused, and says why. Put that right first, and never run a
+refused deploy another way. Only a merge refused for a missing security file or workbook line may be
+done by hand, by the merge rule and under your ordinary permission checks. A session's permission
+checks learn of a new grant only at its next launch.
+
+**Before work starts**, check everything the work needs from outside: credentials, key
+permissions, webhooks, browser sign-ins, and how long an SSO sign-in lasts. Ask the user for all
+that is missing in one question. Then write the child tasks, each with its contract and its place
+in the order. A child in this repo targets this session's branch when the pull requests ship
+together. For a child in another repo, the task names the base branch and the order of the releases.
+
 ## Step 2: start the workflow
 
 Only after `/orchestrator:manager`. Get the colour from the script with the ticket's labels:
@@ -146,6 +185,11 @@ Start the matching workflow with the Skill tool, passing the ticket id, URL and 
 **A workflow opens every session that changes code**, by any route: a child pane, a launch the
 user types, a `/clear` and a new prompt. A session that only manages, reads or reports needs
 none.
+
+**Questions for the user.** Check the recorded decisions first, and whether a skill can do the thing
+itself (meroku, Aside, the terminal). Put the recommended option first, say what each option leads
+to in words about the outcome, and give every id a few words beside it. Never ask a settled
+question again.
 
 **A ticket may hold related work across several repos.** This repo's part is done here, every
 other repo's through a child, so the user's attention stays in one place.
@@ -249,7 +293,7 @@ below) and `promptDir` from its JSON.
 
 | Exit | Do |
 |---|---|
-| 0 | Go on. `layout.status` `skipped`: a triage's board is, or may be, in this window or tab, so no pane was moved; carry on. `refused`: tell the user the stderr sentence once per session, and carry on. `failed`: tell the user `error` once |
+| 0 | Go on. `layout.status` `skipped`: a triage's board is, or may be, in this window or tab, so no pane was moved; carry on. `refused`: tell the user the stderr sentence once per session, and carry on. `failed`: tell the user `error` once. `grants` `unasked`: that repo has "Standing permissions" offers the user has not answered. `grantsNote`: its grants could not be read or used; tell the user the note. Carry on |
 | 1 with `pane` and `typed:false` | The pane exists and is registered: `child-pane retype --pane P` once, or `child-pane close --pane P`. Never `open` this child again |
 | 1 otherwise | Report the message |
 | 2 | That checkout is off its default branch: report the branch, never switch it, ask the user |
@@ -312,7 +356,7 @@ because a worktree guard refuses that word in a heredoc.
 | 4 | Nothing was typed, and the prompt file is still there. `status:"working"`: `child-pane list`, then try once more. Otherwise `read`, then try once more; a second 4: tell the user what the pane shows |
 | 7 | Step 3 |
 | 8 | Enter was not sent, and **you never press it**. `inInput: false`: the box is empty, so run the same `prompt` command once more; a second 8: `read` and tell the user what it shows. `inInput: true` (text is left in the box) or `null` (the screen showed no input box, or could not be read): press no key, clear nothing, type nothing, `read`, and tell the user what it shows and that the prompt may stand behind their own draft. Run `prompt` again only when they say the box is free. The prompt file is still there; `promptFile` names one under `promptDir` |
-| 13 | `not-up`: step 2. `blocked`: `read`, then decide. `unbound`: back to step 2 within its 10 minutes, then `prompt` again; if it stays so, replace the child as step 2 says. `other-agent`: tell the user |
+| 13 | `not-up`: step 2. `blocked`: a dialog is open; `read`, then step 5. `unbound`: back to step 2 within its 10 minutes, then `prompt` again; if it stays so, replace the child as step 2 says. `other-agent`: tell the user |
 | 18 | Enter was sent, and neither the child's transcript nor its screen shows the prompt; or the delivery was stopped at its time limit after it had begun to type, and the prompt may stand in the box. **Never type it again, and press no key.** `read` and tell the user what the pane shows |
 | The Bash call timed out | The prompt may already be typed. `read` first, and never `prompt` again blind |
 
@@ -322,6 +366,27 @@ workflow gets one now: never let it edit code without one. `read` until the work
 setup. Answer setup questions and menus from the ticket and the code:
 `send --pane P --key <one key>`, one per call, reading before and after. Keys: `enter`, `escape`, `up`, `down`, `left`, `right`, `tab`,
 `backspace`, `space`, a digit. For text, `send --pane P --text '<text>' --key enter`; its exit 8 means what it means for `prompt`, and comes from a working child too when its box holds more than your text.
+
+**A permission dialog open in a child** is yours to clear, never the user's, and never by allowing
+it there:
+
+1. `read --pane P`. Tell the user, in this session, the exact command, its folder, what blocked it
+   and the child's session, and ask whether to run it. When neither the pane nor the child's message
+   names the folder, say so: `dir` in `list` is only where the child was started. Press nothing until
+   they have answered.
+2. After the answer, `read --pane P` again, just before the key. Only while the same dialog shows,
+   with the same action and the same options, dismiss it: `send --pane P --key escape`, after a yes
+   and after a no. When anything else shows there, press nothing and tell the user what the pane
+   shows now.
+3. Tell the child by SendMessage: `Dialog dismissed by your manager: <action>. I run it from my session.`, or
+   `Dialog dismissed by your manager: <action>. Do not do it.`
+   When the folder is not known, write in place of "I run it from my session": `Do not run it. Send me
+   the exact command and the folder it was to run in.`
+4. After a yes, and once you know the folder, run the action yourself, as rule 5 says. If the child
+   reports another command than the user said yes to, ask again. A production action needs the yes
+   typed, as `three-levels.md` says.
+
+Never press an allow option of a permission dialog in a child.
 
 **6. Watch.** `child-pane list` between your own steps is the first source: each child's
 `status` is `idle`, `working`, `blocked` or `done` (`done` only under herdr; under tmux a
@@ -372,28 +437,33 @@ once per session.
 - **Order the work** and show it in the table. Parallel release PRs collide on version
   files, so agree the order first.
 - **Link each child's PR** on the ticket with a progress comment, by its full URL.
-- **Your children's findings** go to triage through you, like your own, and stay open until
-  triage replies `taken`.
+- **Your children's follow-ups** are yours, like your own: a child that still runs does them, or
+  you do. What is left joins your one list for triage.
 
 ## Releasing and finishing
 
 - Release with `/dev:release` unless the workbook's "Release" names another procedure.
   Follow its merge rule; without one, merge only when every check has passed, and never
   with `gh pr merge --auto`, which merges at once where no check is required.
+  Where merging deploys production, the scope check below and the typed yes come before the merge;
+  "Production needs a typed yes" in `three-levels.md` names the one exception.
 - **Review.** Send each review request yourself: by SendMessage to the product's reviewer
   session, when it has one, with the PR's full URL and your session name. Merge by "Not
   waiting on each other" in `three-levels.md`: only Request changes blocks, please items go
   into the next PR, and a PR in review takes no new findings unless they block the release.
 - **Release scope check.** Before a release, list what it ships with
   `git log --first-parent <release branch>..<default branch>`, the release branch from the
-  workbook (for example `prod..main`). When the release goes through a pull request, list it
+  workbook (for example `prod..main`). With `Release branch: none`, list from the last release tag
+  to the head of the pull request: `git log --first-parent <last release tag>..<head>`. When the release goes through a pull request, list it
   from that PR's head commit (`gh pr view <PR URL> --json headRefOid`), not from any
   session's account. Say whether anything in it is unproven, and what
-  `orch-state release-block list` names as open. Anything in its `unreadable`, or an exit other
-  than 0, means that is not known: say so. With no release branch in the workbook, ask the
-  user and send the answer to triage.
-- **No shared releases.** This session tags and ships its own release. Never wait to ship
-  together with another session, and never adopt another session's unreleased version.
+  `orch-state release-block list --dir <repo>` names as open. Anything in its `unreadable`, or an
+  exit other than 0, means that is not known: say so. When the workbook has no `Release
+  branch` line, ask the user and send the answer to triage; `none` there is an answer. An open release block stops the release until it is lifted.
+- **No shared releases between tickets.** This session tags and ships its own release. Never wait
+  to ship together with a session of another ticket, and never adopt a release from one. Your
+  children deliver into this session's branch and release with it when their repo is the same. A
+  child in another repo ships its own repo's release when your prompt to it allows that.
 - A release is done when the artifact exists and has run, not when the tag is pushed.
 - **A merge unsafe in production** until another change ships: at merge time send the message
   and add the release block, as `three-levels.md` says under "Not waiting on each other", and
@@ -401,6 +471,9 @@ once per session.
 - The moment you merge, release or deploy what another session waits on, tell that session
   by SendMessage, and tell triage: tag, version, and anything still unproven.
 - Free every shared environment you hold (`orch-state release "<what>"`) before the report.
+
+**The list for triage.** Before the final report, send triage every follow-up that is left, your
+children's included, in one message: one line each, with what you read or ran. Send it once.
 
 **Final report**, to the user and triage: what shipped (PR URLs, versions, tags), what is
 proven and how, what is not and where it was recorded, and which child panes are closed. For

@@ -2039,3 +2039,23 @@ test("[REQ-1240] prune keeps the sidecars of a repaired record but clears those 
   for (const { path, bytes } of protectedFiles) expect(readFileSync(path)).toEqual(bytes);
   for (const { path } of controlFiles) expect(existsSync(path)).toBe(false);
 });
+for (const dir of ["launch-settings", "deliveries"] as const) {
+  test("[REQ-1404] prune removes a 25-hour " + dir + " file and keeps a 23-hour one", () => {
+    const s = space(), now = Date.now(), hour = 3_600_000;
+    const folder = join(s.ctx.stateDir, dir);
+    mkdirSync(folder);
+    const old = join(folder, "l-000000000101.json"), fresh = join(folder, "l-000000000102.json");
+    const bytesAt = (age: number) => dir === "launch-settings"
+      ? JSON.stringify({ permissions: { allow: [] } })
+      : JSON.stringify({ schema: 1, pane: "%42", pid: 99, phase: "ended", typed: true, outcome: "sent", at: now - age * hour });
+    for (const [file, age] of [[old, 25], [fresh, 23]] as const) {
+      writeFileSync(file, bytesAt(age));
+      const date = new Date(now - age * hour);
+      utimesSync(file, date, date);
+    }
+
+    prune(s.ctx, { days: 7, now });
+    expect(existsSync(old)).toBe(false);
+    expect(readFileSync(fresh, "utf8")).toBe(bytesAt(23));
+  });
+}

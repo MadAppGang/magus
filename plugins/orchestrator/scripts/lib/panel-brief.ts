@@ -131,6 +131,6 @@ export function needsYouReminder(record: OrchestratorRecord, now: number, orchSt
 }
 
 /** `{"hookSpecificOutput":{"hookEventName":event,"additionalContext":text}}` */
-export function hookContext(event: "SessionStart" | "UserPromptSubmit", text: string): string {
+export function hookContext(event: "SessionStart" | "UserPromptSubmit" | "PostToolUse", text: string): string {
   return JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
 }

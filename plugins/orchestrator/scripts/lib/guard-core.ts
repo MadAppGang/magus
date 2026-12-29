@@ -16,13 +16,17 @@
 // sub-issues; nothing else on the tracker, and it starts no ticket sessions:
 // child-pane.ts opens its children, and the launcher only checks a start
 // (`--dry-run`). A child writes nothing to the tracker and starts no sessions.
-// Sessions with no role (unbound, triage) pass.
+// A session with no role passes, and so does triage in all of this.
 //
 // Neither role opens a pane, tab or window with `tmux` or `herdr` itself
 // (`openerIn`): it would land outside the layout and the records. A program the
 // line runs itself is seen, in a substitution or behind `if` or `timeout` too, but
 // not one inside `bash -c`; the rule stops a mistake, not a determined caller. A
 // private server is left alone.
+//
+// Only the user answers a question. A triage or manager may ask one, but not with
+// the answers already in it. A child asks none, and enters no plan mode: nobody
+// reads its pane, so its manager takes both by message.
 //
 // Bash is judged by an allow-list, not by recognising every dangerous form. A
 // command that could reach the tracker (it names `gh` with `issue`, `label`,
@@ -162,6 +166,9 @@ const R_OPENER =
   "A manager opens a child with child-pane.ts open, and triage opens ticket windows, so that each lands beside its session and is recorded. " +
   "To run a command of your own, use a slot of the terminal plugin, or a private server with its name written out, not in a variable (tmux -L <name>, herdr --session <name>).";
 const R_CHILD_TRACKER = "A child never writes to the tracker. Send the finding or ticket need to your manager by SendMessage.";
+const R_ANSWERED = "Only the user answers a question. Call it again without answers.";
+const R_CHILD_ASKS = "Nobody reads this pane. Send the question to your manager with SendMessage, with the options and your recommendation, and wait for the reply.";
+const R_CHILD_PLANS = "Nobody reads this pane, so nobody can approve a plan here. Write the plan to a file, send its path to your manager with SendMessage, and wait for the reply.";
 
 function rScope(own: OwnTicket | null, ending?: string): string {
   // Only a ticket with a key can be a Linear one.
@@ -1103,8 +1110,27 @@ function decideMcp(role: "manager" | "child", own: OwnTicket | null, toolName: s
   return decideManagerMcp(own, toolName, parts.name, input);
 }
 
+/** Whether an AskUserQuestion call already carries answers. */
+function hasAnswers(toolInput: unknown): boolean {
+  const answers = toolInput !== null && typeof toolInput === "object" ? (toolInput as { answers?: unknown }).answers : undefined;
+  if (answers === undefined || answers === null) return false;
+  return typeof answers === "object" ? Object.keys(answers).length > 0 : answers !== "";
+}
+
+/** The decision for a call that waits for the user: a question, or a plan to approve. Null for any other tool. */
+function decideDialog(role: OrchestratorRole, toolName: string, toolInput: unknown): GuardDecision | null {
+  if (toolName === "AskUserQuestion") {
+    if (role === "child") return deny(R_CHILD_ASKS);
+    return hasAnswers(toolInput) ? deny(R_ANSWERED) : ALLOW;
+  }
+  if (toolName === "EnterPlanMode") return role === "child" ? deny(R_CHILD_PLANS) : ALLOW;
+  return null;
+}
+
 /**
- * The decision for one PreToolUse call. Triage and sessions with no role pass.
+ * The decision for one PreToolUse call. A session with no role passes, and so does
+ * triage, except for a question that carries its own answers (`decideDialog`). A
+ * child asks no question and enters no plan mode.
  * For a manager or child: start-ticket through Skill or SlashCommand, by
  * either name, is denied; so is a Bash command that opens a pane, tab or window
  * (`openerIn`); one that could reach the tracker must be one plain command in an allowed form (`decideBash`); tracker MCP writes are
@@ -1114,7 +1140,10 @@ function decideMcp(role: "manager" | "child", own: OwnTicket | null, toolName: s
  */
 export function decide(input: GuardInput): GuardDecision {
   const { role, own, toolName, toolInput } = input;
-  if (role === null || role === "triage") return ALLOW;
+  if (role === null) return ALLOW;
+  const dialog = decideDialog(role, toolName, toolInput);
+  if (dialog !== null) return dialog;
+  if (role === "triage") return ALLOW;
   if (toolName === "Skill" || toolName === "SlashCommand") {
     const name = invokedName(toolInput);
     return name !== null && START_TICKET.has(name) ? deny(R_LAUNCH) : ALLOW;

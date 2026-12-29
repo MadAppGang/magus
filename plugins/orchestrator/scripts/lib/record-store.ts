@@ -11,6 +11,10 @@
 //                            verbs, the user-answer hook, and triage closing a question of its product)
 //                            and updateTasks; never replaced when damaged
 //   release-blocks/<hash>.json  what a repo's production release waits for: written by updateReleaseBlocks
+//   grants/<hash>.json       what the sessions of a repo may do without a permission dialog, and beside it the
+//                            question about that which one session is asking now: grants-file.ts
+//   launch-settings/<launch id>.json  the permission rules a session was started with: written by the
+//                            launcher, read once by Claude Code, removed by prune
 //   tracker-ids/<key>.json   the tracker ids this session has read: written by the tracker-ids hook
 //   briefs/<key>.json        the session the start brief of this record was last given to
 //   briefs/<launch id>.md    the ticket's text as the launcher was given it
@@ -36,7 +40,7 @@
 // `locks/rec-<key>` (`withLock`, `updateJson`). A public function takes the lock;
 // its `…Locked` form is for code that already holds it, since a lock is never
 // taken twice by one process. `hold-*` and `panes-*` are taken before `rec-*`,
-// never after it.
+// never after it. `grants-*` is never held together with another.
 //
 // Ownership: a record is owned by the session whose id equals its identity's
 // `sessionId`. Liveness is by the recorded incarnation (pid + procStart),
@@ -118,6 +122,7 @@ const CLAIM_MAX_AGE_MS = 24 * 3_600_000;
 const PROMPT_MAX_AGE_MS = 24 * 3_600_000;
 const DELIVERY_MAX_AGE_MS = 24 * 3_600_000;
 const TICKET_TEXT_MAX_AGE_MS = 24 * 3_600_000;
+const LAUNCH_SETTINGS_MAX_AGE_MS = 24 * 3_600_000;
 const TMP_MAX_AGE_MS = 3_600_000;
 const OWN_PID_MAX_STEPS = 4;
 const LOCK_HAND_OVER_POLL_MS = 25;
@@ -1721,7 +1726,7 @@ export function takeHold(ctx: StoreContext, self: OrchestratorIdentity, what: st
  * What `prune` removed, by name, sorted: record keys, alias session ids, claim
  * launch ids, temp files as `<dir>/<name>`, pane registry keys, prompt file
  * names, and sidecars as `<dir>/<name>`: files kept beside a record that is
- * gone, and old delivery files.
+ * gone, and old delivery and launch settings files.
  */
 export type PruneResult = { records: string[]; aliases: string[]; claims: string[]; temps: string[]; panes: string[]; prompts: string[]; sidecars: string[] };
 
@@ -1807,7 +1812,8 @@ export function pruneNow(env: NodeJS.ProcessEnv): number {
  *   damaged copies of these and of notes, and the note of its start brief;
  * - a ticket's text whose session record is gone, once it is older than 24 h: it
  *   is written before the session it is for has a record;
- * - prompt files and delivery files older than 24 h;
+ * - prompt files, delivery files and launch settings older than 24 h: Claude Code
+ *   reads the settings once, as it starts;
  * - `*.tmp` leftovers older than 1 h.
  *
  * A record whose session is live is never deleted, whatever its age. Liveness
@@ -2023,6 +2029,14 @@ export function prune(
     if (m !== null && opts.now - m > DELIVERY_MAX_AGE_MS && (opts.dryRun === true || removeDelivery(path))) result.sidecars.push(`deliveries/${name}`);
   }
 
+  const settingsDir = join(ctx.stateDir, "launch-settings");
+  for (const name of listDir(settingsDir)) {
+    if (!name.endsWith(".json")) continue;
+    const path = join(settingsDir, name);
+    const m = mtimeMs(path);
+    if (m !== null && opts.now - m > LAUNCH_SETTINGS_MAX_AGE_MS && drop(path)) result.sidecars.push(`launch-settings/${name}`);
+  }
+
   const promptDir = join(ctx.stateDir, "prompts");
   for (const name of listDir(promptDir)) {
     const path = join(promptDir, name);
@@ -2030,7 +2044,7 @@ export function prune(
     if (m !== null && opts.now - m > PROMPT_MAX_AGE_MS && drop(path)) result.prompts.push(name);
   }
 
-  for (const sub of ["sessions", "progress", "notes", "release-blocks", "by-session", "claims", "panes", "tracker-ids", "briefs", "boards"]) {
+  for (const sub of ["sessions", "progress", "notes", "release-blocks", "by-session", "claims", "panes", "tracker-ids", "briefs", "boards", "grants", "launch-settings"]) {
     const dir = join(ctx.stateDir, sub);
     for (const name of listDir(dir)) {
       if (!name.endsWith(".tmp")) continue;

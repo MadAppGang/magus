@@ -358,6 +358,8 @@ export interface LaunchSpec {
   launch?: string;
   /** Plugin folders the session loads, each as one `--plugin-dir`, typed without quotes. */
   pluginDirs?: readonly string[];
+  /** The file with the session's permission rules, as `--settings`, typed without quotes. A path that needs them is left out. */
+  settingsFile?: string;
   /**
    * Variables put in front of the launch as prefix assignments, in order:
    * `ORCHESTRATOR_CLAIM`, and `ORCHESTRATOR_STATE_DIR` when the launcher has one.
@@ -389,10 +391,10 @@ export function envPrefix(env: ReadonlyArray<readonly [string, string]> | undefi
 /**
  * Builds the `<launch>` part of the shell line alone. By default:
  *
- *   CLAUDE_WT_NAME=<name> CLAUDE_WT_COLOUR=<colour> claude -w <name> -n <name> [--plugin-dir D]… [--model M] [--effort E] '/color <colour>'
+ *   CLAUDE_WT_NAME=<name> CLAUDE_WT_COLOUR=<colour> claude -w <name> -n <name> [--plugin-dir D]… [--settings F] [--model M] [--effort E] '/color <colour>'
  *
  * With `launch` set it is `<launch> <name> <colour>`, followed by
- * ` -- --plugin-dir D … --model M --effort E` (only the flags given) when any is given.
+ * ` -- --plugin-dir D … --settings F --model M --effort E` (only the flags given) when any is given.
  *
  * Either form is preceded by `envPrefix(spec.env)`, e.g.
  * `ORCHESTRATOR_CLAIM='l-…' wt <name> <colour>`. In bash and zsh a prefix
@@ -401,7 +403,9 @@ export function envPrefix(env: ReadonlyArray<readonly [string, string]> | undefi
  *
  * Throws an Error when any field fails the pattern `parseArgs` enforces, a
  * plugin folder cannot stand unquoted (`carriesUnquoted`), or `envPrefix`
- * would throw, so a value that could break the shell line never reaches it.
+ * would throw, so a value that could break the shell line never reaches it. A
+ * settings file that cannot stand unquoted is left out instead: without it the
+ * session only asks the user more.
  */
 export function buildLaunch(spec: LaunchSpec): string {
   return envPrefix(spec.env) + buildBareLaunch(spec);
@@ -418,6 +422,7 @@ function buildBareLaunch(spec: LaunchSpec): string {
   if (unfit !== undefined) throw new Error(unquotedError(unfit));
 
   const flags: string[] = pluginDirs.flatMap((dir) => ["--plugin-dir", dir]);
+  if (spec.settingsFile !== undefined && carriesUnquoted(spec.settingsFile)) flags.push("--settings", spec.settingsFile);
   if (spec.model !== undefined) flags.push("--model", spec.model);
   if (spec.effort !== undefined) flags.push("--effort", spec.effort);
 

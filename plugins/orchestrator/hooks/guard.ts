@@ -6,12 +6,14 @@
 // its own ticket's state and assignee, comment on it and attach links or files,
 // and comment on its sub-issues (scripts/lib/guard-core.ts holds the rules). A
 // Linear write that names an issue by UUID is judged by the ids
-// hooks/tracker-ids.ts kept from this session's own reads.
+// hooks/tracker-ids.ts kept from this session's own reads. It also keeps a
+// question with the user: a child may neither ask one nor enter plan mode, and a
+// triage or manager may not ask one with the answers already filled in.
 //
 // The role comes only from the record this session owns: `by-session/<id>`
 // names a record whose `sessionId` is this session's id. The environment is
 // never read for it, so a nested session that inherited a launch variable is
-// unbound and passes. Triage and unbound sessions pass. `$TMUX` and
+// unbound and passes. Triage passes in all but that last rule. `$TMUX` and
 // `HERDR_SOCKET_PATH` are read only to tell this session's own tmux server and
 // herdr session from a private one.
 //

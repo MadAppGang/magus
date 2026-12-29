@@ -1319,3 +1319,23 @@ test("[REQ-1060] parses the new mode-specific flags without requiring a workflow
   expect(parseArgs(["--name", "review", "--colour", "null"], {})).toEqual({ ok: false, error: NO_KIND_LABEL });
   expect(parseArgs(["--name", "review", "--print-line"], {})).toEqual({ ok: false, error: "--colour is required" });
 });
+for (const launch of [undefined, "wt"]) {
+  test("[REQ-1405] " + (launch ?? "default launcher") + " carries only an unquoted settings path", () => {
+    const spec = { name: "review", colour: "blue" as const, launch };
+    const root = parse(tmpdir()).root;
+    const settingsFile = join(root, "state", "launch-settings", "l-12345678.json");
+    const unsafe = join(root, "state with spaces", "launch-settings", "l-12345678.json");
+    const baseline = buildLaunch(spec);
+    const supported = buildLaunch({ ...spec, settingsFile });
+    const argv = supported.trim().split(/\s+/);
+    const at = argv.indexOf("--settings");
+    expect(at).toBeGreaterThan(0);
+    expect(argv.filter(arg => arg === "--settings")).toHaveLength(1);
+    expect(argv[at + 1]).toBe(settingsFile);
+    if (launch) expect(argv[at - 1]).toBe("--");
+    expect(buildLaunchLine({ ...spec, settingsFile })).toEndWith(" && " + supported);
+    expect(buildChildLine({ ...spec, settingsFile, dir: root })).toEndWith(" && " + supported);
+    expect(baseline).not.toMatch(/\s--settings(?:\s|=)/);
+    expect(buildLaunch({ ...spec, settingsFile: unsafe })).toBe(baseline);
+  });
+}

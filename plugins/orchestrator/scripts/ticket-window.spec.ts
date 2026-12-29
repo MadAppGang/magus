@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { expectPushSettings, seedPushDecision } from "./lib/testdata/grant-launch";
 import { managerSpace, mutateSim, until, json, type ManagerSpace } from "./lib/child-process-testdata";
 import { collect, pluginRoot, runBun, script, spawnBun } from "./lib/process-testdata";
 import { lockPathFor, NO_KIND_LABEL } from "./lib/window";
@@ -824,3 +825,53 @@ test("[REQ-1061] an agent that blocks after Enter does not receive a second Ente
   expect(writes(c)).toEqual([["pane", "send-text", e.pane, prompt]]);
   expect(enters(c, e.pane)).toHaveLength(1);
 }, 70_000);
+for (const scenario of ["granted", "no grant", "unquotable settings path"] as const) {
+  test("[REQ-1406] ticket launch uses settings only for a usable repo grant: " + scenario, async () => {
+    const c = await space();
+    let state = c.s.ctx.stateDir;
+    if (scenario === "unquotable settings path") {
+      state = join(c.s.root, "state with spaces");
+      renameSync(c.s.ctx.stateDir, state);
+    }
+    if (scenario !== "no grant") seedPushDecision(state, c.dir, true);
+
+    const result = await start(c, startOnly, { ORCHESTRATOR_STATE_DIR: state }, 35_000);
+    expect(result.code).toBe(0);
+    const files = readdirSync(join(state, "claims"));
+    expect(files).toHaveLength(1);
+    const claim = files[0]!.replace(/\.json$/, "");
+    const launch = c.s.calls().filter(a => a[0] === "pane" && a[1] === "run");
+    expect(launch).toHaveLength(1);
+    const line = launch[0]![3]!;
+    expect(line).toContain(claim);
+    if (scenario === "granted") {
+      expectPushSettings(line, state, claim);
+    } else {
+      expect(line).not.toMatch(/\s--settings(?:\s|=)/);
+      if (scenario === "unquotable settings path") {
+        const { grantsNote } = json(result);
+        expect(grantsNote).toEqual(expect.any(String));
+        expect(grantsNote).toContain(join(state, "launch-settings", claim + ".json"));
+      }
+    }
+  }, 50_000);
+}
+
+for (const decision of ["unasked", "declined", "unusable settings path"] as const) {
+  test("[REQ-1159] print-line reports grant status and only necessary notes: " + decision, async () => {
+    const c = await space();
+    const unusable = decision === "unusable settings path";
+    const state = unusable ? join(c.s.root, "state with spaces") : c.s.ctx.stateDir;
+    if (unusable) renameSync(c.s.ctx.stateDir, state);
+    if (decision !== "unasked") seedPushDecision(state, c.dir, unusable);
+
+    const result = await start(c, ["--print-line"], { ORCHESTRATOR_STATE_DIR: state }, 35_000);
+    expect(result.code).toBe(0);
+    const printed = json(result);
+    expect(printed.grants).toBe(decision === "unasked" ? "unasked" : "settled");
+    if (unusable) expect(printed.grantsNote).toContain(join(state, "launch-settings"));
+    else expect(printed).not.toHaveProperty("grantsNote");
+    expect(tabCreates(c)).toEqual([]);
+    expect(c.s.calls().filter(a => a[0] === "pane" && a[1] === "run")).toEqual([]);
+  }, 50_000);
+}
