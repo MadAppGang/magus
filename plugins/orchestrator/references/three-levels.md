@@ -150,6 +150,9 @@ Every call is `bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/
 | `tasks` (the progress table on stdin) | the manager; a child optionally | in the same step that updates the progress table. It prints the table back; show the user that printout |
 | `dep add <kind>:<ref> [--note "<who clears it>"]` / `dep done` / `dep drop` | any level | when it starts waiting on a session (`session:<name>`), a pull request (`pr:<full URL>`) or a release (`release:"<artifact> <version>"`), and when that arrives or stops mattering. For a `pr:` or `release:`, `--note` names the session that clears it |
 | `block "<reason>"` / `unblock` | any level | only when the session cannot go on without the user, and when it can again |
+| `ask open "<question>"` / `ask close <id> --answer "<text>"` / `ask list` | triage, manager; `list` any level | `open` before it shows the user a question, which then ends with the tag it prints, such as `[a3]`; the answer closes it. `close` when the user answered in chat, or the question was dropped. In `list` a question of another session has the tag `[<session>/a3]`: no dialog closes it, and triage does with `ask close a3 --answer "<text>" --session <key>`, the `key` from the list. `unreadable` in it names what could not be read, so the list is not complete |
+| `filed <job> <ticket>` | triage | when it files a ticket out of what a running job found |
+| `release-block add "<text>"` / `lift <id> --why "<text>"` / `list`, each with `[--dir <repo>]` | triage, manager; `list` any level | when a repo must not be released to production before something is in place, when that has shipped, and before a production release |
 | `hold "<what>"` / `release "<what>"` | any level | when it starts and stops using a shared environment. One live session holds a name (the text before the colon) at a time; `hold` exits 5 and names the holder |
 | `done` | manager, child | after its final report |
 | `title "<words>"` | manager | when the work no longer fits the name of its tab or window: it becomes `<ticket>-<words>`, lower-cased and cut to 48 characters. The session keeps the name others address it by. A record with no ticket, a child, and a tab of the outer multiplexer that `ORCHESTRATOR_MULTIPLEXER` forces are refused with exit 1 |
@@ -164,8 +167,9 @@ While the session is blocked, every prompt also carries the reason it recorded; 
 soon as the user has answered it.
 
 Run one `orch-state` call at a time, never in the background: each file has one writer, and
-two calls from one session must not overlap. Exit 3 means this session owns no record: run
-`orch-state register --role <role>`.
+two calls from one session must not overlap. Exit 3 has two cases, and the message says which. No
+record: run `orch-state register --role <role>`. A record that is there but could not be read: do
+not register, tell the user the path it names.
 
 ## Tracker
 
@@ -334,15 +338,17 @@ it the moment it is done: what is now there (PR URL, merge commit, version, tag)
 wait to be asked. Triage, which sees every session's record, checks the recorded waits in
 every reply.
 
-**A change unsafe in production gets a notice.** A session that merges into a shared branch
+**A change unsafe in production gets a release block.** A session that merges into a shared branch
 a change that is unsafe in production until another change ships tells every session that
 releases that repo, by SendMessage at merge time, and triage. The message names the last
-commit a production release may be cut from. Record it with
-`orch-state hold "<repo> production release: cut from <commit> or earlier"` so the band shows
-it. Its name is `<repo> production release`, so one live session holds it per repo. When
-`hold` exits 5 there, another session already holds a cut-off for that repo: agree on one
-commit with the holder by SendMessage. Once the other change ships, lift it the same way: a
-message to the same sessions, then `orch-state release` with the same text.
+commit a production release may be cut from. A manager or triage records it with
+`orch-state release-block add "cut from <commit> or earlier until <change> ships" --dir <repo>`,
+and names the id it prints in the message. It stays until someone lifts it, also after this
+session has ended; several may be open for one repo at once. A child tells its manager, which records
+it. Once the other change ships, lift it the same way: a message to the same sessions, then
+`orch-state release-block lift <id> --why "<what shipped>" --dir <repo>`. Whoever cuts a
+production release of a repo first runs `orch-state release-block list --dir <repo>`. Only exit 0
+with empty `blocks`, `holds` and `unreadable` says that nothing blocks the release.
 
 **A session that is gone gets a new owner at once.** When the band shows a session `gone`
 with open pull requests or holds, triage names a new owner for each and tells that owner and
@@ -386,12 +392,15 @@ commit lands, so running managers also get it by message and pass it to their ch
 | A child's own terminal slot lands in its manager's window | The child opens every slot it uses with `isolated: true` |
 | A new pane runs its first command several minutes late | Check before resending, or it runs twice |
 | A tracker call or launch is refused, naming triage | The hook judged it triage's. Send triage the change by SendMessage; never retry it another way |
-| `orch-state` exits 3 | This session owns no record. Run `orch-state register --role <role>` |
+| `orch-state` exits 3 | No record: run `orch-state register --role <role>`. There but could not be read: do not register, tell the user the path |
 | `orch-state` exits 4 with "another call is writing this record" | Nothing was changed. Run the same call once more |
+| `orch-state` exits 1 because a name fits more than one session | Nothing was closed. Run it again with the key of the one meant, from `ask list` |
+| `orch-state` exits 1 because git did not say which repo a folder is in | Nothing was stored or listed. Run the same call once more; when it fails again, name the repo's main checkout with `--dir` |
+| `orch-state` exits 4 and names a damaged file | The file is left as it is, because its questions or release blocks are written nowhere else. Report the `mv` command it prints to the user; run it only on their yes |
 | The launcher logs `UNTRUSTED` | Claude Code has never been trusted in that checkout, and `claude -w` refused at once. The lock is already released. Trusting a folder is the user's decision: give them the log line's fix (run `claude` once there and accept the trust dialog), then start again |
 | The trust dialog: `❯ No, exit` / `Yes, I trust this folder` | `Down`, then `Enter` accepts. Only for a repo the workbook or the user named for children |
 | `/quit` in a worktree session: `1. Keep worktree` / `2. Remove worktree` | `Enter` keeps it. `Down`, then `Enter` removes the worktree **and deletes its branch** (`Worktree removed.`), so choose Remove only once the work is proven merged. Menu text not as expected: `Escape`, keep the worktree, report. A kept worktree of a session that ran `orch-state done` is removed by the cleanup a day later when it is clean and merged |
-| A worktree the cleanup keeps (`KEPT worktree` in `cleanup.log`, `WOULD KEEP` from `orch-state cleanup --dry-run`) | The line names why: changed, untracked or hand-made ignored files, a checkout inside an ignored directory, unmerged commits, a lock, a process inside, a session not ended. Report it; remove it by hand only on the user's yes. `WOULD CHECK` is a worktree only a squash or rebase merge could clear; the next real run decides it |
+| A worktree the cleanup keeps (`KEPT worktree` in `cleanup.log`, `WOULD KEEP` from `orch-state cleanup --dry-run`) | The line names why: changed, untracked or hand-made ignored files, a checkout inside an ignored directory, unmerged commits, a lock, a process inside, a session not ended, a question of an ended session still open (triage closes it with the command in the line). Report it; remove it by hand only on the user's yes. `WOULD CHECK` is a worktree only a squash or rebase merge could clear; the next real run decides it |
 | The launcher logs `TIMEOUT` ("never became ready; not typed") | Read the log line, start again once. Never retry in a loop |
 | The launcher logs `TIMEOUT` ("the session was not at rest when the prompt was due"; "not typed") | Claude Code is up but was busy. Wait until it is idle, then send the prompt once (`child-pane prompt` for a child). Never retry in a loop |
 | A started ticket's prompt has not arrived | Read the pane's lines in `ticket-window.log`. `STARTED` means its second stage runs; each `WAITING <s>s: <why>` line says what it waits for (no agent yet, Claude Code working, no input box, an unreadable screen, a pane check that failed). No `STARTED` line: the stage never ran, so send the prompt once (`child-pane prompt` for a child). While it waits, leave it. Only triage can send it by hand instead, by the next row; a manager waits for `child-pane prompt` to answer |

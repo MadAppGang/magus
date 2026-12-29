@@ -12,6 +12,35 @@
 //   dep drop <kind>:<ref>
 //   block "<reason>"          the session needs the user
 //   unblock
+//   ask open "<question>"     a question for the user, on triage's board until it is
+//                             answered: prints { id, tag }. End the question you show
+//                             with the tag ("Which region? [a3]"), and its answer closes
+//                             it. At most 500 characters. Manager or triage; a child
+//                             asks its manager
+//   ask close <id> --answer "<text>" [--session <key or name>]
+//                             an answer typed in chat, or a question that was dropped.
+//                             --session, for triage: a question of another session of
+//                             its product, also of one that left only its notes. A name
+//                             more than one session goes by closes nothing: give the key
+//   ask list [--all]          the open questions of the product, or the closed ones too:
+//                             { asks, unreadable }. An ask of another session has the tag
+//                             [<session>/a3], which no answer closes by itself; close it
+//                             with its key. unreadable names what could not be read:
+//                             notes, a record file, the sessions folder
+//   filed <job> <ticket> [--url U]
+//                             triage: a ticket filed out of what a running job found.
+//                             Prints { job, count }
+//   release-block add "<text>" [--dir <repo>]
+//                             what must be in place before the repo's next production
+//                             release: prints { id, repo }. It stands until someone lifts
+//                             it, whatever happens to this session. Manager or triage;
+//                             --dir is any folder of the repo, by default this session's.
+//                             When git does not say in 3 s which repo that is, exit 1
+//   release-block lift <id> --why "<text>" [--dir <repo>]
+//   release-block list [--dir <repo>]
+//                             the open ones, then holds of the repo's sessions that say the
+//                             same: { repo, blocks, holds, unreadable }, the last naming
+//                             the sessions whose holds, or whose repo, could not be read
 //   hold "<what>" [--wait [--timeout 90]]
 //                             the session holds a shared environment. The name
 //                             is the text before the first colon ("dev cloud:
@@ -19,7 +48,8 @@
 //                             the same product or family holds that name, the hold is
 //                             refused with exit 5. --wait retries every 5 s for
 //                             --timeout seconds. A gone session's hold never
-//                             refuses.
+//                             refuses. "<repo> production release" is refused:
+//                             that is a release block
 //   release "<what>"
 //   done                      after the final report
 //   title "<words>"           name this session's tab or window <ticket>-<words>; the
@@ -27,13 +57,18 @@
 //                             child, whose tab is its manager's
 //   show [--table]            print the record (or its task table)
 //   prune [--days 7]          delete records gone for that long (never one whose
-//                             worktree is still on disk), aliases naming no
+//                             worktree is still on disk, or whose notes hold an
+//                             open question or cannot be read), aliases naming no
 //                             record, old claims and temp files; each removal is
-//                             a line in cleanup.log
+//                             a line in cleanup.log. Prints { pruned, kept }, the
+//                             second with the key and why of each record, or of
+//                             notes without one, that stay for an open question,
+//                             and of what could not be looked at
 //   cleanup [--dry-run] [--json] [--background]
 //                             remove what ended sessions left behind: a clean,
 //                             merged worktree, its branch and its record, then
-//                             prune. Every action is a line in cleanup.log.
+//                             prune. A session with an open question is kept
+//                             whole. Every action is a line in cleanup.log.
 //                             --dry-run prints WOULD REMOVE / WOULD KEEP and
 //                             writes nothing anywhere; a branch only a content
 //                             merge could prove is WOULD CHECK, since that
@@ -44,19 +79,20 @@
 //                             and always exits 0. A run that finds another
 //                             cleanup holding the lock does nothing.
 //
-// The session is CLAUDE_CODE_SESSION_ID. Every verb but register, show, prune
-// and cleanup works on the record this session owns. Run one call at a time, never
+// The session is CLAUDE_CODE_SESSION_ID. Every verb but register, show, prune,
+// cleanup and release-block list works on the record this session owns. Run one call at a time, never
 // in the background: calls that overlap wait for each other on the record's lock,
 // and which goes first is chance.
 //
-// Before a write, the pane this session runs in now is compared with its record,
+// Before a write of the progress, the pane this session runs in now is compared with its record,
 // and a pane that moved is written there first; a pane that cannot be found
 // within 1 s, or that ORCHESTRATOR_MULTIPLEXER names in the outer multiplexer,
 // changes nothing.
 //
 // Output: one JSON line { ok, key, sessionId, rev, record?, herdr } on stdout.
-// `herdr` is "reported", "skipped" or "failed: <reason>": after every write the
-// owning session publishes its record to the herdr sidebar when this run found
+// The ask, filed and release-block verbs print only what they name above.
+// `herdr` is "reported", "skipped" or "failed: <reason>": after every write of the
+// progress the owning session publishes its record to the herdr sidebar when this run found
 // the session's own herdr pane, and a failed or skipped publish never changes
 // the exit code.
 // `tasks` and `show --table` print the table on stdout and the JSON on stderr;
@@ -68,57 +104,99 @@
 // Exit codes:
 //   0  done
 //   1  bad input (unknown verb or flag, bad kind, a pr ref that is not a full URL,
-//      a table with no rows, a role change, a live session owning the record;
+//      a table with no rows, a role change, a live session owning the record, a
+//      verb this role does not have, an id that names nothing open or that another
+//      call closed first, a repo git does not name;
 //      title: no ticket in the record, a child, a pane that is not known, the
 //      outer multiplexer forced by ORCHESTRATOR_MULTIPLEXER, or a multiplexer
 //      that did not rename)
 //   2  no session id (CLAUDE_CODE_SESSION_ID unset)
 //   3  this session owns no record (run the role skill, or register --role <role>),
-//      or another live process holds the record under the same session id
+//      or another live process holds the record under the same session id. Also when
+//      the sessions folder or the session's own record is there and cannot be read:
+//      the message names the path, nothing was changed, and register refuses too
 //   4  the write failed; the message names the path. Also when another call kept
 //      the record's lock for 5 s ("another call is writing this record"): nothing
-//      was changed, run it again. cleanup (not --background): an item FAILED, so
+//      was changed, run it again. A damaged notes or release-blocks file is never
+//      replaced: the message gives the command that sets it aside. `tasks` exits 4 too
+//      when the table was stored and only its history was not. cleanup (not --background): an item FAILED, so
 //      something it set out to read or remove was not; the FAILED lines say what
 //   5  hold only: a live session of the product or family holds that name. stderr names
 //      the holder; the JSON line has ok: false and `held` { name, what, since,
 //      by { key, name, role, sessionId } }
 
 import { homedir } from "node:os";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import {
+  type AskClosing,
   type BindResult,
+  type BlockLifting,
   CLI_LOCK_WAIT_MS,
   DamagedFile,
   type HoldClaim,
   LockBusy,
+  type SessionScan,
   type StoreContext,
   type TakeHold,
+  UnreadableRecord,
   bindSession,
   claudeConfigDirOf,
+  closeAsk,
   fillTicket,
+  identityLive,
+  liftReleaseBlock,
+  listIdentities,
+  maybeSessionLive,
+  notesPath,
   ownPid,
   ownedKey,
   productOf,
   prune,
   pruneNow,
   readIdentity,
+  readNotes,
+  readProgressOrNull,
   readRecord,
+  readReleaseBlocks,
   recordedPlace,
+  repoKeyOf,
   safeCwd,
   samePlace,
+  scanSessions,
+  sessionName,
   takeHold,
+  updateNotes,
   updateProgress,
+  updateReleaseBlocks,
+  unreadableRecord,
+  updateTasks,
   writableKey,
 } from "./lib/record-store.ts";
 import {
+  type OrchestratorAsk,
+  type OrchestratorIdentity,
+  type OrchestratorNotes,
   type OrchestratorOp,
   type OrchestratorRecord,
   type OrchestratorTask,
+  NOTES_CAPS,
+  type OrphanNotes,
+  askTag,
+  charCount,
+  familyRootLookup,
+  heldByCurrent,
   holdName,
+  inScope,
+  isFamilyKey,
+  isReleaseHold,
   isRole,
   normaliseTicketId,
+  openAskOf,
+  orphansFor,
+  parentLookup,
   parseDepSpec,
   parseTasksTable,
+  releaseHoldText,
   renderTasksTable,
 } from "./lib/state-core.ts";
 import { parseTicketRef, repoFromRemoteUrl } from "./lib/ticket.ts";
@@ -141,6 +219,8 @@ const HOLD_WAIT_DEFAULT_S = 90;
 const HOLD_WAIT_POLL_MS = 5_000;
 /** How long finding this session's pane may take beside a write. */
 const PLACE_BUDGET_MS = 1_000;
+/** How long one call of git may take. */
+const GIT_TIMEOUT_MS = 3_000;
 /** Longest tab or window name `title` gives, as the launcher's own. */
 const MAX_TITLE = 48;
 
@@ -226,7 +306,7 @@ function sessionIdOrExit(): string {
 
 function gitOut(args: string[], cwd: string): string | null {
   try {
-    const p = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "ignore" });
+    const p = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "ignore", timeout: GIT_TIMEOUT_MS, killSignal: "SIGKILL" });
     return p.exitCode === 0 ? p.stdout.toString().trim() : null;
   } catch {
     return null;
@@ -246,7 +326,13 @@ function warn(message: string): void {
   console.error(`orch-state: ${message}`);
 }
 
+/** Exit 3 when the session's record may be there unread: registering then would make a second one. */
+function dieUnreadable(err: UnreadableRecord): never {
+  die(EXIT_NOT_OWNED, `${err.message}. Do not register: tell the user which path it is, and run this again once it can be read`);
+}
+
 function writeFailed(err: unknown): never {
+  if (err instanceof UnreadableRecord) dieUnreadable(err);
   if (err instanceof LockBusy) die(EXIT_WRITE_FAILED, "another call is writing this record; nothing was changed; run it again");
   if (err instanceof DamagedFile) die(EXIT_WRITE_FAILED, err.message);
   const message = err instanceof Error ? err.message : String(err);
@@ -255,8 +341,8 @@ function writeFailed(err: unknown): never {
 
 /**
  * The record this process may write, or exit 3 naming why: the session owns
- * no record, another live process holds it under the same session id, or this
- * process cannot tell whether the live holder is itself.
+ * no record, what says so could not be read, another live process holds it under
+ * the same session id, or this process cannot tell whether the live holder is itself.
  */
 function ownedOrExit(ctx: StoreContext, sessionId: string): string {
   const owned = writableKey(ctx, sessionId, ownPid(ctx.claudeConfigDir));
@@ -276,11 +362,18 @@ function ownedOrExit(ctx: StoreContext, sessionId: string): string {
         "this process resumed the same session while that one runs, so it writes nothing to the record",
     );
   }
+  noneOrExit(ctx, sessionId);
   return die(
     EXIT_NOT_OWNED,
     "this session owns no orchestration record: run its role skill (/orchestrator:triage, /orchestrator:manager or /orchestrator:child), " +
       `or run ${scriptCommand(dirname(import.meta.dir), "scripts/orch-state.ts")} register --role <role>`,
   );
+}
+
+/** Returns when a session that no record was found for has none; exit 3 when that could not be read. */
+function noneOrExit(ctx: StoreContext, sessionId: string): void {
+  const unread = unreadableRecord(ctx, sessionId, process.env.ORCHESTRATOR_CLAIM?.trim() || null);
+  if (unread !== null) dieUnreadable(unread);
 }
 
 function result(key: string | null, sessionId: string, record: OrchestratorRecord | null, withRecord: boolean, herdr: HerdrOutcome = "skipped"): Record<string, unknown> {
@@ -392,14 +485,17 @@ function writeOp(op: OrchestratorOp): void {
   const key = ownedOrExit(ctx, sessionId);
   const place = placeNow();
   followMove(ctx, key, place, warn);
+  let notesError: string | null = null;
   try {
-    updateProgress(ctx, key, op, Date.now());
+    if (op.op === "tasks") ({ notesError } = updateTasks(ctx, key, op.tasks, Date.now(), CLI_LOCK_WAIT_MS));
+    else updateProgress(ctx, key, op, Date.now());
   } catch (err) {
     writeFailed(err);
   }
   const record = readRecord(ctx, key);
   if (op.op === "tasks" && record !== null) tableOut = renderTasksTable(record.tasks);
-  emit(result(key, sessionId, record, false, publish(record, place)));
+  emit({ ...result(key, sessionId, record, false, publish(record, place)), ...(notesError === null ? {} : { notesError }) });
+  if (notesError !== null) die(EXIT_WRITE_FAILED, `the table is stored, but the history missed this change: ${notesError}`);
 }
 
 function dep(argv: readonly string[]): void {
@@ -446,6 +542,9 @@ async function holdVerb(argv: readonly string[]): Promise<void> {
   const [text] = exactPositional(parsed, 1, usage);
   const what = (text ?? "").trim();
   if (what === "") die(EXIT_BAD_INPUT, "hold needs a non-empty text");
+  if (isReleaseHold(what)) {
+    die(EXIT_BAD_INPUT, 'a hold ends with its session, so it cannot guard a production release; run release-block add "<what must be in place first>" [--dir <repo>]');
+  }
   const wait = parsed.booleans.has("wait");
   const timeoutText = parsed.flags.get("timeout");
   if (timeoutText !== undefined && !wait) die(EXIT_BAD_INPUT, `--timeout needs --wait; usage: ${usage}`);
@@ -505,6 +604,318 @@ async function holdVerb(argv: readonly string[]): Promise<void> {
   }
 }
 
+/** The record this session may write, and what it is known by. */
+function owner(): { ctx: StoreContext; identity: OrchestratorIdentity } {
+  const sessionId = sessionIdOrExit();
+  const ctx = storeContext();
+  const key = ownedOrExit(ctx, sessionId);
+  const identity = readIdentity(ctx, key);
+  if (identity === null) die(EXIT_NOT_OWNED, `record ${key} has no readable identity`);
+  return { ctx, identity };
+}
+
+/** A flag's text, trimmed; exit 1 without one. */
+function textFlag(parsed: Parsed, name: string, usage: string): string {
+  const value = parsed.flags.get(name)?.trim() ?? "";
+  if (value === "") die(EXIT_BAD_INPUT, `--${name} is required; usage: ${usage}`);
+  return value;
+}
+
+/**
+ * The sessions in the scope of `self` (its product or its family), itself
+ * included, the ended ones of it that left only their notes, and what could not
+ * be read. Notes that name no owner are triage's. With `closedToo`, notes with
+ * only closed questions count as well.
+ */
+function inScopeOf(ctx: StoreContext, self: OrchestratorIdentity, closedToo = false): Omit<SessionScan, "identities"> & { sessions: OrchestratorIdentity[] } {
+  const { identities, orphans, unreadable, unlisted } = scanSessions(ctx, closedToo);
+  const rootOf = familyRootLookup(parentLookup(identities));
+  const sessions = identities.filter((other) => inScope(self, other, rootOf));
+  const keys = new Set(sessions.map((i) => i.key));
+  const near = orphansFor(orphans, new Set([self.product]), keys).filter((o) => o.owner !== null || self.role === "triage");
+  return { sessions, orphans: near, unreadable, unlisted };
+}
+
+/**
+ * The session `key`, found by its own files, for when a folder cannot be listed:
+ * one in the scope of `self`, or notes left without a record that are. Null for
+ * any other. Notes that are there and cannot be read count: closing says why.
+ */
+function sessionByKey(ctx: StoreContext, self: OrchestratorIdentity, key: string): { key: string; name: string } | null {
+  const rootOf = familyRootLookup((k) => readIdentity(ctx, k)?.parent);
+  const near = (identity: OrchestratorIdentity | null): boolean => identity !== null && inScope(self, identity, rootOf);
+  const identity = readIdentity(ctx, key);
+  if (identity !== null) return near(identity) ? { key, name: sessionName(ctx, identity) } : null;
+  const notes = readNotes(ctx, key);
+  if (notes === null) return { key, name: key };
+  const { owner, asks } = notes;
+  const parents = new Set(owner?.parent && near(readIdentity(ctx, owner.parent)) ? [owner.parent] : []);
+  if (asks.length === 0 || orphansFor([{ key, owner, asks, unreadable: false }], new Set([self.product]), parents).length === 0) return null;
+  return { key, name: owner?.name ?? key };
+}
+
+/** What the user knew the ended session by whose notes are all that is left. */
+function orphanName(orphan: OrphanNotes): string {
+  return orphan.owner?.name ?? orphan.key;
+}
+
+const ASK_USAGE = 'ask open "<question>" | ask close <id> --answer "<text>" [--session <key or name>] | ask list [--all]';
+
+function ask(argv: readonly string[]): void {
+  const [sub, ...rest] = argv;
+  if (sub === "open") return askOpen(rest);
+  if (sub === "close") return askClose(rest);
+  if (sub === "list") return askList(rest);
+  die(EXIT_BAD_INPUT, `usage: ${ASK_USAGE}`);
+}
+
+function askOpen(argv: readonly string[]): void {
+  const [question] = exactPositional(parseFlags(argv, []), 1, ASK_USAGE);
+  const text = (question ?? "").trim();
+  if (text === "") die(EXIT_BAD_INPUT, "ask open needs a non-empty question");
+  const length = charCount(text);
+  if (length > NOTES_CAPS.text) die(EXIT_BAD_INPUT, `the question has ${length} characters, and at most ${NOTES_CAPS.text} are kept: shorten it; nothing was stored`);
+  const { ctx, identity } = owner();
+  if (identity.role === "child") die(EXIT_BAD_INPUT, "a child has no questions for the user: ask your manager by SendMessage, and it asks the user");
+  let notes: OrchestratorNotes;
+  try {
+    notes = updateNotes(ctx, identity.key, { op: "ask-open", text, where: sessionName(ctx, identity) }, Date.now(), CLI_LOCK_WAIT_MS);
+  } catch (err) {
+    writeFailed(err);
+  }
+  const stored = openAskOf(notes.asks, text);
+  if (stored === undefined) die(EXIT_WRITE_FAILED, "the question was not stored");
+  emit({ id: stored.id, tag: askTag([stored.id]) });
+}
+
+/**
+ * The session whose question `ask close --session` closes. A key names one
+ * session; anything else names every session that goes by it, whatever has
+ * become of their questions, and closes nothing when that is more than one, or
+ * when a folder that may hold another could not be listed.
+ */
+function sessionByRef(ctx: StoreContext, self: OrchestratorIdentity, ref: string): { key: string; name: string } {
+  const { sessions, orphans, unreadable, unlisted } = inScopeOf(ctx, self, true);
+  const all = [
+    ...sessions.map((i) => ({ key: i.key, name: sessionName(ctx, i), refs: [i.name, i.ticket?.id] })),
+    ...orphans.map((o) => ({ key: o.key, name: orphanName(o), refs: [] })),
+  ];
+  const exact = all.find((s) => s.key === ref);
+  if (exact !== undefined) return exact;
+  if (unlisted.length > 0) {
+    const byKey = isFamilyKey(ref) ? sessionByKey(ctx, self, ref) : null;
+    if (byKey !== null) return byKey;
+    die(EXIT_BAD_INPUT, `which sessions go by ${JSON.stringify(ref)} is not known: ${unlisted.join(" and ")} could not be read; nothing was closed; give the session's key`);
+  }
+  const named = all.filter((s) => s.name === ref || s.refs.includes(ref));
+  const [target] = named;
+  if (target === undefined) {
+    const missed = unreadable.length === 0 ? "" : `, but not everything could be read: ${unreadable.join(", ")}`;
+    die(EXIT_BAD_INPUT, `no session of this product goes by ${JSON.stringify(ref)}; ask list names them${missed}`);
+  }
+  if (named.length > 1) die(EXIT_BAD_INPUT, `${JSON.stringify(ref)} names ${named.length} sessions; nothing was closed; give the key: ${named.map((s) => s.key).join(", ")}`);
+  return target;
+}
+
+function askClose(argv: readonly string[]): void {
+  const parsed = parseFlags(argv, ["answer", "session"]);
+  const [idArg] = exactPositional(parsed, 1, ASK_USAGE);
+  const tag = (idArg ?? "").replace(/^\[|\]$/g, "").trim();
+  const id = tag.slice(tag.lastIndexOf("/") + 1);
+  const answer = textFlag(parsed, "answer", ASK_USAGE);
+  const ref = parsed.flags.get("session")?.trim();
+  if (ref === undefined && id !== tag) die(EXIT_BAD_INPUT, `[${tag}] is a question of another session: ask close ${id} --answer "<text>" --session <its key in ask list>`);
+  const { ctx, identity } = owner();
+  if (ref !== undefined && identity.role !== "triage") die(EXIT_BAD_INPUT, "only triage closes the question of another session; leave --session out for your own");
+  const target = ref === undefined ? { key: identity.key, name: sessionName(ctx, identity) } : sessionByRef(ctx, identity, ref);
+  let closing: AskClosing;
+  try {
+    closing = closeAsk(ctx, target.key, { id, answer }, Date.now(), CLI_LOCK_WAIT_MS);
+  } catch (err) {
+    writeFailed(err);
+  }
+  if (closing.result === "unknown") die(EXIT_BAD_INPUT, `${target.name} has no question ${JSON.stringify(id)}; ask list names the open ones`);
+  if (closing.result === "closed-before") {
+    die(EXIT_BAD_INPUT, `question ${id} of ${target.name} was closed already, with the answer ${JSON.stringify(closing.ask.answer)}; yours was not stored`);
+  }
+  emit({ id, session: target.name, key: target.key, answer });
+}
+
+/**
+ * The questions of every session in this one's scope, oldest first, those of
+ * ended sessions with nothing left but their notes among them, and what could
+ * not be read.
+ */
+function askList(argv: readonly string[]): void {
+  const parsed = parseFlags(argv, [], ["all"]);
+  exactPositional(parsed, 0, ASK_USAGE);
+  const all = parsed.booleans.has("all");
+  const sessionId = sessionIdOrExit();
+  const ctx = storeContext();
+  const own = ownedKey(ctx, sessionId) ?? ownedOrExit(ctx, sessionId);
+  const self = readIdentity(ctx, own);
+  if (self === null) die(EXIT_NOT_OWNED, `record ${own} has no readable identity`);
+  const { sessions, orphans, unreadable } = inScopeOf(ctx, self);
+  const entries = (asks: readonly OrchestratorAsk[], key: string, session: string, isEnded: () => boolean): Record<string, unknown>[] => {
+    const shown = asks.filter((a) => all || a.closedAt === null);
+    if (shown.length === 0) return [];
+    const ended = isEnded();
+    return shown.map((a) => ({
+      id: a.id,
+      tag: askTag([a.id], key === own ? null : session),
+      session,
+      key,
+      text: a.text,
+      where: a.where,
+      since: a.since,
+      ended,
+      closedAt: a.closedAt,
+      answer: a.answer,
+    }));
+  };
+  const asks = sessions.flatMap((identity) => {
+    const notes = readNotes(ctx, identity.key);
+    const session = sessionName(ctx, identity);
+    if (notes === null) unreadable.push(session);
+    return entries(notes?.asks ?? [], identity.key, session, () => !identityLive(ctx, identity));
+  });
+  for (const orphan of orphans) {
+    if (orphan.unreadable) unreadable.push(`the notes of an ended session: ${notesPath(ctx, orphan.key)}`);
+    asks.push(...entries(orphan.asks, orphan.key, orphanName(orphan), () => true));
+  }
+  asks.sort((a, b) => (a.since as number) - (b.since as number));
+  emit({ ok: true, asks, unreadable });
+}
+
+function filed(argv: readonly string[]): void {
+  const usage = "filed <job> <ticket> [--url U]";
+  const parsed = parseFlags(argv, ["url"]);
+  const [jobArg, ticketArg] = exactPositional(parsed, 2, usage).map((text) => text.trim());
+  if (!jobArg || !ticketArg) die(EXIT_BAD_INPUT, `usage: ${usage}`);
+  if (!TICKET_RE.test(ticketArg)) die(EXIT_BAD_INPUT, `${JSON.stringify(ticketArg)} is not a ticket id`);
+  const url = parsed.flags.get("url")?.trim() ?? null;
+  if (url !== null && !TICKET_URL_RE.test(url)) die(EXIT_BAD_INPUT, `--url is the ticket's full https URL, got ${JSON.stringify(url)}`);
+  const { ctx, identity } = owner();
+  if (identity.role !== "triage") die(EXIT_BAD_INPUT, "only triage files tickets");
+  const origin = originRepoOf(identity.cwd);
+  const job = normaliseTicketId(jobArg, origin);
+  let notes: OrchestratorNotes;
+  try {
+    notes = updateNotes(ctx, identity.key, { op: "filed", job, ticket: normaliseTicketId(ticketArg, origin), url }, Date.now(), CLI_LOCK_WAIT_MS);
+  } catch (err) {
+    writeFailed(err);
+  }
+  emit({ job, count: notes.filed.filter((f) => f.job === job).length });
+}
+
+const BLOCK_USAGE = 'release-block add "<text>" [--dir <repo>] | release-block lift <id> --why "<text>" [--dir <repo>] | release-block list [--dir <repo>]';
+
+/**
+ * The repo `--dir` is in; without the flag, the one `cwd` is in, the session's
+ * folder. Exit 1 when git gives no answer: a block kept under a guess would be
+ * missing from the list the release reads.
+ */
+function blockedRepo(parsed: Parsed, cwd: string): string {
+  const dir = parsed.flags.get("dir");
+  const here = safeCwd(process.env, process.env.HOME || homedir());
+  const found = repoKeyOf(dir === undefined ? cwd : resolve(here, dir), GIT_TIMEOUT_MS);
+  if (found.ok) return found.repo;
+  return die(EXIT_BAD_INPUT, dir === undefined ? `${found.error}; name the repo with --dir <folder>` : `--dir ${JSON.stringify(dir)}: ${found.error}`);
+}
+
+function releaseBlock(argv: readonly string[]): void {
+  const [sub, ...rest] = argv;
+  if (sub === "add") return blockAdd(rest);
+  if (sub === "lift") return blockLift(rest);
+  if (sub === "list") return blockList(rest);
+  die(EXIT_BAD_INPUT, `usage: ${BLOCK_USAGE}`);
+}
+
+/** The manager or triage that sets or lifts a release block; exit 1 for a child. */
+function blockOwner(): { ctx: StoreContext; identity: OrchestratorIdentity } {
+  const own = owner();
+  if (own.identity.role === "child") die(EXIT_BAD_INPUT, "a child sets and lifts no release block: tell your manager by SendMessage");
+  return own;
+}
+
+/** The triage at the root of this session's family, null when none is. Its key says so, also when its record is gone. */
+function triageOf(ctx: StoreContext, identity: OrchestratorIdentity): string | null {
+  const root = familyRootLookup(parentLookup(listIdentities(ctx)))(identity.key);
+  return root.startsWith("t-") ? root : null;
+}
+
+function blockAdd(argv: readonly string[]): void {
+  const parsed = parseFlags(argv, ["dir"]);
+  const [textArg] = exactPositional(parsed, 1, BLOCK_USAGE);
+  const text = (textArg ?? "").trim();
+  if (text === "") die(EXIT_BAD_INPUT, "release-block add needs a non-empty text");
+  const { ctx, identity } = blockOwner();
+  const repo = blockedRepo(parsed, identity.cwd);
+  try {
+    const { blocks } = updateReleaseBlocks(ctx, repo, { op: "add", text, by: { key: identity.key, name: sessionName(ctx, identity), product: identity.product, triage: triageOf(ctx, identity) } }, Date.now(), CLI_LOCK_WAIT_MS);
+    emit({ id: blocks.at(-1)?.id, repo });
+  } catch (err) {
+    writeFailed(err);
+  }
+}
+
+function blockLift(argv: readonly string[]): void {
+  const parsed = parseFlags(argv, ["why", "dir"]);
+  const [idArg] = exactPositional(parsed, 1, BLOCK_USAGE);
+  const id = (idArg ?? "").trim();
+  const why = textFlag(parsed, "why", BLOCK_USAGE);
+  const { ctx, identity } = blockOwner();
+  const repo = blockedRepo(parsed, identity.cwd);
+  const by = sessionName(ctx, identity);
+  let lifting: BlockLifting;
+  try {
+    lifting = liftReleaseBlock(ctx, repo, { id, by, why }, Date.now(), CLI_LOCK_WAIT_MS);
+  } catch (err) {
+    writeFailed(err);
+  }
+  if (lifting.result === "unknown") die(EXIT_BAD_INPUT, `${repo} has no release block ${JSON.stringify(id)}; release-block list names the open ones`);
+  if (lifting.result === "lifted-before") {
+    const { lifted } = lifting.block;
+    die(EXIT_BAD_INPUT, `release block ${id} of ${repo} was lifted already by ${lifted?.by}: ${JSON.stringify(lifted?.why)}; your reason was not stored`);
+  }
+  emit({ id, repo, lifted: { by, why } });
+}
+
+/**
+ * The repo's open blocks, then the live holds of its sessions that say the same,
+ * and what could not be read. A session is the repo's when its folder is in it; when
+ * git does not say, its recorded product may, else the session is named as unread.
+ * Needs no record: whoever releases the repo may ask.
+ */
+function blockList(argv: readonly string[]): void {
+  const parsed = parseFlags(argv, ["dir"]);
+  exactPositional(parsed, 0, BLOCK_USAGE);
+  const ctx = storeContext();
+  const key = ownedKey(ctx, process.env.CLAUDE_CODE_SESSION_ID?.trim() ?? "");
+  const self = key === null ? null : readIdentity(ctx, key);
+  const repo = blockedRepo(parsed, self?.cwd ?? safeCwd(process.env, process.env.HOME || homedir()));
+  const { identities, unreadable } = scanSessions(ctx);
+  const holds = identities
+    .flatMap((identity) => {
+      const progress = readProgressOrNull(ctx, identity.key);
+      if (progress === null && maybeSessionLive(ctx, identity)) unreadable.push(`the holds of ${sessionName(ctx, identity)}`);
+      const held = (progress?.holds ?? []).filter((h) => isReleaseHold(h.what) && heldByCurrent(identity, h));
+      if (held.length === 0 || !identityLive(ctx, identity)) return [];
+      const name = sessionName(ctx, identity);
+      const worksIn = repoKeyOf(identity.cwd, GIT_TIMEOUT_MS);
+      if (!worksIn.ok && identity.product !== repo) unreadable.push(`which repo ${name} works in`);
+      if ((worksIn.ok ? worksIn.repo : identity.product) !== repo) return [];
+      return held.map((h) => ({ since: h.since, text: releaseHoldText(h.what, name) }));
+    })
+    .sort((a, b) => a.since - b.since);
+  try {
+    const blocks = readReleaseBlocks(ctx, repo).blocks.filter((b) => b.lifted === null);
+    emit({ ok: true, repo, blocks: blocks.map(({ id, text, by, since }) => ({ id, text, by, since })), holds: holds.map((h) => h.text), unreadable });
+  } catch (err) {
+    writeFailed(err);
+  }
+}
+
 function bareVerb(verb: "unblock" | "done", argv: readonly string[]): void {
   exactPositional(parseFlags(argv, []), 0, verb);
   writeOp(verb === "done" ? { op: "done" } : { op: "unblock" });
@@ -555,6 +966,7 @@ function show(argv: readonly string[]): void {
   const sessionId = sessionIdOrExit();
   const ctx = storeContext();
   const key = ownedKey(ctx, sessionId);
+  if (key === null) noneOrExit(ctx, sessionId);
   const record = key === null ? null : readRecord(ctx, key);
   if (asTable && record !== null) process.stdout.write(renderTasksTable(record.tasks));
   emit(result(key, sessionId, record, true));
@@ -568,10 +980,11 @@ function pruneVerb(argv: readonly string[]): void {
   if (!/^\d+(\.\d+)?$/.test(daysText) || !Number.isFinite(days)) die(EXIT_BAD_INPUT, `invalid --days ${JSON.stringify(daysText)}`);
   const ctx = storeContext();
   const now = pruneNow(process.env);
-  const pruned = prune(ctx, { days, now });
+  const kept: { key: string; why: string }[] = [];
+  const pruned = prune(ctx, { days, now, kept: ({ key }, why) => kept.push({ key, why }) });
   const log = appendCleanupLog(ctx);
   for (const item of pruneItems(pruned)) log(cleanupLine(now, item.action, item.kind, item.target, item.why));
-  emit({ ok: true, pruned });
+  emit({ ok: true, pruned, kept });
 }
 
 /**
@@ -612,7 +1025,7 @@ function cleanupVerb(argv: readonly string[]): void {
 
 // --- entry --------------------------------------------------------------------------------
 
-const VERBS = "register tasks dep block unblock hold release done title show prune cleanup";
+const VERBS = "register tasks dep block unblock ask filed release-block hold release done title show prune cleanup";
 
 async function main(argv: readonly string[]): Promise<void> {
   const [verb, ...rest] = argv;
@@ -626,6 +1039,12 @@ async function main(argv: readonly string[]): Promise<void> {
     case "block":
     case "release":
       return textVerb(verb, rest);
+    case "ask":
+      return ask(rest);
+    case "filed":
+      return filed(rest);
+    case "release-block":
+      return releaseBlock(rest);
     case "hold":
       return holdVerb(rest);
     case "unblock":

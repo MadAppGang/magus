@@ -4,6 +4,49 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [orchestrator 0.14.0] - 2026-12-29
+
+### Added
+
+- **Triage opens a board below itself.** It shows, in this order: the questions that wait for
+  you and the session to answer each in, the release blocks, every manager with its open
+  tasks, and the newest moves. Triage opens it at its start, and `board.ts open` opens it by
+  hand. There is one board per triage; it moves with triage's tab and closes by itself.
+- **Questions to you are recorded.** A session runs `orch-state ask open` when it needs an
+  answer, and a question dialog that carries the tag, such as `[a1]`, closes the question with
+  your answer. Open questions stay when triage restarts or the session that asked ends.
+- **Release blocks.** `orch-state release-block add` says what must be in place before a repo
+  is released. Every session sees it, and it holds until someone lifts it, also after the
+  session that set it has ended.
+- **The count of tickets that came out of a job.** Triage records each with `orch-state filed`,
+  and the board shows the number at the job.
+
+### Changed
+
+- **A child never says that it needs you.** What stops a child shows on its manager's row, in
+  the band, on the board and in the herdr sidebar, because the manager is the one to talk to.
+- **Ended sessions fold away** also when they ended while blocked. One that still holds a
+  shared environment, or whose questions cannot be read, stays.
+- **The band says when it is older than the installed plugin** and names the command that
+  loads the new one.
+
+### Fixed
+
+- **Something that could not be read is no longer shown as empty.** The band and the board say
+  what they could not read, a damaged file stays as it is, and cleanup deletes nothing on such
+  an answer.
+- **A shell that runs a script is not taken for a prompt.** Before, a launch line could be
+  typed into it.
+
+### Known limits
+
+- A session that still runs an older version of this plugin shows its tasks on the board, but
+  records no questions.
+- On a very busy machine a command can exit 10, "place not readable". Nothing is opened or
+  typed then, and the same command can run again.
+
+---
+
 ## [orchestrator 0.13.0] - 2026-12-29
 
 ### Fixed

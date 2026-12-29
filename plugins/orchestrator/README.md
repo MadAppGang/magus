@@ -271,6 +271,12 @@ layout refuse, and it moves nothing: the orchestrator never touches a pane of yo
 still opens, taking half of the last family pane. Move the pane elsewhere or close it, and the
 next open or close lays out again.
 
+**A triage's board.** A board pane is neither a child nor a foreign pane. A window or tab that
+holds one is not laid out at all, because a layout moves every pane there is: `open`, `close` and
+`layout` answer with the layout status `skipped` and the reason `board`, and exit as usual, and a
+child in another tab is not brought back into it. When a board's file cannot be read, any pane may
+be one: nothing is moved, and the reason is `board-unreadable`.
+
 A child closes only after it has reported and its work is proven merged (the PR is
 `MERGED`, or its branch is in the default branch). The manager then types `/quit`, chooses
 **Remove worktree**, which also deletes the branch, and closes the pane. Work that is not
@@ -372,19 +378,24 @@ set, else in `~/.claude/orchestrator/`:
 | `claims/<launch id>.json` | A launch claim, written once by the launcher; deleted by `orch-state prune` after 24 hours |
 | `sessions/<key>.json` | A session's identity: role, name, ticket, parent, product (the main checkout of the repository git finds at its cwd, from any worktree or subdirectory, else the cwd), its session id and process. Written when the session binds, and once more when `register` fills in a missing ticket |
 | `progress/<key>.json` | A session's progress: tasks, dependencies, a block, holds, done. Written only by that session's own `orch-state` calls; a triage that takes over from one that has ended starts it afresh |
+| `notes/<key>.json` | A session's notes: the questions it has for you, what moved in its task table, and for triage the tickets filed out of each job. Written by that session's own `orch-state` calls, by the answer hook, and by triage when it closes a question of its product. Each write also stores whose notes they are (name, product, parent), so an open question can still be listed when the record is gone. A triage that takes over from one that has ended keeps the open questions and the filed tickets, and goes on counting the questions, so no id comes back. Removed with the record |
+| `release-blocks/<hash>.json` | What must be in place before a repo's next production release, one file per repo: its main checkout, or the git folder itself for a submodule or a bare repo. Written only by `orch-state release-block`, never pruned |
 | `tracker-ids/<key>.json` | A manager's own tickets and their sub-issues as its Linear reads showed them: key, UUID, parent and when. Written only by the `PostToolUse` hook, read by the guard, removed with the record |
 | `by-session/<session id>` | The key a session id belongs to, so a resumed session finds its record |
 | `config.json` | The per-user answer to where new ticket windows open. Written only by `orch-config.ts --set`, never pruned |
 | `briefs/` | `<key>.json`: which session last got the start brief of that record, so the next prompt gives it to one that did not. `<launch id>.md`: the ticket's text a start was given. Removed with the record |
 | `plugin-root.json` | The folder and version of the newest installed copy of this plugin a session has started with. A session whose own copy an update removed uses that folder |
+| `boards/<key>.json` | Which pane holds a triage's board: the pane, its witness, the plugin version, and the token and process of the watcher that draws in it. Written only by `board.ts`. A file that cannot be parsed reads as none, and the next `open` replaces it. `prune` removes it once the triage's record is gone |
 | `panes/<key>.json` | A herdr manager's child panes. Written only by `child-pane.ts`; removed with the manager's record |
 | `prompts/` | Prompt files for herdr children, deleted after delivery, and `<child name>.<epoch ms>.brief.txt` briefs for prompts too long to type, one per delivery, so a later prompt never replaces a brief the child has not read. The briefs are kept for the child to read. `orch-state prune` removes any file older than 24 hours |
 | `cleanup.log` | One line per action of `orch-state cleanup` and `prune`: `<time> REMOVED\|KEPT\|FAILED <kind> <target>: <why>`. Append-only |
 | `cleanup.stamp` | Touched by every cleanup run; the SessionStart hook starts one only when it is older than 15 minutes |
 | `cleanup-state.json` | The reasons each kept worktree was kept last time, so an unchanged one is logged once. Written only by a cleanup run that completed |
 | `locks/cleanup` | Held by the one cleanup that runs; another exits at once, before it reads anything. A lock whose holder died is taken over by one process at a time (`locks/cleanup.takeover`) |
-| `locks/rec-<key>` | Held for a moment by every change to that session's identity, progress and tracker ids, so two writers at once both keep their change. A command waits 5 s for it, and a hook 1 s at most; one that cannot get it writes nothing. `cleanup` waits 1 s and `prune` tries once, and both keep a record they cannot lock |
+| `locks/rec-<key>` | Held for a moment by every change to that session's identity, progress, notes and tracker ids, so two writers at once both keep their change. A command waits 5 s for it, and a hook 1 s at most; one that cannot get it writes nothing. `cleanup` waits 1 s and `prune` tries once, and both keep a record they cannot lock |
 | `locks/panes-<key>` | Held by a `child-pane.ts open`, `close` or `layout` of that manager while it changes the pane list. `cleanup` and `prune` try it once before they remove that list, and leave it when it is busy |
+| `locks/blocks-<hash>` | Held for a moment by every change to a repo's release blocks |
+| `locks/board-<key>` | Held by `board.ts open` while it finds or opens the board pane, and for a moment by the watcher when it starts, so two calls never open two panes |
 | `locks/hold-<hash>` | Held for a moment while one session takes a hold on a name, so two sessions never take the same name at once |
 
 `<key>` is the session's family key, which survives `/clear`, a resume and, for triage, a
@@ -392,7 +403,10 @@ restart: `l-<id>` for a launched manager or child, `t-<hash>` for a product's tr
 `s-<session id>` for a manager or child registered by hand. Every write goes to
 a temporary file that is renamed over the old one, so a reader always sees a whole file and
 takes no lock. A `progress` or `tracker-ids` file that cannot be parsed reads as empty; the
-next write keeps it beside the new one as `<file>.damaged.<epoch ms>`.
+next write keeps it beside the new one as `<file>.damaged.<epoch ms>`. A `notes` or
+`release-blocks` file that cannot be parsed is never replaced, because nothing could write its
+questions and blocks again: each write to it is refused, with the `mv` command that sets the file
+aside, and the band says `notes could not be read` on that session's row.
 
 `SENT` means Claude Code took the prompt. After Enter the stage reads the session's own transcript
 for up to 23 s: the prompt counts when one user turn begins with the whole typed line. The transcript is
@@ -458,9 +472,15 @@ A band above the prompt lists the sessions of this session's family, one row eac
 | Name | the session's name, else its ticket id |
 | Level | triage, manager or child |
 | Ticket | the ticket it works |
-| Status | `working`, `idle`, `waiting` (on you, or on a recorded dependency), `blocked` (it needs you), `done`, or `gone` (its process ended, shown dim with `–`: a finished session, not a failure) |
+| Status | `working`, `idle`, `waiting` (on you, or on a recorded dependency), `blocked` (it needs you; a child's row waits for its manager), `done`, or `gone` (its process ended, shown dim with `–`: a finished session, not a failure) |
 | Progress | tasks done over total, from the manager's progress table |
-| Waits on | what it waits for or is blocked by, and for how long |
+| Waits on | what it waits for or is blocked by, and for how long. When several things need you, the first and how many more, such as `which region? +1` |
+
+**A child never asks you itself.** When a child is blocked or shows a dialog, the row that needs you
+is its manager's, after the manager's own need, with the child's name and its reason:
+`api-child: which region?`. When the manager has ended, it is the row of the nearest session above
+the child that runs, or of the product's triage. When the band shows none of them, the child's own
+row needs you. The child's row still says `blocked` or `waiting`, with its reason.
 
 Triage sees its whole family, plus any session of the same product registered by hand,
 marked `(no parent)`. A manager sees triage, itself and its children; a child sees triage,
@@ -480,9 +500,13 @@ is nothing to jump to, show or message. Red is kept for real failures: states th
 read, and a recorded dependency that can never clear.
 
 Rows that are `done` or `gone` fold away 5 minutes after they finished, into one dim closing
-line such as `(3 tasks done)`; the header and the list count only the rows still shown. A
-row never folds while it is this session, needs you, holds a shared environment, or has a
-row below it in the tree that is still shown. A resumed session comes back as its own row.
+line such as `(3 sessions ended)`; the header and the list count only the rows still shown. A
+row never folds while it is this session, needs you, is `done` but still blocked, holds a shared environment, has notes that could not be
+read, or has a row below it in the tree that is still shown. A `gone` session folds also when it ended while
+blocked: nobody can answer it there any more. A resumed session comes back as its own row.
+
+When a session has started with a newer version of the plugin than the band was loaded from, the
+header ends with `plugin <version> installed: run /reload-plugins`.
 
 The band comes from a function-hooks module that loads with the plugin. In a session that
 is not part of an orchestrated family it draws nothing and does nothing beyond one file check
@@ -498,13 +522,72 @@ characters with the paths it names), then for every role the panel's legend and 
 row (its role, ticket, state, tasks, dependencies and holds). A session that did not get the brief
 at its start gets it with its next prompt, from the UserPromptSubmit hook. While the session's
 record is blocked, that hook also adds to each of your prompts that its row shows
-`needs you`, with the reason it recorded and the `orch-state unblock` command to run once you
-have answered. A session that owns no record is told nothing, with one exception: one that had a
+`needs you` (for a child `blocked, with its manager`), with the reason it recorded and the
+`orch-state unblock` command to run once you have answered. A session that owns no record is told nothing, with one exception: one that had a
 record to bind and could not (another process kept it locked, the write failed, or its launch
 claim is missing or cannot be read) is told that it has no role yet, with the full
 `orch-state register --role <role>` command to run before any tracker call. A launched session is
 also bound again with its next prompt, before the turn starts, so its role, its brief and the guard
 are there from its first turn on. A session started inside one that holds the record is told nothing.
+
+## The board
+
+The board is a short pane below triage, with every question that waits for you in sight. Triage
+opens it when its skill loads. It reads what `orch-state` recorded and stores nothing itself.
+
+```
+2 questions wait for you
+[a3] ABC-12 sso: Which region should the pool be in? → abc-12-sso
+app-child stopped: permission prompt → abc-12-sso
+app release blocked: cut from 1a2b3c4 or earlier until the migration ships (abc-9-billing)
+ABC-12 sso  ████▒▒░░░░ 4/9 done · needs you · 1 ticket filed
+  running  Bump the app to the new SDK
+  next     Final browser run on the released build
+5m ago  ABC-12 sso: Migrate the pool · In progress → Done
+```
+
+It answers other questions than the status band:
+
+| | Band | Board |
+|---|---|---|
+| One line per session, its status and buttons | yes | no |
+| Questions for you, with the session to answer each in | the first and a count | all |
+| Open tasks of every manager, tickets filed, what moved last, release blocks | no | yes |
+
+The first line always counts the questions, and the questions come next. On a pane too short for
+all of them, the last question line says how many more there are; on the shortest, the oldest
+question is the one shown. When something could not be read, the first line says so, and never
+that nothing waits. A question of a session that has ended is marked; answer it in triage.
+
+```
+bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/board.ts" <command> …
+```
+
+| Command | Does |
+|---|---|
+| `open` | Leaves a board that runs beside triage as it is, or opens a new pane that takes 28 % of triage's height. Prints one JSON line: `action` (`reuse`, `starting`, `replace` or `new`), `multiplexer`, `pane` (null when no board runs or comes), `closed` (the pane of a board that made room for this one) and `left`, a list with `{pane, why}` for each pane that stays open without a board. `watching` is true when the board is proven to run; one that was just started has 8 seconds for it. When it is false, `next` says what to do: read the pane, then run `open` again |
+| `show [--columns N] [--rows N]` | Prints the board once |
+| `watch --key K --token T` | What `open` types into the pane: draws the board every 5 seconds. `Ctrl-C` ends it and closes its pane, and the next `open` makes a new one |
+
+One triage has one board. After a restart of triage, `open` finds it again and changes nothing.
+After an update of the plugin, or when triage has moved to another window or tab, `open` tells the
+old board to stop, waits up to 8 seconds for its pane to close, and opens a new one.
+
+The board takes the place of its pane's shell, so no prompt is left behind: when the board ends,
+its pane closes. It ends when triage's record is done or gone, or when `open` started another.
+`open` types only into the pane it has just opened, and closes only that one, when the board file
+cannot be written. Any other pane is yours: it stays as it is, and `left` names it.
+
+Release blocks are shown for each repo a session on the board works in, and for each block that a
+session of this product or family has set, also after that session is gone.
+
+| Exit | Meaning |
+|---|---|
+| `0` | Done; for `watch`, it had to stop |
+| `1` | Bad input. `open`: it could not be read which panes there are or whether the board runs, and nothing was opened; the split failed; or the new pane's shell was not ready, so nothing was typed and `left` names the pane. Run `open` again. `show`: the state folder could not be read |
+| `3` | This session is not the live triage of its product |
+| `4` | The board file could not be locked or written; a pane opened for it was closed again, or `left` names it |
+| `10` | This session runs in neither tmux nor herdr, or its own pane is not known or not proven |
 
 ## The status record and `orch-state`
 
@@ -521,24 +604,42 @@ bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLA
 | `tasks` | replaces the task list with the markdown table on stdin (`\| # \| Step \| Who \| State \|`) and prints it back, normalised | the manager, in the same step that updates its progress table |
 | `dep add <kind>:<ref> [--note T]`, `dep done`, `dep drop` | a dependency on a session of the product or of the family (`session:<name>`), a pull request (`pr:<full URL>`) or a release (`release:"<artifact> <version>"`); `--note` names who clears it | any level, when it starts waiting and when that arrives |
 | `block "<reason>"`, `unblock` | the session needs you | any level |
-| `hold "<what>" [--wait [--timeout 90]]`, `release "<what>"` | the session is using a shared environment, such as a test server. The name is the text before the colon (`dev cloud: apply` holds `dev cloud`), and one live session of the product or of the family holds it at a time. A gone session's hold does not block, and neither does a hold a resumed session took before it was resumed: it holds the name again only by running `hold` again. `--wait` retries every 5 seconds until the timeout | any level |
+| `ask open "<question>"` | records a question for you, which stays open until it is answered. Prints `{"id":"a3","tag":"[a3]"}`; the session ends the question it shows you with that tag. The same open question asked again keeps its id, and an id never names a second question. A question over 500 characters is refused with its length, and nothing is stored. A child is refused: it asks its manager | triage, manager |
+| `ask close <id> --answer "<text>" [--session <key or name>]` | closes a question answered in chat, or dropped. `--session` closes one of another session of the product, also of one that has ended or left only its notes. The key, from `ask list`, names one session; a name that fits more than one is refused with their keys, also when all questions of one of them are closed. While the sessions or the notes folder cannot be listed, a name is refused and only a key works. A question another call closed first is exit 1, with the answer it got | the session that asked; triage for any |
+| `ask list [--all]` | `{asks, unreadable}`: the open questions of the product or the family, oldest first, each with its `key`, its `tag` (`[a1]` for a question of the calling session, `[<session>/a1]` for any other) and `ended: true` when its session no longer runs; `--all` adds the closed ones. `unreadable` names what could not be read: a session's notes, a record file, or the whole sessions folder. An empty `asks` means that nothing waits only when `unreadable` is empty too | any level |
+| `filed <job> <ticket> [--url U]` | records that a ticket was filed out of what a running job found. Prints `{job, count}` | triage |
+| `release-block add "<text>" [--dir <repo>]` | records what must be in place before the repo's next production release. Prints `{id, repo}`. It stays until it is lifted, also after the session ends. `--dir` is any folder of the repo, a worktree too, by default the one this session works in. When git does not say within 3 seconds which repo that is, it is exit 1 and nothing is stored | triage, manager |
+| `release-block lift <id> --why "<text>" [--dir <repo>]` | lifts it, and keeps who did and why. One another call lifted first is exit 1, with who did and why | triage, manager |
+| `release-block list [--dir <repo>]` | `{repo, blocks, holds, unreadable}`: the open blocks, and the holds of that repo's running sessions that still name a production release, which end with their session. A session is the repo's when its folder is in it, or its recorded product when git gives no answer. `unreadable` names the sessions that run, or may, whose holds or repo could not be read, and a record file or the sessions folder that could not. A release-blocks file that cannot be read is exit 4, and a repo git does not name is exit 1, never an empty list | anyone |
+| `hold "<what>" [--wait [--timeout 90]]`, `release "<what>"` | the session is using a shared environment, such as a test server. The name is the text before the colon (`dev cloud: apply` holds `dev cloud`), and one live session of the product or of the family holds it at a time. A gone session's hold does not block, and neither does a hold a resumed session took before it was resumed: it holds the name again only by running `hold` again. `--wait` retries every 5 seconds until the timeout. A name that ends in `production release` is refused: use `release-block add` | any level |
 | `done` | the session finished, after its final report | manager, child |
 | `title "<words>"` | names this session's own tab or window `<ticket>-<words>`: lower-case letters and digits, the last words dropped over 48 characters. The session keeps the name others address it by | manager |
 | `show [--table]` | prints the record, or its task table | anyone |
-| `prune [--days 7]` | deletes records of sessions gone that long with their pane registries (never a record whose worktree is still on disk, nor one on the parent chain of a live session), aliases that name no record, files kept for a record that is gone (tracker ids, a leftover progress file, damaged copies), claims, prompt and delivery files older than 24 hours, and stale temporary files; logs each to `cleanup.log`. A record another process is writing at that moment is kept | anyone |
+| `prune [--days 7]` | deletes records of sessions gone that long with their pane registries (never a record whose worktree is still on disk, one on the parent chain of a live session, or one whose notes hold an open question or cannot be read), aliases that name no record, files kept for a record that is gone (tracker ids, a leftover progress file, notes with no open question, the file of its board and that file's lock, damaged copies), claims, prompt and delivery files older than 24 hours, and stale temporary files; logs each to `cleanup.log`. A record another process is writing at that moment is kept. A record counts as gone only when its file is not there: when that cannot be looked at, nothing that goes with a missing record is deleted. Prints `{pruned, kept}`; `kept` gives the `key` and the `why` of each record that stays only for its notes, of notes that stay although their record is gone, and of what could not be looked at, a damaged record file among it. While a copy of a record that was set aside lies in `sessions/`, what belongs to its key stays, and `kept` names the copy | anyone |
 | `cleanup [--dry-run] [--json] [--background]` | removes what ended sessions left behind (see [Ended sessions](#ended-sessions)), then prunes. `--dry-run` prints `WOULD REMOVE` and `WOULD KEEP` lines and writes nothing anywhere; a worktree only a squash or rebase merge could clear is `WOULD CHECK`, because that proof writes objects. `--json` prints the report as one JSON line, `ok: false` when an item failed; `--background` is what the SessionStart hook starts. A foreground run with a `FAILED` item exits 4 | the hook, every 15 minutes at most; triage runs `--dry-run` in its status round |
 
 The session is `CLAUDE_CODE_SESSION_ID`, so the CLI runs from inside a Claude Code session.
 It prints one JSON line (`tasks` and `show --table` print the table on stdout and the JSON
-on stderr).
+on stderr). `ask`, `filed` and `release-block` change neither the session's place nor the herdr
+sidebar.
+
+**Your answer closes the question.** After every question dialog, a `PostToolUse` hook on
+`AskUserQuestion` closes the questions named by the tag at the end of its text, `[a3]` or
+`[a3, a4]`, with the answer you gave. Without a tag, an open question with exactly that text is
+closed. A question you dismiss stays open. The hook closes only questions of its own session: a
+tag led by a session's name, `[abc-12-sso/a1]`, is another session's, and triage closes that one
+with `ask close a1 --session <key>`. It writes only from the process the record is bound to, as
+every `orch-state` call does. When it cannot write, or cannot tell that the
+record is its own, it prints the `ask close` command, or names the damaged file. For a record that
+is another process's, the command carries `--session <key>` and is triage's to run.
 
 | Exit | Meaning |
 |---|---|
 | `0` | Done |
-| `1` | Bad input: an unknown verb or flag, a bad dependency kind, a `pr:` that is not a full URL, a table with no rows, a role change, another live triage owning the product, or a `title` with no words, no ticket in the record, from a child, or that the multiplexer did not carry out, or one that `ORCHESTRATOR_MULTIPLEXER` points at the outer of two nested multiplexers |
+| `1` | Bad input: an unknown verb or flag, a bad dependency kind, a `pr:` that is not a full URL, a table with no rows, a role change, another live triage owning the product, a verb the session's role does not have, a question over 500 characters, a question or release block that does not exist or was closed or lifted already, a `--session` that names none or more than one, a `--dir` that is no folder or whose repo git does not name, a `hold` on a production release, or a `title` with no words, no ticket in the record, from a child, or that the multiplexer did not carry out, or one that `ORCHESTRATOR_MULTIPLEXER` points at the outer of two nested multiplexers |
 | `2` | `CLAUDE_CODE_SESSION_ID` is not set |
-| `3` | This session owns no record; run its role skill, or `register --role <role>`. Also: another live process of the same session holds the record, or the command cannot find the Claude Code process it runs under while the record's holder is live; it then writes nothing |
-| `4` | The write failed; the message names the path. Also when another call held the record for 5 seconds (`another call is writing this record; nothing was changed; run it again`). For `cleanup`: an item failed, and its `FAILED` line says what was not read or not removed |
+| `3` | This session owns no record: run its role skill, or `register --role <role>`. Also: another live process of the same session holds the record, or the command cannot find the Claude Code process it runs under while the record's holder is live; it then writes nothing. Also when the sessions folder or the session's own record is there and cannot be read or parsed: do not register. The message names the path, and for a damaged record the command that sets it aside; nothing was changed, and `register` refuses too, since it would make a second record |
+| `4` | The write failed; the message names the path. Also when another call held the record for 5 seconds (`another call is writing this record; nothing was changed; run it again`), and when a `notes` or `release-blocks` file is damaged. `tasks` also exits 4 when it stored the table and could not store what moved in it: the message says so. For `cleanup`: an item failed, and its `FAILED` line says what was not read or not removed |
 | `5` | `hold` only: another live session of the product or of the family holds that name. The message names it (name, role, record, session, since, its text) and nothing was written. Run `dep add session:<holder>`, tell the holder once by SendMessage, and go on; or run `hold` with `--wait` |
 
 **How a session gets its role.** A launched manager or child binds to its launch claim as it
@@ -687,7 +788,7 @@ does not try to become one by matching more patterns. Known limits:
 
 Under herdr, each orchestrated session also publishes its state to herdr's own sidebar
 with `herdr pane report-metadata --source orchestrator`: a title (`<role> · <ticket or
-name>`, plus `· blocked` when it needs you) and a label for each state herdr shows, for
+name>`, plus `· blocked` when it needs you, or its manager when it is a child) and a label for each state herdr shows, for
 example `idle=<ticket> 3/5 · waits <PR URL>`. Only the session that owns the record publishes,
 after each `orch-state` write and when it starts; when it ends, the title and labels are
 cleared. It publishes when the session lives in herdr, as "Choosing the multiplexer" decides,
@@ -733,7 +834,7 @@ the workbook (for example `prod..main`), and says whether anything in it is unpr
 
 | Variable | Read by | Does |
 |---|---|---|
-| `ORCHESTRATOR_STATE_DIR` | launcher, hooks, `orch-state`, band | Where the log, locks, claims and records live (an absolute path). Default `~/.claude/orchestrator/`. The launcher passes it on to the sessions it starts |
+| `ORCHESTRATOR_STATE_DIR` | launcher, hooks, `orch-state`, `board`, band | Where the log, locks, claims and records live (an absolute path). Default `~/.claude/orchestrator/`. The launcher passes it on to the sessions it starts |
 | `ORCHESTRATOR_LAUNCH` | launcher | Your own launch command, as `--launch` |
 | `ORCHESTRATOR_MULTIPLEXER` | launcher, hooks, `orch-state`, `orch-config`, `child-pane` | `tmux` or `herdr` overrides detection and the stored choice; any other value is an error |
 | `ORCHESTRATOR_CLAIM` | hooks, `orch-state` | Set by the launcher on the line it types: the launch claim the new session binds to. Never set it yourself |
@@ -746,7 +847,7 @@ the workbook (for example `prod..main`), and says whether anything in it is unpr
 | `XDG_STATE_HOME` | `child-pane` | Where terminal-slot records are found. Default `~/.local/state` |
 | `CLAUDE_CODE_SESSION_ID` | launcher, `child-pane`, `orch-state`, `orch-config`, hooks | The session a call belongs to, set by Claude Code; also used to find the herdr pane that carries it |
 | `PWD` | every script | The folder a script was called from, since `--cwd` makes the plugin's folder its own |
-| `CLAUDE_CONFIG_DIR` | `orch-state`, hooks, band | Where Claude Code's session files are. Default `~/.claude` |
+| `CLAUDE_CONFIG_DIR` | `orch-state`, `board`, hooks, band | Where Claude Code's session files are. Default `~/.claude` |
 
 ## Ended sessions
 
@@ -785,7 +886,8 @@ logged as `KEPT` with the reasons:
   unmerged work look merged;
 - no lock naming a running Claude Code, and no lock a person set;
 - no running process has its working directory inside it;
-- every session recorded in it has ended.
+- every session recorded in it has ended, and none of them left an open question or notes that
+  cannot be read.
 
 Right before the removal, under the checkout's start lock, every one of these is read again:
 the processes, the open directories, the worktree list, the status with ignored files, and
@@ -794,7 +896,7 @@ the records inside. Anything that changed in between keeps the worktree.
 Removal is `git worktree remove` without `--force`. The branch is deleted with it only when
 the merge was proven, never when it is the default branch or another worktree has it checked
 out, and only while it still points at the proven commit; the commit is in the log line, so
-`git branch <name> <commit>` brings it back. The record (identity, progress, pane list and
+`git branch <name> <commit>` brings it back. The record (identity, progress, notes, pane list and
 every session id naming it) goes when its worktree was removed or was already gone, unless a
 running session still waits on it or descends from it, and only while it is the record the run
 read: a session resumed during the run keeps it. A running session in another repo reaches
@@ -803,6 +905,16 @@ worktree is kept, its record stays, so the session can still be resumed there; `
 removes a record whose worktree is on disk, or one on the parent chain of a running session,
 however old. The prune at the end of a run also leaves every record that run reported as
 `KEPT` or `FAILED`.
+
+**An open question outlives its session.** While the notes of an ended session hold one, neither
+`cleanup` nor `prune` removes the session's record and notes, and `cleanup` keeps its worktree too.
+The `KEPT` line names the open questions and the command triage closes them with,
+`ask close <id> --answer "<text>" --session <key>`; once none is open, the next run goes on as usual.
+Notes that cannot be read are kept in the same way, since nobody knows what they hold, and the line
+names the file. This holds for an ended triage as well, whose record only `prune` removes. A
+session still on an older version of the plugin can remove a record and leave its notes: `prune`
+keeps those while a question is open in them, `ask list` lists them as an ended session, and the
+same command closes them.
 
 When the process list or the open working directories cannot be read, or their output does
 not list the cleanup's own process, the run removes no worktree and logs one `FAILED` line.

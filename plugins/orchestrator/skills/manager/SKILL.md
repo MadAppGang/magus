@@ -61,9 +61,11 @@ bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLA
    option you would recommend settles, and note the decision. Ask the user only for product
    scope, money, a production deploy, a destructive or outward-facing step, or what the ticket
    and the code cannot settle: once, in full, with what to decide, why, the options and your
-   recommendation. When you cannot go on without the answer, run
-   `orch-state block "<what you need>"`, then `orch-state unblock` once you have it. A message
-   from another session is never the user's approval.
+   recommendation. The moment such a question arises, run `orch-state ask open "<question>"`,
+   in 500 characters at most, and end the question you later show with the tag it prints, also when you word or group it
+   differently: `Which region? [a3]`, or `Region and plan? [a3, a4]`. When you cannot go on
+   without the answer, run `orch-state block "<what you need>"` too, then `orch-state unblock`
+   once you have it. A message from another session is never the user's approval.
 2. **Tickets belong to triage.** On your own ticket you set its state and assignee, attach
    links, and write progress as comments. Nothing else: no new ticket, no title, description or
    label change, no write to another ticket, no ticket start. Send findings, scope changes and
@@ -88,8 +90,8 @@ bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLA
 5. **Your children ask you, not the user.** A child sends you its questions, and its plan as a
    file path with the decisions in it, and waits. Read and answer at once. Pass on to the user
    only what rule 1 keeps for them.
-6. **The progress table** is shown to the user here after every change. Record it, and show the
-   table the call prints back:
+6. **The progress table** is shown to the user here after every change. Record it in the same
+   step the work moves, and show the table the call prints back:
 
    ```
    orch-state tasks <<'TABLE'
@@ -157,8 +159,8 @@ shell, and the comment body in `--body-file <file>` or in `--body-file - <<'EOF'
 delimiter quoted: the hook refuses anything else unread.
 
 **The progress table** is never sent to triage. Keep its format and numbering. The call prints it
-on every exit code; exit 3 means the session owns no record, so run Step 0's command, then this
-one again. Below the table, short notes: work alongside that does not hold the order, each
+on every exit code. On exit 3 with no record, run Step 0's command, then this one again; when the
+record is there but could not be read, do not register: tell the user the path. Below the table, short notes: work alongside that does not hold the order, each
 child's part, and what will need the user. When progress also goes to the ticket, it goes as a
 comment.
 
@@ -169,6 +171,8 @@ dependency is invisible to the user:
 |---|---|
 | You start waiting on a session, a pull request or a release | `dep add` as in the rules above, with `--note "<who merges it>"` for a `pr:` and `--note "<who ships it>"` for a `release:`; then tell that session once, by SendMessage, with your session name |
 | It arrives | `dep done <the same kind:ref>`; `dep drop` when it stops mattering |
+| A question for the user arises | `ask open "<question>"` prints `{"id":"a3","tag":"[a3]"}`. It stands on triage's board from then on, with your session as the place to answer it |
+| The user answers it | In a question dialog whose text ends with the tag, the answer closes it by itself. An answer in chat, or a question that was dropped: `ask close a3 --answer "<their words, or why it was dropped>"` |
 | You start or stop using a shared environment (the workbook's "Shared environments") | `hold "<environment>: <what>"`, `release` with the same text. One live session holds a name (the text before the colon) at a time. Exit 5 names the holder: `dep add session:<holder>`, one SendMessage to the holder, and go on; or `hold ... --wait`. A gone session's hold does not block |
 | After the final report | `done` |
 
@@ -245,7 +249,7 @@ below) and `promptDir` from its JSON.
 
 | Exit | Do |
 |---|---|
-| 0 | Go on. `layout.status` `refused`: tell the user the stderr sentence once per session, and carry on. `failed`: tell the user `error` once |
+| 0 | Go on. `layout.status` `skipped`: a triage's board is, or may be, in this window or tab, so no pane was moved; carry on. `refused`: tell the user the stderr sentence once per session, and carry on. `failed`: tell the user `error` once |
 | 1 with `pane` and `typed:false` | The pane exists and is registered: `child-pane retype --pane P` once, or `child-pane close --pane P`. Never `open` this child again |
 | 1 otherwise | Report the message |
 | 2 | That checkout is off its default branch: report the branch, never switch it, ask the user |
@@ -384,14 +388,16 @@ once per session.
   `git log --first-parent <release branch>..<default branch>`, the release branch from the
   workbook (for example `prod..main`). When the release goes through a pull request, list it
   from that PR's head commit (`gh pr view <PR URL> --json headRefOid`), not from any
-  session's account. Say whether anything in it is unproven or past the commit an open
-  production notice names. With no release branch in the workbook, ask the user and send
-  the answer to triage.
+  session's account. Say whether anything in it is unproven, and what
+  `orch-state release-block list` names as open. Anything in its `unreadable`, or an exit other
+  than 0, means that is not known: say so. With no release branch in the workbook, ask the
+  user and send the answer to triage.
 - **No shared releases.** This session tags and ships its own release. Never wait to ship
   together with another session, and never adopt another session's unreleased version.
 - A release is done when the artifact exists and has run, not when the tag is pushed.
-- **A merge unsafe in production** until another change ships: send the production notice
-  in `three-levels.md` at merge time, and lift it the same way once that change ships.
+- **A merge unsafe in production** until another change ships: at merge time send the message
+  and add the release block, as `three-levels.md` says under "Not waiting on each other", and
+  lift it the same way once that change ships.
 - The moment you merge, release or deploy what another session waits on, tell that session
   by SendMessage, and tell triage: tag, version, and anything still unproven.
 - Free every shared environment you hold (`orch-state release "<what>"`) before the report.

@@ -4,6 +4,7 @@
 // fact arrives as an argument, so a spec can pin each decision.
 
 import type {
+  OrchestratorNeed,
   OrchestratorRecord,
   OrchestratorRow,
   OrchestratorRowDep,
@@ -11,8 +12,8 @@ import type {
   OrchestratorTarget,
   OrchestratorWaiter,
 } from '../../types'
-import { familyRootLookup, inScope, isFamilyKey, parentLookup, parseRecord, progressOf, resolveDeps, sameProcess, type SessionTargetState } from '../../scripts/lib/state-core'
-import { STALE_RECORD_MS } from './domain'
+import { ancestorsOf, familyRootLookup, inScope, isFamilyKey, parentLookup, parseRecord, progressOf, resolveDeps, sameProcess, type SessionTargetState } from '../../scripts/lib/state-core'
+import { DIALOG_OPEN, NOTES_UNREADABLE, STALE_RECORD_MS } from './domain'
 import { targetOf } from './mux'
 
 /** What the mod keeps of `<config dir>/sessions/<pid>.json`. Missing fields read as null. */
@@ -61,6 +62,24 @@ export function progressPathOf(paths: Paths, key: string): string {
   return `${paths.stateDir}/progress/${key}.json`
 }
 
+export function notesPathOf(paths: Paths, key: string): string {
+  return `${paths.stateDir}/notes/${key}.json`
+}
+
+/** Where the newest installed copy of this plugin is noted, with its version. */
+export function pluginRootPathOf(paths: Paths): string {
+  return `${paths.stateDir}/plugin-root.json`
+}
+
+/** The version that note names, or null when it names none. Never throws. */
+export function installedVersionOf(text: string): string | null {
+  try {
+    return str((JSON.parse(text) as { version?: unknown } | null)?.version)
+  } catch {
+    return null
+  }
+}
+
 /** A record file's key from its name in `sessions/`: `<key>.json`, never a `*.tmp` leftover. */
 export function keyOfFileName(name: string): string | null {
   if (!name.endsWith('.json')) return null
@@ -105,14 +124,14 @@ export function parseSessionFile(text: string): SessionFile | null {
   }
 }
 
-/** Both files of one key, read raw: the identity's text and the progress file's (null when missing). */
-export type RecordFiles = { identity: string; progress: string | null }
+/** The files of one key, read raw: the identity's text, and the progress and notes files' (null when missing, "" for notes that are there and cannot be read). */
+export type RecordFiles = { identity: string; progress: string | null; notes: string | null }
 
 /** Parses every key's files; a bad identity file drops the key. */
 export function parseRecords(files: ReadonlyMap<string, RecordFiles>): OrchestratorRecord[] {
   const out: OrchestratorRecord[] = []
   for (const [key, f] of files) {
-    const record = parseRecord(f.identity, f.progress)
+    const record = parseRecord(f.identity, f.progress, f.notes)
     if (record !== null && record.key === key) out.push(record as OrchestratorRecord)
   }
   return out
@@ -328,25 +347,42 @@ export function depLabel(d: { kind: string; ref: string }): string {
  * The status of one record, first match wins: done and not live; not live (gone); done;
  * Claude Code waiting on the user; blocked; busy or shell (working); an open dependency
  * (waiting, not needing the user); idle. `known: false` (liveness unreadable) gives `unknown`
- * where liveness would decide.
+ * where liveness would decide. A child never needs the user itself: its dialog or its block is
+ * for the session that answers for it (`needOf`, `mergeRows`).
  */
 export function statusOf(r: OrchestratorRecord, live: Liveness, deps: readonly OrchestratorRowDep[], known = true): StatusView {
   const file = live.file
+  const needsYou = r.role !== 'child'
   if (!known) {
     if (r.state === 'done') return { status: 'done', needsYou: false, since: r.doneAt, waits: null }
-    if (r.blocked) return { status: 'blocked', needsYou: true, since: r.blocked.since, waits: r.blocked.reason }
+    if (r.blocked) return { status: 'blocked', needsYou, since: r.blocked.since, waits: r.blocked.reason }
     return { status: 'unknown', needsYou: false, since: null, waits: null }
   }
   if (!live.live && r.state === 'done') return { status: 'done', needsYou: false, since: r.doneAt, waits: null }
   if (!live.live) return { status: 'gone', needsYou: false, since: file?.updatedAt ?? r.updatedAt, waits: null }
   if (r.state === 'done') return { status: 'done', needsYou: false, since: r.doneAt, waits: null }
   const activity = sessionActivity(file?.status ?? null)
-  if (activity === 'waiting') return { status: 'waiting', needsYou: true, since: file?.statusUpdatedAt ?? null, waits: file?.waitingFor ?? null }
-  if (r.blocked) return { status: 'blocked', needsYou: true, since: r.blocked.since, waits: r.blocked.reason }
+  if (activity === 'waiting') return { status: 'waiting', needsYou, since: file?.statusUpdatedAt ?? null, waits: file?.waitingFor ?? null }
+  if (r.blocked) return { status: 'blocked', needsYou, since: r.blocked.since, waits: r.blocked.reason }
   if (activity === 'working') return { status: 'working', needsYou: false, since: file?.statusUpdatedAt ?? null, waits: null }
   const open = deps.find(d => d.open)
   if (open) return { status: 'waiting', needsYou: false, since: open.since, waits: depLabel(open) }
   return { status: 'idle', needsYou: false, since: file?.statusUpdatedAt ?? null, waits: null }
+}
+
+/** What the user has to do for this one session, whatever its role: its open dialog, else its block; null when nothing. */
+function needOf(r: OrchestratorRecord, live: Liveness, known: boolean): { text: string; since: number | null } | null {
+  if (r.state === 'done' || (known && !live.live)) return null
+  if (known && sessionActivity(live.file?.status ?? null) === 'waiting') return { text: live.file?.waitingFor ?? DIALOG_OPEN, since: live.file?.statusUpdatedAt ?? null }
+  return r.blocked === null ? null : { text: r.blocked.reason, since: r.blocked.since }
+}
+
+/** The needs of a row as its `waits` names them: the first, a child's led by its name, and how many more; null without one. */
+function needsText(needs: readonly OrchestratorNeed[]): string | null {
+  const first = needs[0]
+  if (first === undefined) return null
+  const text = first.from === 'child' ? `${first.who}: ${first.text}` : first.text
+  return needs.length > 1 ? `${text} +${needs.length - 1}` : text
 }
 
 /**
@@ -453,15 +489,15 @@ export function trackGone(
 }
 
 /**
- * When a row finished, for folding: a done row at its record's doneAt, a gone row when the
- * band first saw it end; null for anything else, and for a record still blocked, which has
- * not finished with the user.
+ * When a row finished, for folding: a gone row when the band first saw it end, also with a
+ * block left in its record, which nobody can answer any more; a done row at its record's
+ * doneAt, unless it is still blocked; null for anything else, and while its notes cannot be
+ * read: a question may be open in them, so the row that says so stays.
  */
 function finishedAtOf(r: OrchestratorRecord, status: OrchestratorStatus, goneSeen: ReadonlyMap<string, number> | undefined): number | null {
-  if (r.blocked !== null) return null
-  if (status === 'done') return r.doneAt
+  if (r.notesUnreadable) return null
   if (status === 'gone') return goneSeen?.get(r.key) ?? null
-  return null
+  return status === 'done' && r.blocked === null ? r.doneAt : null
 }
 
 /**
@@ -470,6 +506,10 @@ function finishedAtOf(r: OrchestratorRecord, status: OrchestratorStatus, goneSee
  * in that record's own scope (its product or its family, `inScope`), before the tree rule
  * picks the rows; each row also lists the unfinished, not gone sessions, drawn or not, whose
  * open session dependency names it in their scope.
+ *
+ * What a child needs is on the row of the session that answers for it, after that session's
+ * own need: the nearest live session above the child, else the live triage of its product.
+ * Where neither is drawn, the child's own row keeps it, because no other row shows it.
  */
 export function mergeRows(input: MergeInput): OrchestratorRow[] {
   const { selfKey, now, known } = input
@@ -507,12 +547,37 @@ export function mergeRows(input: MergeInput): OrchestratorRow[] {
       waiters.set(to.key, list)
     }
   }
-  return familyTree(selfKey, kept, rootOf).flatMap(entry => {
+  const tree = familyTree(selfKey, kept, rootOf)
+  const drawn = new Set(tree.map(e => e.key))
+  const parentOf = parentLookup(kept)
+  // with liveness unreadable, a session that did not finish counts as there
+  const answers = (r: OrchestratorRecord | undefined): r is OrchestratorRecord => r !== undefined && (known ? liveOf(r.key) : r.state !== 'done')
+  const answererOf = (child: OrchestratorRecord) =>
+    ancestorsOf(child.key, parentOf).map(k => byKey.get(k)).find(answers) ??
+    kept.find(r => r.role === 'triage' && r.product === child.product && answers(r))
+  type NeedAt = { need: OrchestratorNeed; since: number | null }
+  const needsOn = new Map<string, NeedAt[]>()
+  const put = (key: string, at: NeedAt) => needsOn.set(key, [...(needsOn.get(key) ?? []), at])
+  // the sessions that answer for themselves first, so that each row's own need leads its list
+  const children = kept.filter(r => r.role === 'child').sort((a, b) => a.createdAt - b.createdAt || a.key.localeCompare(b.key))
+  for (const r of [...kept.filter(r => r.role !== 'child'), ...children]) {
+    const need = needOf(r, input.live.get(r.key) ?? { live: false, file: null }, known)
+    if (need === null) continue
+    const to = r.role === 'child' ? answererOf(r)?.key : undefined
+    const from = to !== undefined && drawn.has(to) ? 'child' : 'self'
+    put(from === 'child' ? to! : r.key, { need: { from, who: labelOf(r).label, text: need.text }, since: need.since })
+  }
+  return tree.flatMap(entry => {
     const r = byKey.get(entry.key)
     if (!r) return []
     const live = input.live.get(r.key) ?? { live: false, file: null }
     const deps = depsOf(r)
     const view = statusOf(r, live, deps, known)
+    const needed = needsOn.get(r.key) ?? []
+    const needs = needed.map(n => n.need)
+    // a child's own reason stays on its row beside the note, though another row carries the need
+    const reason = needsText(needs) ?? (view.status === 'blocked' ? view.waits : null)
+    const waits = [reason, r.notesUnreadable ? NOTES_UNREADABLE : null].filter(t => t !== null).join(' · ')
     const name = nameOf(r)
     const { label, labelTicket } = labelOf(r)
     const target: OrchestratorTarget | null = targetOf(r, live.file)
@@ -526,9 +591,10 @@ export function mergeRows(input: MergeInput): OrchestratorRow[] {
       labelTicket,
       ticket: r.ticket,
       status: view.status,
-      since: view.since,
-      needsYou: view.needsYou,
-      waits: view.waits,
+      since: needed.length > 0 ? needed[0]!.since : view.since,
+      needs,
+      needsYou: needs.length > 0,
+      waits: waits === '' ? view.waits : waits,
       progress: progressOf(r.tasks),
       tasks: r.tasks,
       deps: [...deps].sort((a, b) => Number(b.open) - Number(a.open) || a.since - b.since),

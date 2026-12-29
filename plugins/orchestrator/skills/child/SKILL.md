@@ -122,7 +122,7 @@ Free every shared environment you hold (`orch-state release "<what>"`) first.
 **Final report** to the manager by SendMessage, outcome first: PR URL, merge commit, version
 or tag, what changed, what you checked and how, what is left and who owns it. If your merge
 is unsafe in production until another change ships, say so in the first line, with the last
-commit a production release may be cut from: your manager sends the notice. Name your
+commit a production release may be cut from: your manager sends the message and adds the release block. Name your
 worktree, its branch and last commit, and say whether `git log origin/<default>..HEAD` is
 empty (every commit is on the default branch). Then run `orch-state done`: a worktree your
 manager kept is removed by the cleanup 24 hours later if it is clean and its work is proven

@@ -33,7 +33,10 @@ export function progress(patch: Partial<OrchestratorProgress> = {}): Orchestrato
 }
 
 export function record(patch: Partial<OrchestratorRecord> = {}): OrchestratorRecord {
-  return { ...identity(), ...progress(), updatedAt: NOW - 1000, ...patch };
+  return {
+    ...identity(), ...progress(), updatedAt: NOW - 1000,
+    asks: [], moves: [], filed: [], notesUnreadable: false, progressUnreadable: false, ...patch,
+  };
 }
 
 export function claim(patch: Partial<OrchestratorClaim> = {}): OrchestratorClaim {
@@ -48,7 +51,7 @@ export function row(patch: Partial<OrchestratorRow> = {}): OrchestratorRow {
   return {
     key: MANAGER, sessionId: SELF, depth: 1, role: "manager",
     name: "api-manager", label: "api-manager", ticket: { ...TICKET },
-    status: "idle", since: NOW - 180_000, needsYou: false, waits: null,
+    status: "idle", since: NOW - 180_000, needs: [], needsYou: false, waits: null,
     progress: null, tasks: [], deps: [], holds: [], isSelf: false, adopted: false,
     target: { mux: "tmux", pane: "%702", window: "@12", session: "product" },
     labelTicket: null, mux: { kind: "tmux", nesting: null }, waitedOnBy: [],

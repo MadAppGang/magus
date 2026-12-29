@@ -546,28 +546,28 @@ test('REQ-7: a live grandchild retains its ancestors but not finished sibling br
   expect(result.folded).toBe(3);
 });
 
-test('REQ-8: the band omits folded rows and counts them separately from overflow', () => {
+test('[REQ-1111] the band omits folded rows and counts them separately from overflow', () => {
   const self = row({ isSelf: true, depth: 0 });
   const rows = [self, finished('first'), finished('second')];
   const band = bandModel(rows, 100, 4, false, NOW)!;
   expect(band.rows.map(r => r.key)).toEqual([self.key]);
   expect(band.header).toMatch(/\b1 session\b/);
-  expect(band.folded).toBe('(2 tasks done)');
+  expect(band.folded).toBe('(2 sessions ended)');
   expect(band.more).toBe(0);
   expect(bandModel([self], 100, 4, false, NOW)?.folded ?? null).toBeNull();
   const overflow = [...rows, ...Array.from({ length: 6 }, (_, i) => row({ key: 'live-' + i }))];
   const short = bandModel(overflow, 100, 3, false, NOW)!;
   expect(short.more).toBe(7 - short.rows.length);
-  expect(short.folded).toBe('(2 tasks done)');
+  expect(short.folded).toBe('(2 sessions ended)');
   expect(bandModel(overflow, 100, 1, false, NOW)?.folded).toBeNull();
 });
 
-test('REQ-8: a full panel page leaves the closing count for the last page', () => {
+test('[REQ-1111] a full panel page leaves the closing count for the last page', () => {
   const fit = { columns: 100, rows: 6 };
   const shown = Array.from({ length: listPageSize(fit) }, (_, i) => row({ key: 'live-' + i }));
   const rows = [...shown, finished('old')];
   const first = listModel(rows, fit, 0, NOW), last = listModel(rows, fit, 1, NOW);
   expect(first.pages).toBe(2); expect(first.folded).toBeNull();
   expect([...first.lines, ...last.lines].map(l => l.key)).toEqual(shown.map(r => r.key));
-  expect(last.folded).toBe('(1 task done)');
+  expect(last.folded).toMatch(/^\(1 sessions? ended\)$/);
 });

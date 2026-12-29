@@ -7,6 +7,10 @@
 //                            and moveRecord (a pane found at another place); removed by prune and by cleanup's removeRecord, which
 //                            moves it aside first and puts back one that changed meanwhile
 //   progress/<key>.json      progress: written only by updateProgress (the owner's CLI verbs)
+//   notes/<key>.json         questions, moves and filed tickets: written by updateNotes (the owner's CLI
+//                            verbs, the user-answer hook, and triage closing a question of its product)
+//                            and updateTasks; never replaced when damaged
+//   release-blocks/<hash>.json  what a repo's production release waits for: written by updateReleaseBlocks
 //   tracker-ids/<key>.json   the tracker ids this session has read: written by the tracker-ids hook
 //   briefs/<key>.json        the session the start brief of this record was last given to
 //   briefs/<launch id>.md    the ticket's text as the launcher was given it
@@ -17,8 +21,10 @@
 //
 // No session writes another session's files, except the attempt breadcrumb,
 // which any session started under the claim replaces, a triage that takes over
-// the record of one that has ended, and the place of a moved child: its manager
-// writes that into the child's identity, and the child into the manager's list.
+// the record of one that has ended, triage closing another session's question,
+// and the place of a moved child: its manager writes that into the child's
+// identity, and the child into the manager's list. The release blocks of a repo
+// belong to no session.
 // Every write goes to `<file>.<pid>.<rand>.tmp` and is renamed over the file,
 // so a reader always sees a whole file and needs no lock. A file that must be
 // created exactly once (a claim's record, a triage key) is published with
@@ -26,7 +32,7 @@
 //
 // A whole file is not enough for a writer: two that read the same text each
 // lose the other's change. So every change to the files of one record (identity,
-// progress, tracker ids) is read, made and written under the lock
+// progress, notes, tracker ids) is read, made and written under the lock
 // `locks/rec-<key>` (`withLock`, `updateJson`). A public function takes the lock;
 // its `…Locked` form is for code that already holds it, since a lock is never
 // taken twice by one process. `hold-*` and `panes-*` are taken before `rec-*`,
@@ -43,34 +49,52 @@ import { dirname, join, sep } from "node:path";
 import { callerCwd } from "./caller-cwd.ts";
 import { type PanesFile, parsePanesFile } from "./child-pane-core.ts";
 import { worktreeRootOf } from "./ended.ts";
+import { shellQuoted } from "./command-form.ts";
 import type { CallerPlace } from "./mux/place.ts";
 import { lockIsStale, mainCheckoutFromCommonDir } from "./window.ts";
 import {
+  type NotesOwner,
+  type OrchestratorAsk,
   type OrchestratorBindFacts,
   type OrchestratorHold,
   type OrchestratorClaim,
   type OrchestratorHerdr,
   type OrchestratorIdentity,
   type OrchestratorMux,
+  type OrchestratorNotes,
+  type OrchestratorNotesOp,
   type OrchestratorOp,
   type OrchestratorProgress,
   type OrchestratorRecord,
   type OrchestratorRole,
+  type OrchestratorTask,
   type OrchestratorTicket,
+  type OrphanNotes,
+  type ReleaseBlock,
+  type ReleaseBlockOp,
+  type ReleaseBlocks,
   ancestorsOf,
+  applyNotes,
   applyOp,
+  applyReleaseBlock,
+  carryNotes,
   familyRootLookup,
   heldByCurrent,
   holdName,
   inScope,
   isFamilyKey,
+  isProgressOf,
   isSessionId,
   mergeRecord,
+  movesBetween,
+  orphanNotes,
   parentLookup,
   parseClaim,
   parseIdentity,
+  parseNotes,
   parseProgress,
   parsePsStarts,
+  parseReleaseBlocks,
   psArgv,
   rebindIdentity,
   recordFromClaim,
@@ -120,6 +144,15 @@ export function identityPath(ctx: StoreContext, key: string): string {
 
 export function progressPath(ctx: StoreContext, key: string): string {
   return join(ctx.stateDir, "progress", `${key}.json`);
+}
+
+export function notesPath(ctx: StoreContext, key: string): string {
+  return join(ctx.stateDir, "notes", `${key}.json`);
+}
+
+/** The release blocks of `repo`, a key as `repoKeyOf` gives it. */
+export function releaseBlocksPath(ctx: StoreContext, repo: string): string {
+  return join(ctx.stateDir, "release-blocks", `${repoHash(repo)}.json`);
 }
 
 export function aliasPath(ctx: StoreContext, sessionId: string): string {
@@ -304,13 +337,42 @@ export class LockBusy extends Error {
 export class DamagedFile extends Error {
   override name = "DamagedFile";
   constructor(readonly path: string) {
-    super(`${path} is damaged; nothing was changed. Repair it, or set it aside: mv '${path}' '${path}.damaged'`);
+    super(`${path} is damaged; nothing was changed. ${repairOf(path)}`);
+  }
+}
+
+/**
+ * How to get past a file that is there and does not parse. The copy is named after
+ * the file's own time, so the text is the same each time and no earlier copy is in the way.
+ */
+function repairOf(path: string): string {
+  const aside = `${path}.damaged.${Math.floor(mtimeMs(path) ?? Date.now())}`;
+  return `Repair it, or set it aside: mv -n ${shellQuoted(path)} ${shellQuoted(aside)}`;
+}
+
+/** A file or folder that says which record a session has is there and cannot be read, so whether it has one is not known. Nothing was written. */
+export class UnreadableRecord extends Error {
+  override name = "UnreadableRecord";
+  constructor(
+    readonly path: string,
+    /** The system's reason, or null for a text that does not parse. */
+    readonly why: string | null,
+  ) {
+    super(
+      `${path} is there but could not be read (${why ?? "it does not parse"}), so whether this session has a record is not known; nothing was changed` +
+        (why === null ? `. ${repairOf(path)}` : ""),
+    );
   }
 }
 
 /** The name of the lock every change to the files of the record `key` runs under. */
 export function recordLock(key: string): string {
   return `rec-${key}`;
+}
+
+/** The name of the lock of a repo's release blocks. */
+export function releaseBlocksLock(repo: string): string {
+  return `blocks-${repoHash(repo)}`;
 }
 
 /** The name of the lock of a manager's child pane registry. */
@@ -378,12 +440,7 @@ export function updateJson<T>(ctx: StoreContext, waitMs: number, f: JsonFile<T>,
  */
 export function updateJsonLocked<T>(ctx: StoreContext, f: JsonFile<T>, steps: ChangeSteps = {}): T {
   if (!heldLocks.has(lockPathOf(ctx, f.lock))) throw new Error(`lock ${f.lock} is not held`);
-  let text: string | null = null;
-  try {
-    text = readFileSync(f.path, "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-  }
+  const text = textOrMissing(f.path);
   let before: T;
   let setAside = false;
   try {
@@ -439,14 +496,67 @@ export function sameIdentity(a: OrchestratorIdentity | null, b: OrchestratorIden
   return a !== null && JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** The progress of `key`, empty when there is none; null when the file is there and cannot be read or parsed. */
+export function readProgressOrNull(ctx: StoreContext, key: string): OrchestratorProgress | null {
+  try {
+    return progressToChange(isFamilyKey(key) ? textOrMissing(progressPath(ctx, key)) : null, key);
+  } catch {
+    return null;
+  }
+}
+
 export function readProgress(ctx: StoreContext, key: string): OrchestratorProgress {
   return parseProgress(isFamilyKey(key) ? readText(progressPath(ctx, key)) : null, key);
 }
 
-/** Both files of `key` merged into the read view, or null when the identity file is missing or bad. */
+/** The text of `path`, null when there is no such file. Throws when it is there and cannot be read. */
+function textOrMissing(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+/** The notes of `key`, empty when there are none; null when the file is there and cannot be read or parsed. */
+export function readNotes(ctx: StoreContext, key: string): OrchestratorNotes | null {
+  try {
+    return parseNotes(isFamilyKey(key) ? textOrMissing(notesPath(ctx, key)) : null, key);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Why the record of an ended session has to stay for its notes: a question in
+ * them is open, which only triage can still close, or they cannot be read, so
+ * nobody knows. Null when they hold nothing back.
+ */
+export function openNotesReason(ctx: StoreContext, key: string): string | null {
+  const notes = readNotes(ctx, key);
+  if (notes === null) return `its notes could not be read: ${notesPath(ctx, key)}`;
+  const ids = notes.asks.filter((ask) => ask.closedAt === null).map((ask) => ask.id);
+  if (ids.length === 0) return null;
+  if (ids.length === 1) return `its question ${ids[0]} is open; triage closes it with: ask close ${ids[0]} --answer "<text>" --session ${key}`;
+  return `its questions ${ids.join(", ")} are open; triage closes each with: ask close <id> --answer "<text>" --session ${key}`;
+}
+
+/** The release blocks of `repo`. Throws `DamagedFile` for a file that does not parse, and when it cannot be read. */
+export function readReleaseBlocks(ctx: StoreContext, repo: string): ReleaseBlocks {
+  const path = releaseBlocksPath(ctx, repo);
+  const text = textOrMissing(path);
+  try {
+    return parseReleaseBlocks(text, repo);
+  } catch {
+    throw new DamagedFile(path);
+  }
+}
+
+/** The files of `key` merged into the read view, or null when the identity file is missing or bad. */
 export function readRecord(ctx: StoreContext, key: string): OrchestratorRecord | null {
   const identity = readIdentity(ctx, key);
-  return identity === null ? null : mergeRecord(identity, readProgress(ctx, key));
+  return identity === null ? null : mergeRecord(identity, readProgressOrNull(ctx, key), readNotes(ctx, key));
 }
 
 /** The key `by-session/<sessionId>` names, or null. An alias alone never grants ownership. */
@@ -550,6 +660,108 @@ export function listIdentities(ctx: StoreContext): OrchestratorIdentity[] {
   return out;
 }
 
+/** What is on disk of every session, and what of it could not be read, in words that name the file or folder. */
+export type SessionScan = {
+  identities: OrchestratorIdentity[];
+  orphans: OrphanNotes[];
+  unreadable: string[];
+  /** Those of `unreadable` that are a folder nobody could list. */
+  unlisted: string[];
+};
+
+/**
+ * Every identity, the notes that have none (`orphanNotes`), and what could not
+ * be read, so that an empty list is never the only answer when it was not
+ * known. While one of the two folders cannot be listed there are no `orphans`:
+ * whose identity is gone is not known then. With `closedToo`, notes with only
+ * closed questions are among the `orphans`.
+ */
+export function scanSessions(ctx: StoreContext, closedToo = false): SessionScan {
+  const unreadable: string[] = [];
+  const unlisted: string[] = [];
+  const textsIn = (sub: "sessions" | "notes"): Map<string, string> | null => {
+    const dir = join(ctx.stateDir, sub);
+    const texts = new Map<string, string>();
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return texts;
+      unlisted.push(`the ${sub} folder ${dir}`);
+      return null;
+    }
+    for (const name of names) {
+      const key = name.endsWith(".json") ? name.slice(0, -".json".length) : "";
+      if (!isFamilyKey(key)) continue;
+      try {
+        const text = textOrMissing(join(dir, name));
+        if (text !== null) texts.set(key, text);
+      } catch {
+        texts.set(key, "");
+      }
+    }
+    return texts;
+  };
+  // The notes first: a session that binds in between has its identity in the second listing.
+  const notes = textsIn("notes");
+  const sessions = textsIn("sessions");
+  unreadable.push(...unlisted);
+  const identities: OrchestratorIdentity[] = [];
+  for (const [key, text] of sessions ?? []) {
+    const identity = parseIdentity(text);
+    if (identity !== null) identities.push(identity);
+    else unreadable.push(`the record file ${identityPath(ctx, key)}`);
+  }
+  return { identities, orphans: notes === null || sessions === null ? [] : orphanNotes(sessions, notes, closedToo), unreadable, unlisted };
+}
+
+/** Whether `path` is there. Only the system's own "no such file" says it is not: any other failure is `problem`, and counts as there. */
+export function presenceOf(path: string): { there: boolean; problem: string | null } {
+  try {
+    statSync(path);
+    return { there: true, problem: null };
+  } catch (err) {
+    const { code } = err as NodeJS.ErrnoException;
+    return code === "ENOENT" ? { there: false, problem: null } : { there: true, problem: code ?? String(err) };
+  }
+}
+
+/** Why the text at `path` is no answer, as an error to throw; null when there is no such file, or `fits` accepts what it says. */
+function unreadableAt(path: string, fits: (text: string) => boolean): UnreadableRecord | null {
+  try {
+    const text = textOrMissing(path);
+    return text === null || fits(text) ? null : new UnreadableRecord(path, null);
+  } catch (err) {
+    return new UnreadableRecord(path, (err as NodeJS.ErrnoException).code ?? String(err));
+  }
+}
+
+function unreadableIdentity(ctx: StoreContext, key: string): UnreadableRecord | null {
+  return unreadableAt(identityPath(ctx, key), (text) => parseIdentity(text) !== null);
+}
+
+function unreadableSessions(ctx: StoreContext): UnreadableRecord | null {
+  const dir = join(ctx.stateDir, "sessions");
+  const why = listProblem(dir);
+  return why === null ? null : new UnreadableRecord(dir, why);
+}
+
+/**
+ * What keeps it unknown whether the session `sessionId` has a record, for a
+ * caller that found none: the sessions folder, its entry in `by-session`, or the
+ * record that entry or its launch claim `claimId` names. Null when all of them
+ * were read or are not there, so that it has none.
+ */
+export function unreadableRecord(ctx: StoreContext, sessionId: string, claimId: string | null): UnreadableRecord | null {
+  const folder = unreadableSessions(ctx) ?? unreadableAt(aliasPath(ctx, sessionId), () => true);
+  if (folder !== null) return folder;
+  for (const key of [aliasKey(ctx, sessionId), claimId]) {
+    const file = key === null || !isFamilyKey(key) ? null : unreadableIdentity(ctx, key);
+    if (file !== null) return file;
+  }
+  return null;
+}
+
 // --- processes --------------------------------------------------------------------
 
 /** The longest one call of `ps` or `git` may run, however much time the caller has. */
@@ -599,7 +811,7 @@ function maybeLive(pid: number, procStart: string | null, deadline: number): boo
   return start === undefined || sameProcess(procStart, start);
 }
 
-function readSessionFile(path: string): { pid: number; sessionId: string | null; procStart: string | null } | null {
+function readSessionFile(path: string): { pid: number; sessionId: string | null; procStart: string | null; name: string | null } | null {
   const text = readText(path);
   if (text === null) return null;
   try {
@@ -609,6 +821,7 @@ function readSessionFile(path: string): { pid: number; sessionId: string | null;
       pid: o.pid,
       sessionId: typeof o.sessionId === "string" ? o.sessionId : null,
       procStart: typeof o.procStart === "string" ? o.procStart : null,
+      name: typeof o.name === "string" && o.name !== "" ? o.name : null,
     };
   } catch {
     return null;
@@ -640,6 +853,23 @@ export function identityLive(ctx: StoreContext, identity: OrchestratorIdentity, 
     if (file.sessionId === identity.sessionId && maybeLive(file.pid, file.procStart, deadline)) return true;
   }
   return false;
+}
+
+/** `identityLive`, true also when it cannot be told: the record names no process, and the session files cannot be listed. */
+export function maybeSessionLive(ctx: StoreContext, identity: OrchestratorIdentity): boolean {
+  if (identityLive(ctx, identity)) return true;
+  return (identity.pid === null || identity.procStart === null) && listProblem(join(ctx.claudeConfigDir, "sessions")) !== null;
+}
+
+/**
+ * What the user knows the session by, as the band labels it: the name Claude
+ * Code shows for its process now, else the one it was started with, else its
+ * ticket. A triage started without a name is `triage`; the key comes last.
+ */
+export function sessionName(ctx: StoreContext, identity: OrchestratorIdentity): string {
+  const file = identity.pid === null ? null : readSessionFile(join(ctx.claudeConfigDir, "sessions", `${identity.pid}.json`));
+  const shown = file !== null && file.pid === identity.pid && sameProcess(identity.procStart, file.procStart) ? file.name : null;
+  return shown ?? identity.name ?? identity.ticket?.id ?? (identity.role === "triage" ? "triage" : identity.key);
 }
 
 /**
@@ -701,6 +931,50 @@ export function productOf(cwd: string, deadline = Number.POSITIVE_INFINITY): str
   return (dir === null ? null : mainCheckoutFromCommonDir(dir)) ?? cwd;
 }
 
+/** Git's words for a folder outside every repository. A checkout whose own link is broken is told in others, and is no answer. */
+const NO_REPO_RE = /not a git repository \(or any/;
+
+/**
+ * The key release blocks of a repo are kept under. Every folder of a checkout, a
+ * worktree or a submodule gives the same one: the main checkout, or the git
+ * common dir itself when it is no `<checkout>/.git`. A folder git knows no repo
+ * of is its own real path.
+ *
+ * Unlike `productOf` it never guesses: when git gave no answer within
+ * `timeoutMs`, or `folder` is none, `error` says so, and the caller knows no repo.
+ */
+export function repoKeyOf(folder: string, timeoutMs: number): { ok: true; repo: string } | { ok: false; error: string } {
+  let real: string;
+  try {
+    if (!statSync(folder).isDirectory()) return { ok: false, error: `${folder} is not a folder` };
+    real = realpathSync(folder);
+  } catch (err) {
+    const { code } = err as NodeJS.ErrnoException;
+    return { ok: false, error: code === "ENOENT" || code === "ENOTDIR" ? `there is no folder ${folder}` : `${folder} could not be read (${code ?? String(err)})` };
+  }
+  // Either of the two variables would answer for its repo whatever the folder is.
+  const { GIT_DIR: _dir, GIT_COMMON_DIR: _common, ...env } = process.env;
+  let ran: { exitCode: number | null; stdout: Buffer; stderr: Buffer };
+  try {
+    ran = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+      cwd: real,
+      env: { ...env, LC_ALL: "C" },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: Math.max(1, Math.floor(timeoutMs)),
+      killSignal: "SIGKILL",
+    });
+  } catch (err) {
+    return { ok: false, error: `git could not be run in ${folder}: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  const common = ran.stdout.toString().trim().replace(/(?<=.)\/+$/, "");
+  if (ran.exitCode === 0 && common.startsWith("/")) return { ok: true, repo: mainCheckoutFromCommonDir(common) ?? common };
+  const said = ran.stderr.toString().trim();
+  if (NO_REPO_RE.test(said)) return { ok: true, repo: real };
+  if (ran.exitCode === null) return { ok: false, error: `git did not say within ${timeoutMs} ms which repo ${folder} is in` };
+  return { ok: false, error: `git could not say which repo ${folder} is in: ${said.split("\n")[0] || `exit ${ran.exitCode}`}` };
+}
+
 // --- writes -----------------------------------------------------------------------
 
 /** Writes the alias `by-session/<sessionId>` → `key` unless it already names that key. */
@@ -742,12 +1016,9 @@ export function removeAlias(ctx: StoreContext, sessionId: string, key: string, o
   return false;
 }
 
-/** `parseProgress` for a writer: throws on a text it would read as empty although it is not a progress file of `key`. */
+/** `parseProgress` for who must not take a damaged file for an empty one: throws on a text that is not a progress file of `key`. */
 function progressToChange(text: string | null, key: string): OrchestratorProgress {
-  if (text !== null) {
-    const o = JSON.parse(text) as { schema?: unknown; key?: unknown } | null;
-    if (typeof o !== "object" || o === null || o.schema !== 1 || o.key !== key) throw new Error(`not a progress file of ${key}`);
-  }
+  if (text !== null && !isProgressOf(text, key)) throw new Error(`not a progress file of ${key}`);
   return parseProgress(text, key);
 }
 
@@ -779,6 +1050,119 @@ export function updateProgressLocked(ctx: StoreContext, key: string, op: Orchest
   );
 }
 
+/** Whose notes those of `identity` are, as a later reader without the identity file needs it. */
+function notesOwner(ctx: StoreContext, identity: OrchestratorIdentity): NotesOwner {
+  const name = sessionName(ctx, identity);
+  return { name: name === identity.key ? null : name, product: identity.product, parent: identity.parent };
+}
+
+/** The notes of `key` as a file to change. Each write names their owner anew, from the identity while there is one. */
+function notesFile(ctx: StoreContext, key: string, change: (before: OrchestratorNotes) => OrchestratorNotes): JsonFile<OrchestratorNotes> {
+  if (!isFamilyKey(key)) throw new Error(`invalid family key ${JSON.stringify(key)}`);
+  const changeOwned = (before: OrchestratorNotes): OrchestratorNotes => {
+    const next = change(before);
+    const identity = next === before ? null : readIdentity(ctx, key);
+    return identity === null ? next : { ...next, owner: notesOwner(ctx, identity) };
+  };
+  return { lock: recordLock(key), path: notesPath(ctx, key), damaged: "refuse", read: (text) => parseNotes(text, key), change: changeOwned };
+}
+
+/**
+ * Applies `op` to the notes of `key` under the record's lock. Returns the notes
+ * now stored. Throws `LockBusy` when another writer keeps the lock for
+ * `waitMs`, `DamagedFile` for a file that does not parse, which stays as it is,
+ * and when the write fails.
+ */
+export function updateNotes(ctx: StoreContext, key: string, op: OrchestratorNotesOp, now: number, waitMs: number, steps: ChangeSteps = {}): OrchestratorNotes {
+  return updateJson(ctx, waitMs, notesFile(ctx, key, (before) => applyNotes(before, op, now)), steps);
+}
+
+/** What closing a question did; `ask` is the one found under the lock, so in `closed-before` it carries the answer given first. */
+export type AskClosing = { result: "closed" | "closed-before"; ask: OrchestratorAsk } | { result: "unknown" };
+
+/** Closes the question `o.id` of `key` when it is open, and says what the locked change found. Throws as `updateNotes` does. */
+export function closeAsk(ctx: StoreContext, key: string, o: { id: string; answer: string }, now: number, waitMs: number, steps: ChangeSteps = {}): AskClosing {
+  let found: OrchestratorAsk | undefined;
+  const change = (before: OrchestratorNotes): OrchestratorNotes => {
+    found = before.asks.find((a) => a.id === o.id);
+    return applyNotes(before, { op: "ask-close", ...o }, now);
+  };
+  updateJson(ctx, waitMs, notesFile(ctx, key, change), steps);
+  return found === undefined ? { result: "unknown" } : { result: found.closedAt === null ? "closed" : "closed-before", ask: found };
+}
+
+/** `updateNotes` for code that already holds the record's lock. */
+export function updateNotesLocked(ctx: StoreContext, key: string, op: OrchestratorNotesOp, now: number, steps: ChangeSteps = {}): OrchestratorNotes {
+  return updateJsonLocked(ctx, notesFile(ctx, key, (before) => applyNotes(before, op, now)), steps);
+}
+
+/**
+ * Stores a task table, and in the notes what moved since the one before it.
+ * Both under one hold of the record's lock, so no other table comes between.
+ * The table counts for itself: when only the notes could not be written, it is
+ * stored, and `notesError` says why its moves are missing. Throws as
+ * `updateProgress` does, having stored nothing.
+ */
+export function updateTasks(
+  ctx: StoreContext,
+  key: string,
+  tasks: readonly OrchestratorTask[],
+  now: number,
+  waitMs: number,
+): { progress: OrchestratorProgress; notesError: string | null } {
+  if (!isFamilyKey(key)) throw new Error(`invalid family key ${JSON.stringify(key)}`);
+  return withLock(ctx, recordLock(key), waitMs, () => {
+    const before = readProgress(ctx, key).tasks;
+    const progress = updateProgressLocked(ctx, key, { op: "tasks", tasks }, now);
+    try {
+      updateNotesLocked(ctx, key, { op: "moves", moves: movesBetween(before, progress.tasks, now) }, now);
+      return { progress, notesError: null };
+    } catch (err) {
+      return { progress, notesError: err instanceof Error ? err.message : String(err) };
+    }
+  });
+}
+
+/**
+ * Leaves of an ended triage's notes what the next one goes on with
+ * (`carryNotes`), under the record's lock the caller holds. The takeover does
+ * not depend on it: notes that are damaged or cannot be written stay as they
+ * are, and stderr says so.
+ */
+function carryNotesLocked(ctx: StoreContext, key: string): void {
+  try {
+    updateJsonLocked(ctx, notesFile(ctx, key, (before) => (before.rev === 0 ? before : carryNotes(before))));
+  } catch (err) {
+    console.error(`orchestrator: the open questions of the triage before this one were not taken over: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function blocksFile(ctx: StoreContext, repo: string, change: (before: ReleaseBlocks) => ReleaseBlocks): JsonFile<ReleaseBlocks> {
+  return { lock: releaseBlocksLock(repo), path: releaseBlocksPath(ctx, repo), damaged: "refuse", read: (text) => parseReleaseBlocks(text, repo), change };
+}
+
+/**
+ * Applies `op` to the release blocks of `repo`, a key as `repoKeyOf` gives it.
+ * Returns the blocks now stored. Throws as `updateNotes` does.
+ */
+export function updateReleaseBlocks(ctx: StoreContext, repo: string, op: ReleaseBlockOp, now: number, waitMs: number, steps: ChangeSteps = {}): ReleaseBlocks {
+  return updateJson(ctx, waitMs, blocksFile(ctx, repo, (before) => applyReleaseBlock(before, op, now)), steps);
+}
+
+/** What lifting a release block did; `block` is the one found under the lock, so in `lifted-before` it carries who lifted it first. */
+export type BlockLifting = { result: "lifted" | "lifted-before"; block: ReleaseBlock } | { result: "unknown" };
+
+/** Lifts the block `o.id` of `repo` when it is open, and says what the locked change found. Throws as `updateNotes` does. */
+export function liftReleaseBlock(ctx: StoreContext, repo: string, o: { id: string; by: string; why: string }, now: number, waitMs: number, steps: ChangeSteps = {}): BlockLifting {
+  let found: ReleaseBlock | undefined;
+  const change = (before: ReleaseBlocks): ReleaseBlocks => {
+    found = before.blocks.find((b) => b.id === o.id);
+    return applyReleaseBlock(before, { op: "lift", ...o }, now);
+  };
+  updateJson(ctx, waitMs, blocksFile(ctx, repo, change), steps);
+  return found === undefined ? { result: "unknown" } : { result: found.lifted === null ? "lifted" : "lifted-before", block: found };
+}
+
 /** Writes a launch claim. Each launch id is fresh, so the file is written once. Throws on failure. */
 export function writeClaim(ctx: StoreContext, claim: OrchestratorClaim): string {
   if (!isFamilyKey(claim.key) || !claim.key.startsWith("l-")) throw new Error(`invalid launch id ${JSON.stringify(claim.key)}`);
@@ -790,6 +1174,11 @@ export function writeClaim(ctx: StoreContext, claim: OrchestratorClaim): string 
 /** sha256 of a product path, hex. */
 export function productHash(product: string): string {
   return createHash("sha256").update(product).digest("hex");
+}
+
+/** What a repo's files and locks are named by. */
+function repoHash(repo: string): string {
+  return productHash(repo).slice(0, 24);
 }
 
 /** What a session brings to `bindSession`. */
@@ -922,17 +1311,20 @@ function newIdentity(key: string, input: BindInput, reg: NonNullable<BindInput["
  * - **new** (`register` only): triage → `t-<hash(product)>`, created, or
  *   rebound when its owner is not live, else `live-owner`; manager or child →
  *   `s-<session id>`. A triage that takes the key from another session id, or
- *   creates it over a progress file left behind, starts with no progress: the
- *   previous triage's blocks, holds, dependencies and tasks are deleted.
+ *   creates it over files left behind, starts with no progress: the previous
+ *   triage's blocks, holds, dependencies and tasks are deleted. Its open
+ *   questions and filed tickets are taken over.
  *
  * The route is chosen with no lock, which names the record. That record's lock
  * is then taken and the choice made again from what is on disk under it: the
- * identity, the alias and a taken-over progress are written only when the same
+ * identity, the alias, a taken-over progress and its notes are written only when the same
  * record still comes out. Otherwise the lock is freed and the whole choice is
  * made once more; a second miss is `record-exists`. The product, which git is
  * asked for, is read in the first look, so git does not run under the lock.
  *
- * When nothing binds, `why` says why (`BindMiss`). Throws when a write fails,
+ * When nothing binds, `why` says why (`BindMiss`). Throws `UnreadableRecord`,
+ * having written nothing, when the session may have a record that cannot be read:
+ * a route that makes a new one would give it a second. Throws when a write fails,
  * and `LockBusy` when the record's lock is still busy `input.waitMs` after the
  * start. What the looks take counts too, and `git` and `ps` get no more than is
  * left, `git` 500 ms at least; with nothing left, the lock is still tried once.
@@ -977,6 +1369,12 @@ function chooseBind(ctx: StoreContext, input: BindInput, products: BindProducts,
       return { key: alias, write: () => rebind(ctx, identity, input, identity.sessionId === input.sessionId ? "owned" : "resume") };
     }
   }
+  const hidden = alias === null ? unreadableAt(aliasPath(ctx, input.sessionId), () => true) : unreadableIdentity(ctx, alias);
+  if (hidden !== null) throw hidden;
+  if (input.register !== undefined) {
+    const folder = unreadableSessions(ctx);
+    if (folder !== null) throw folder;
+  }
 
   let why: BindMiss = "no-claim-env";
   if (input.claimId !== null) {
@@ -984,8 +1382,15 @@ function chooseBind(ctx: StoreContext, input: BindInput, products: BindProducts,
     if ("write" in claimed) return claimed;
     why = claimed.why;
   }
+  // The claimed record is this session's own: `new` must not make another beside it.
+  if (input.register !== undefined && input.claimId !== null && why === "record-exists") {
+    const claimed = unreadableIdentity(ctx, input.claimId);
+    if (claimed !== null) throw claimed;
+  }
 
   if (input.allowClear && alias === null && input.self !== null) {
+    const folder = unreadableSessions(ctx);
+    if (folder !== null) throw folder;
     const mine = listIdentities(ctx).find((identity) => isSelf(identity, input.self));
     if (mine !== undefined) return { key: mine.key, write: () => rebind(ctx, mine, input, "clear") };
   }
@@ -998,11 +1403,13 @@ function chooseBind(ctx: StoreContext, input: BindInput, products: BindProducts,
   const key = triage ? triageKey(productHash(product)) : sessionKey(input.sessionId);
   const existing = readIdentity(ctx, key);
   if (existing === null) {
+    const unread = unreadableIdentity(ctx, key);
+    if (unread !== null) throw unread;
     return {
       key,
       write: () => {
         const created = create(ctx, newIdentity(key, input, reg, product), input, "new");
-        if (created !== null && triage) remove(progressPath(ctx, key));
+        if (created !== null && triage) startAfresh(ctx, key);
         return created;
       },
     };
@@ -1011,10 +1418,16 @@ function chooseBind(ctx: StoreContext, input: BindInput, products: BindProducts,
   return {
     key,
     write: () => {
-      if (triage && existing.sessionId !== input.sessionId) remove(progressPath(ctx, key));
+      if (triage && existing.sessionId !== input.sessionId) startAfresh(ctx, key);
       return rebind(ctx, existing, input, "new");
     },
   };
+}
+
+/** Clears what an earlier triage left under `key`, except what the next one goes on with. The caller holds the record's lock. */
+function startAfresh(ctx: StoreContext, key: string): void {
+  carryNotesLocked(ctx, key);
+  remove(progressPath(ctx, key));
 }
 
 function liveOwner(identity: OrchestratorIdentity): BindResult {
@@ -1345,6 +1758,20 @@ function listDir(path: string): string[] {
   }
 }
 
+/** Why the folder `path` cannot be listed; null when it can, or is not there. */
+function listProblem(path: string): string | null {
+  try {
+    readdirSync(path);
+    return null;
+  } catch (err) {
+    const { code } = err as NodeJS.ErrnoException;
+    return code === "ENOENT" ? null : (code ?? String(err));
+  }
+}
+
+/** The name of a record file that was set aside: `<key>.json.damaged`, or with a time after it as `repairOf` gives it. */
+const SET_ASIDE_RE = /^(.+)\.json\.damaged(?:\.\d+)?$/;
+
 /**
  * The clock that `prune` compares stored dates against: epoch milliseconds from
  * ORCHESTRATOR_PRUNE_NOW when it holds digits only and is a safe integer,
@@ -1360,19 +1787,24 @@ export function pruneNow(env: NodeJS.ProcessEnv): number {
 /**
  * Deletes what no live session needs:
  *
- * - records (both files) whose session is not live and that were not updated
+ * - records (every file of them) whose session is not live and that were not updated
  *   for `days` days, except a record whose worktree
  *   (`<main>/.claude/worktrees/<name>`, at or above its cwd) is still on disk,
  *   one `opts.keep` names, and one on the parent chain of a live session: a
  *   session can be resumed in its worktree for as long as both exist, so its
- *   record goes only with or after the worktree;
+ *   record goes only with or after the worktree. One whose notes hold an open
+ *   question or cannot be read stays too (`openNotesReason`); `opts.kept` is
+ *   told of each record that stays for that alone;
+ * - notes whose record is gone, unless they hold an open question or cannot be
+ *   read: `opts.kept` is told of those, by their key;
  * - aliases naming a record deleted in this run and not bound again since, and
  *   aliases older than 1 h naming a key that has no identity file (bind writes
  *   the identity before the alias, so such an alias is never a bind in progress);
  * - claims older than 24 h;
  * - child pane registries whose session record is gone;
  * - files kept per record whose session record is gone: tracker ids, a progress
- *   file left behind, the damaged copies of either, and the note of its start brief;
+ *   file left behind, the file of its board and that file's lock,
+ *   damaged copies of these and of notes, and the note of its start brief;
  * - a ticket's text whose session record is gone, once it is older than 24 h: it
  *   is written before the session it is for has a record;
  * - prompt files and delivery files older than 24 h;
@@ -1390,6 +1822,13 @@ export function pruneNow(env: NodeJS.ProcessEnv): number {
  * under the lock, since a session may bind it anew while this runs. An alias
  * that names another record by the time it goes stays (`removeAlias`).
  *
+ * A record counts as gone only when the system says there is no such file. When
+ * the sessions folder or a record's file could not be looked at, `opts.kept` is
+ * told so, and nothing that goes with a missing record is deleted for it. It is
+ * told too of a record's file that could not be read or parsed, which stays, and
+ * of a copy of one that was set aside: while it is there it may be repaired and
+ * put back, so its key's files stay as well.
+ *
  * With `opts.dryRun` it decides the same way and returns what it would delete,
  * deleting nothing. A record it would delete counts as already gone, so the
  * aliases, pane registry and sidecars that go with it are reported too. It
@@ -1403,6 +1842,8 @@ export function prune(
     live?: (identity: OrchestratorIdentity) => boolean;
     liveNow?: (identity: OrchestratorIdentity) => boolean;
     keep?: (identity: OrchestratorIdentity) => boolean;
+    /** `identity` is null for a key whose record is gone, or could not be looked at. */
+    kept?: (record: { key: string; identity: OrchestratorIdentity | null }, why: string) => void;
     dryRun?: boolean;
   },
 ): PruneResult {
@@ -1423,7 +1864,18 @@ export function prune(
   };
   const worktreeOnDisk = (identity: OrchestratorIdentity): boolean => {
     const root = worktreeRootOf(identity.cwd);
-    return root !== null && existsSync(root);
+    return root !== null && presenceOf(root).there;
+  };
+
+  const sessionsDir = join(ctx.stateDir, "sessions");
+  /** The set-aside copies of records, by key, as the folder has them now. */
+  const copiesNow = (): Map<string, string[]> => {
+    const copies = new Map<string, string[]>();
+    for (const name of listDir(sessionsDir).sort()) {
+      const key = SET_ASIDE_RE.exec(name)?.[1];
+      if (key !== undefined && isFamilyKey(key)) copies.set(key, [...(copies.get(key) ?? []), join(sessionsDir, name)]);
+    }
+    return copies;
   };
 
   const identities = listIdentities(ctx);
@@ -1444,21 +1896,52 @@ export function prune(
   }
 
   for (const identity of candidates) {
-    if (onLiveChain.has(identity.key)) continue;
+    if (onLiveChain.has(identity.key) || copiesNow().has(identity.key)) continue;
     const { key } = identity;
+    const open = openNotesReason(ctx, key);
+    if (open !== null) {
+      opts.kept?.({ key, identity }, open);
+      continue;
+    }
     const removed = underLock(recordLock(key), () => {
-      if (!sameIdentity(readIdentity(ctx, key), identity) || readProgress(ctx, key).updatedAt >= cutoff || liveNow(identity)) return false;
+      if (!sameIdentity(readIdentity(ctx, key), identity) || readProgress(ctx, key).updatedAt >= cutoff || openNotesReason(ctx, key) !== null || liveNow(identity)) return false;
       // A record whose identity file cannot be removed is still there: not reported, and its aliases stay.
       if (!remove(identityPath(ctx, key))) return false;
       remove(progressPath(ctx, key));
+      remove(notesPath(ctx, key));
       return true;
     });
     if (removed) result.records.push(key);
   }
 
   const taken = new Set(result.records);
-  /** Whether the record is on disk now. In a dry run, one it would have deleted counts as gone. */
-  const hasRecord = (key: string): boolean => !(opts.dryRun === true && taken.has(key)) && existsSync(identityPath(ctx, key));
+  const sessionsProblem = listProblem(sessionsDir);
+  if (sessionsProblem !== null) {
+    opts.kept?.({ key: "sessions", identity: null }, `the folder ${sessionsDir} could not be read (${sessionsProblem}), so nothing that goes with a missing record was removed`);
+  }
+  const unknown = new Set<string>();
+  /** Why each key stays, in one text: `opts.kept` hears of a key once. */
+  const stays = new Map([...copiesNow()].map(([key, paths]) => [key, `a copy of its record was set aside, so its files stay until that is put back or deleted: ${paths.join(", ")}`]));
+  for (const name of listDir(sessionsDir)) {
+    const key = name.endsWith(".json") ? name.slice(0, -".json".length) : "";
+    const unread = isFamilyKey(key) ? unreadableAt(join(sessionsDir, name), (text) => parseIdentity(text) !== null) : null;
+    if (unread === null) continue;
+    unknown.add(key);
+    const why = unread.why === null ? `its record is damaged. ${repairOf(unread.path)}` : `its record could not be read (${unread.why}): ${unread.path}`;
+    stays.set(key, [why, ...(stays.has(key) ? [stays.get(key)] : [])].join("; "));
+  }
+  for (const [key, why] of stays) opts.kept?.({ key, identity: null }, why);
+  /** Whether the record is on disk now, or may be. In a dry run, one it would have deleted counts as gone. */
+  const hasRecord = (key: string): boolean => {
+    if (sessionsProblem !== null) return true;
+    if (opts.dryRun === true && taken.has(key)) return false;
+    const { there, problem } = presenceOf(identityPath(ctx, key));
+    if (problem !== null && !unknown.has(key)) {
+      unknown.add(key);
+      opts.kept?.({ key, identity: null }, `whether its record is there could not be read (${problem}): ${identityPath(ctx, key)}`);
+    }
+    return there || copiesNow().has(key);
+  };
   const aliasDir = join(ctx.stateDir, "by-session");
   for (const name of listDir(aliasDir)) {
     if (name.endsWith(".tmp")) continue;
@@ -1498,13 +1981,31 @@ export function prune(
     if (!hasRecord(key) && underLock(panesLock(key), () => !hasRecord(key) && remove(join(panesDir, name)))) result.panes.push(key);
   }
 
-  for (const sub of ["progress", "tracker-ids", "briefs"]) {
+  // The lock of a board (`boardLock` in board-file.ts) outlives a process that was killed in it.
+  const boardLockPrefix = "board-";
+  for (const name of listDir(join(ctx.stateDir, "locks"))) {
+    const key = name.startsWith(boardLockPrefix) ? name.slice(boardLockPrefix.length) : "";
+    if (!isFamilyKey(key) || hasRecord(key)) continue;
+    const lock = lockPathOf(ctx, name);
+    if (opts.dryRun === true ? lockState(lock) === "busy" : !tryLock(lock, "prune")) continue;
+    if (opts.dryRun !== true) freeLock(lock);
+    result.sidecars.push(`locks/${name}`);
+  }
+
+  for (const sub of ["progress", "notes", "tracker-ids", "briefs", "boards"]) {
     for (const name of listDir(join(ctx.stateDir, sub))) {
-      const key = /^(.+?)\.json(?:\.damaged\.\d+)?$/.exec(name)?.[1];
+      const key = /^(.+?)\.json(?:\.damaged(?:\.\d+)?)?$/.exec(name)?.[1];
       if (key === undefined || !isFamilyKey(key) || hasRecord(key)) continue;
       // A real run deleted it with its record above; a dry run still sees it.
-      if (opts.dryRun === true && sub === "progress" && name === `${key}.json` && taken.has(key)) continue;
-      if (underLock(recordLock(key), () => !hasRecord(key) && remove(join(ctx.stateDir, sub, name)))) result.sidecars.push(`${sub}/${name}`);
+      if (opts.dryRun === true && (sub === "progress" || sub === "notes") && name === `${key}.json` && taken.has(key)) continue;
+      const holdsBack = (): string | null => (sub === "notes" && name === `${key}.json` ? openNotesReason(ctx, key) : null);
+      const open = holdsBack();
+      if (open !== null) {
+        opts.kept?.({ key, identity: null }, `its identity file is gone, but ${open}`);
+        continue;
+      }
+      const lock = sub === "boards" ? `${boardLockPrefix}${key}` : recordLock(key);
+      if (underLock(lock, () => !hasRecord(key) && holdsBack() === null && remove(join(ctx.stateDir, sub, name)))) result.sidecars.push(`${sub}/${name}`);
     }
   }
 
@@ -1529,7 +2030,7 @@ export function prune(
     if (m !== null && opts.now - m > PROMPT_MAX_AGE_MS && drop(path)) result.prompts.push(name);
   }
 
-  for (const sub of ["sessions", "progress", "by-session", "claims", "panes", "tracker-ids", "briefs"]) {
+  for (const sub of ["sessions", "progress", "notes", "release-blocks", "by-session", "claims", "panes", "tracker-ids", "briefs", "boards"]) {
     const dir = join(ctx.stateDir, sub);
     for (const name of listDir(dir)) {
       if (!name.endsWith(".tmp")) continue;

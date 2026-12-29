@@ -2,12 +2,12 @@
 //
 // A tick: is this session in a family (its index entry exists and names a record whose
 // sessionId is its own id)? If not, nothing else is read and the next check is 5 s away. If
-// so: the modification times of `sessions/` and `progress/`, and only when one of them moved
-// or its last listing is RELIST_MS old, that directory's listing and the files in it that are new or whose time or size changed;
-// every other record comes from the copy kept since the last read. Then a `ps` snapshot of
+// so: the modification times of `sessions/`, `progress/` and `notes/`, and only when one of them moved
+// or its last listing is RELIST_MS old, that directory's listing and the files in it that are new
+// or whose time or size changed; every other record comes from the copy kept since the last read. Then a `ps` snapshot of
 // every process when one is due, the session files of the live ones, the merge into rows,
-// ROWS. The capture loop reads the shown session's screen into SCREEN once a second while
-// the pane is placed.
+// ROWS. The version of the plugin that is installed now is read every VERSION_CHECK_MS. The
+// capture loop reads the shown session's screen into SCREEN once a second while the pane is placed.
 
 import type { OrchestratorRecord, OrchestratorRow } from '../../types'
 import { familyRootLookup, isSessionId, parentLookup, parseIdentity, parsePsStarts, psAllArgv } from '../../scripts/lib/state-core'
@@ -21,10 +21,13 @@ import {
   GONE_SCREEN_NOTE,
   LIVE_RECHECK_MS,
   PLAIN_CHECK_MS,
+  PLUGIN_VERSION,
   QUIET_TICK_MS,
   RELIST_MS,
   RUN_TIMEOUT_MS,
   SHOW_PANE_ID,
+  VERSION_CHECK_MS,
+  versionNote,
 } from './domain'
 import { EMPTY_ROWS, messageOf, type Host, type OrchestratorEnv } from './host'
 import { screenNote } from './layout'
@@ -34,13 +37,16 @@ import {
   candidatesOf,
   hasIncarnation,
   identityPathOf,
+  installedVersionOf,
   isActive,
   keyOfFileName,
   livenessOf,
   mergeRows,
+  notesPathOf,
   parseRecords,
   parseSessionFile,
   pathsOf,
+  pluginRootPathOf,
   psProblem,
   progressPathOf,
   sameRows,
@@ -69,11 +75,17 @@ const capture: { gen: number; live: boolean } = { gen: 0, live: false }
  * reused by another process carries another start time, so it is another key.
  */
 const procs: { snapshot: Map<number, string>; at: number; dead: Set<string> } = { snapshot: new Map(), at: -Infinity, dead: new Set() }
+/** What recordCache.dirs holds for a directory with a listed file that could not be read; no directory has this time. */
+const FILE_MISSED = -1
+/** What it holds for a `notes/` that is there and could not be listed; no directory has this time either. */
+const NOT_LISTED = -2
+/** What the header says about the installed version, and when that was read. */
+const version: { note: string | null; at: number } = { note: null, at: -Infinity }
 /**
- * The record files last read, per directory (`sessions/`, `progress/`): the directory's
- * modification time when it was listed (null when it or a file listed in it could not be
- * read, so it is listed again), when it was listed, each file's time, size and text by name,
- * and the records parsed from them. Every create, rename over and removal in a directory moves
+ * The record files last read, per directory (`sessions/`, `progress/`, `notes/`): the directory's
+ * modification time when it was listed (null when it had none, FILE_MISSED when a file listed
+ * in it could not be read and NOT_LISTED when the directory itself could not, so it is listed again), when it was listed, each file's time, size and
+ * text by name, and the records parsed from them. Every create, rename over and removal in a directory moves
  * its time, and the record store writes only by those, so an unmoved directory holds the files
  * as last read; a listing older than RELIST_MS is taken again anyway, which bounds how long a
  * refused listing or a write in the same timestamp quantum as the stat stays unseen.
@@ -150,18 +162,29 @@ async function ownedKey(host: Host, paths: Paths, sessionId: string): Promise<st
  * directory is listed when its time moved, when the last listing is RELIST_MS old, or when the
  * clock stepped back past it. A file whose name, time and size match the cache is not read
  * again; one that cannot be read is left out and not cached, and the directory is listed
- * again on the next call.
+ * again on the next call. With `unreadable`, a file that is still there is not left out: that
+ * text stands for it, and it is read again on the next call; and a directory that is there and
+ * cannot be listed keeps the files last read, marked NOT_LISTED. A directory with no time is listed every call while files are known in
+ * it; one that is not there yet, like `notes/` before the first note, only as the others are.
  */
-async function syncDir(host: Host, dir: string, pathOf: (key: string) => string, now: number): Promise<boolean> {
+async function syncDir(host: Host, dir: string, pathOf: (key: string) => string, now: number, unreadable?: string): Promise<boolean> {
   const m = await host.mtime(dir)
   const cached = recordCache.files.get(dir)
   const listedAt = recordCache.listedAt.get(dir) ?? -Infinity
   const fresh = now - listedAt < RELIST_MS && now >= listedAt
-  if (cached !== undefined && m !== null && recordCache.dirs.get(dir) === m && fresh) return false
+  if (cached !== undefined && (m !== null || cached.size === 0) && recordCache.dirs.get(dir) === m && fresh) return false
+  const wasListed = recordCache.dirs.get(dir) !== NOT_LISTED
+  const entries = await host.list(dir)
+  if (entries === null && unreadable !== undefined) {
+    recordCache.files.set(dir, cached ?? new Map())
+    recordCache.dirs.set(dir, NOT_LISTED)
+    recordCache.listedAt.set(dir, now)
+    return wasListed
+  }
   const next = new Map<string, CachedFile>()
-  let changed = cached === undefined
+  let changed = cached === undefined || !wasListed
   let missed = false
-  for (const entry of await host.list(dir)) {
+  for (const entry of entries ?? []) {
     const key = keyOfFileName(entry.name)
     if (key === null) continue
     const old = cached?.get(key)
@@ -172,32 +195,44 @@ async function syncDir(host: Host, dir: string, pathOf: (key: string) => string,
     changed = true
     const text = await host.read(pathOf(key))
     if (text !== null) next.set(key, { mtimeMs: entry.mtimeMs, size: entry.size, text })
-    else missed = true
+    else {
+      missed = true
+      // no file has this time, so the text is never taken for what the file says
+      if (unreadable !== undefined && (await host.exists(pathOf(key)))) next.set(key, { mtimeMs: Number.NaN, size: entry.size, text: unreadable })
+    }
   }
   if (cached !== undefined && [...cached.keys()].some(k => !next.has(k))) changed = true
   recordCache.files.set(dir, next)
-  recordCache.dirs.set(dir, missed ? null : m)
+  recordCache.dirs.set(dir, missed ? FILE_MISSED : m)
   recordCache.listedAt.set(dir, now)
   return changed
 }
 
-/** Every record, parsed again only when `sessions/` or `progress/` changed since the last call. */
+/** Every record, parsed again only when `sessions/`, `progress/` or `notes/` changed since the last call. */
 async function readRecords(host: Host, paths: Paths, now: number): Promise<OrchestratorRecord[]> {
   const sessionsDir = `${paths.stateDir}/sessions`
   const progressDir = `${paths.stateDir}/progress`
+  const notesDir = `${paths.stateDir}/notes`
   const sessionsChanged = await syncDir(host, sessionsDir, key => identityPathOf(paths, key), now)
   const progressChanged = await syncDir(host, progressDir, key => progressPathOf(paths, key), now)
-  if (recordCache.records !== null && !sessionsChanged && !progressChanged) return recordCache.records
+  // "" never parses: notes that are there and cannot be read are one row's damage, not an absence of questions
+  const notesChanged = await syncDir(host, notesDir, key => notesPathOf(paths, key), now, '')
+  if (recordCache.records !== null && !sessionsChanged && !progressChanged && !notesChanged) return recordCache.records
   const progress = recordCache.files.get(progressDir)!
+  const notes = recordCache.files.get(notesDir)!
   const files = new Map<string, RecordFiles>()
-  for (const [key, f] of recordCache.files.get(sessionsDir)!) files.set(key, { identity: f.text, progress: progress.get(key)?.text ?? null })
-  recordCache.records = parseRecords(files)
+  for (const [key, f] of recordCache.files.get(sessionsDir)!) {
+    files.set(key, { identity: f.text, progress: progress.get(key)?.text ?? null, notes: notes.get(key)?.text ?? null })
+  }
+  const records = parseRecords(files)
+  // the questions last read stay, but there may be newer ones that nobody can see
+  recordCache.records = recordCache.dirs.get(notesDir) === NOT_LISTED ? records.map(r => ({ ...r, notesUnreadable: true })) : records
   return recordCache.records
 }
 
 async function scanSessionFiles(host: Host, paths: Paths): Promise<SessionFile[]> {
   const out: SessionFile[] = []
-  for (const entry of await host.list(paths.sessionsDir)) {
+  for (const entry of (await host.list(paths.sessionsDir)) ?? []) {
     if (!SESSION_FILE_RE.test(entry.name)) continue
     const text = await host.read(`${paths.sessionsDir}/${entry.name}`)
     const file = text === null ? null : parseSessionFile(text)
@@ -273,6 +308,15 @@ async function familyRows(host: Host, paths: Paths, selfKey: string, now: number
   return { rows: mergeRows({ selfKey, records: candidates, live, known, now, rootOf, goneSeen: goneMemo.goneSeen }), unreadable }
 }
 
+/** What the header says while this module is older than the installed plugin; read every VERSION_CHECK_MS. */
+async function versionNoteNow(host: Host, paths: Paths, now: number): Promise<string | null> {
+  if (now - version.at < VERSION_CHECK_MS && now >= version.at) return version.note
+  const text = await host.read(pluginRootPathOf(paths))
+  version.note = versionNote(PLUGIN_VERSION, text === null ? null : installedVersionOf(text))
+  version.at = now
+  return version.note
+}
+
 /** One tick; then the next is scheduled by what it found. */
 export async function tick(host: Host): Promise<void> {
   loop.phase = 'running'
@@ -288,10 +332,11 @@ export async function tick(host: Host): Promise<void> {
     } else {
       const now = await host.now()
       const { rows, unreadable } = await familyRows(host, paths, selfKey, now)
+      const note = await versionNoteNow(host, paths, now)
       await host.store.rows.update(prev =>
-        prev.selfKey === selfKey && sameRows(prev.rows, rows) && (prev.unreadable ?? null) === unreadable && now - prev.at < AGE_REFRESH_MS
+        prev.selfKey === selfKey && sameRows(prev.rows, rows) && (prev.unreadable ?? null) === unreadable && (prev.versionNote ?? null) === note && now - prev.at < AGE_REFRESH_MS
           ? prev
-          : { at: now, selfKey, rows, unreadable },
+          : { at: now, selfKey, rows, unreadable, versionNote: note },
       )
       if (before.selfKey === null) host.invalidate()
       delay = rows.some(isActive) ? ACTIVE_TICK_MS : QUIET_TICK_MS

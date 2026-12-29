@@ -10,6 +10,7 @@ import {
   type BindResult,
   type ClaimAttempt,
   type StoreContext,
+  UnreadableRecord,
   aliasKey,
   bindSession,
   identityLive,
@@ -99,6 +100,8 @@ export function bindFromHook(ctx: StoreContext, o: HookBindInput): HookBind {
     const why = err instanceof Error ? err.message : String(err);
     leaveAttempt(ctx, claimId, { sessionId, result: "unbound", reason: `write-failed: ${why}`, at: now });
     o.warn(`the record was not written: ${why}`);
+    // Not the usual notice: its register command would be refused for the same reason.
+    if (err instanceof UnreadableRecord) return { key: null, notice: `Orchestrator: ${why}. Do not register this session: tell the user which path it is.` };
     return { key: null, notice: ownedKey(ctx, sessionId) === null ? noticeOf(ctx, sessionId, claimId, "write") : null };
   }
   leaveAttempt(ctx, claimId, { sessionId, result: bound.ok ? "bound" : "unbound", reason: bound.ok ? bound.route : bound.why, at: now });

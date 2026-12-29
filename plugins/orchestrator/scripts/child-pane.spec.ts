@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, statSync, symlinkSync } from "node:fs";
+import { basename, join } from "node:path";
 import { managerSpace, mutateSim, until, json, type ManagerSpace } from "./lib/child-process-testdata";
 import { actualStart, ancestor, collect, gitCheckout, runBun, spawnBun, type ProcessResult } from "./lib/process-testdata";
 import { simRunner, simRestart, simAgentScreen, panesOf, rectsOf, type SimPane } from "./lib/testdata/herdr-sim";
@@ -24,6 +24,91 @@ function error(r: ProcessResult, code: number, status?: string) {
 const child = (c: ManagerSpace, id: string): SimPane => c.s.sim().tabs.flatMap(t => panesOf(t.tree)).find(p => p.id === id)!;
 const editChild = (c: ManagerSpace, id: string, patch: Partial<SimPane>) => mutateSim(c, s => Object.assign(s.tabs.flatMap(t => panesOf(t.tree)).find(p => p.id === id)!, patch));
 const argsOpen = (dir: string, name: string, extra: string[] = []) => ["open", "--dir", dir, "--name", name, "--colour", "green", ...extra];
+
+test("[REQ-1164] a witnessed board is neither child nor foreign and leaves its tab layout untouched", async () => {
+  const c = await space(), member = c.seed();
+  const state = c.s.sim();
+  const io = simRunner(state);
+  const result = io(["pane", "split", "w1:p1", "--direction", "down", "--ratio", "0.72", "--no-focus"]);
+  expect(result.ok).toBe(true);
+  c.s.saveSim(state);
+  const board = panesOf(state.tabs[0]!.tree).find(p => p.id !== "w1:p1" && p.id !== member.pane)!;
+  const key = "t-0123456789ab", dir = join(c.s.ctx.stateDir, "boards");
+  mkdirSync(dir);
+  const path = join(dir, key + ".json");
+  const file = { schema: 1, key, mux: "herdr", pane: board.id, witness: board.terminal,
+    token: "0123456789abcdef", version: "1.0.0", watcher: null, openedAt: Date.now() };
+  writeFileSync(path, JSON.stringify(file));
+
+  const list = await c.run(["list"]);
+  expect(list.code).toBe(0);
+  expect(json(list).children.map((e: PaneEntry) => e.pane)).toEqual([member.pane]);
+  expect(json(list).foreign).toEqual([]);
+  const before = c.s.calls().length;
+  const layout = await c.run(["layout"]);
+  expect(layout.code).toBe(0);
+  expect(json(layout)).toMatchObject({ status: "skipped", reason: "board" });
+  expect(c.s.calls().slice(before).filter(a => ["move", "split", "zoom", "close", "run"].includes(a[1]!))).toEqual([]);
+  expect(c.s.sim().tabs[0]?.tree).toEqual(state.tabs[0]?.tree);
+
+  writeFileSync(path + ".tmp", JSON.stringify({ ...file, witness: "a-different-terminal" }));
+  renameSync(path + ".tmp", path);
+  const beforeForeign = c.s.calls().length;
+  const unowned = await c.run(["layout"]);
+  expect(unowned.code).toBe(15);
+  expect(json(unowned)).toMatchObject({ status: "refused", foreign: [board.id] });
+  expect(c.s.calls().slice(beforeForeign).filter(a => ["move", "split", "zoom", "close", "run"].includes(a[1]!))).toEqual([]);
+  expect(c.s.sim().tabs[0]?.tree).toEqual(state.tabs[0]?.tree);
+}, 35_000);
+for (const kind of ["damaged file", "unreadable directory"] as const) test("[REQ-1164, REQ-1222] layout skips before moving a child with a " + kind, async () => {
+  const c = await space();
+  c.seed();
+  const dir = join(c.s.ctx.stateDir, "boards"), path = join(dir, "t-0123456789ab.json");
+  if (kind === "damaged file") {
+    mkdirSync(dir);
+    writeFileSync(path + ".tmp", "{");
+    renameSync(path + ".tmp", path);
+  } else {
+    writeFileSync(dir, "not a directory");
+  }
+  const before = c.s.sim().tabs, start = c.s.calls().length;
+  const skipped = await c.run(["layout"]);
+  expect(skipped.code).toBe(0);
+  const answer = json(skipped);
+  expect(answer.status).toBe("skipped");
+  expect(answer.reason).toEqual(expect.any(String));
+  expect(answer.reason.trim()).not.toBe("");
+  if (kind === "damaged file") {
+    expect(answer.reason).toBe("board-unreadable");
+    // [REQ-1241] The warning gives the operator the file to remove.
+    expect(skipped.stderr).toContain(path);
+    expect(skipped.stderr).toMatch(/\b(?:remove|delete|rm)\b/i);
+  }
+  expect(c.s.calls().slice(start).filter(a => ["move", "split", "zoom", "close", "run"].includes(a[1]!))).toEqual([]);
+  expect(c.s.sim().tabs).toEqual(before);
+
+  if (kind === "damaged file") {
+    // Match the filesystem results of a board file disappearing after listing.
+    rmSync(path);
+    symlinkSync("missing-board-target", path);
+    expect(readdirSync(dir)).toContain(basename(path));
+    let readError: unknown;
+    try {
+      readFileSync(path, "utf8");
+    } catch (error) {
+      readError = error;
+    }
+    expect(readError).toHaveProperty("code", "ENOENT");
+  } else {
+    rmSync(dir);
+  }
+  const applied = await c.run(["layout"]);
+  if (kind === "damaged file") expect(existsSync(path)).toBe(false);
+  expect(applied.code).toBe(0);
+  expect(json(applied).status).toBe("applied");
+  expect(c.s.calls().slice(start).some(a => a[0] === "pane" && a[1] === "move")).toBe(true);
+}, 35_000);
+
 for (const command of ["trust", "retype"] as const) test("[REQ-425] TEST-2722 " + command + " rechecks its terminal immediately before pane run and releases its checkout lock", async () => {
   const c = await space(), e = c.seed({ agentStatus: "unknown" }, false);
   mutateSim(c, s => { s.restartWhen = { argv: ["pane", "process-info", "--pane", e.pane], nth: 1 }; });

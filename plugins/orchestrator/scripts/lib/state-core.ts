@@ -88,12 +88,54 @@ export type OrchestratorProgress = {
   doneAt: number | null;
 };
 
+/** A question for the user. `where` is the session that asks it, by name. Open while `closedAt` is null. */
+export type OrchestratorAsk = { id: string; text: string; where: string; since: number; closedAt: number | null; answer: string | null };
+
+/** One change of a task's state; `from` is null for a task that is new in its table. */
+export type OrchestratorMove = { at: number; step: string; from: string | null; to: string };
+
+/** Whose notes they are, kept in them: the notes can outlive the identity file, which says it otherwise. `name` is what the user knew the session by. */
+export type NotesOwner = { name: string | null; product: string; parent: string | null };
+
+/** A ticket triage filed out of what a running job found. */
+export type OrchestratorFiled = { job: string; ticket: string; url: string | null; at: number };
+
+/**
+ * `<stateDir>/notes/<key>.json`: what is kept of a session beside its progress.
+ * A file of its own: a version of this plugin that does not know these lists
+ * rewrites `progress` with only the fields it knows, and never touches this one.
+ */
+export type OrchestratorNotes = {
+  schema: 1;
+  key: string;
+  /** +1 per write of this file. */
+  rev: number;
+  /** ms; strictly increasing per file. */
+  updatedAt: number;
+  /** Renewed with every write; null in a file no write has named one in. */
+  owner: NotesOwner | null;
+  /** The number of the next question's id. It only grows, so an id never names a second question. */
+  nextAsk: number;
+  /** In the order they were opened. */
+  asks: OrchestratorAsk[];
+  /** Oldest first. */
+  moves: OrchestratorMove[];
+  filed: OrchestratorFiled[];
+};
+
 /**
  * The read view every reader uses: the identity file merged with the progress
- * file. A missing or bad progress file reads as empty. `updatedAt` is the larger
- * of the two files' values.
+ * file and the notes file. A missing or bad progress file reads as empty.
+ * `updatedAt` is the larger of the identity's and the progress file's values.
  */
-export type OrchestratorRecord = OrchestratorIdentity & Omit<OrchestratorProgress, "schema" | "key" | "updatedAt">;
+export type OrchestratorRecord = OrchestratorIdentity &
+  Omit<OrchestratorProgress, "schema" | "key" | "updatedAt"> &
+  Pick<OrchestratorNotes, "asks" | "moves" | "filed"> & {
+    /** True when the notes file is there and cannot be parsed. The three lists are empty then, and no reader may show them as "none". */
+    notesUnreadable: boolean;
+    /** The same for the progress file and what comes from it: tasks, deps, holds and the block. */
+    progressUnreadable: boolean;
+  };
 
 /** `<stateDir>/claims/<launch id>.json`: written once by the launcher, read by the binder. */
 export type OrchestratorClaim = {
@@ -123,8 +165,44 @@ export type OrchestratorOp =
   | { op: "release"; what: string }
   | { op: "done" };
 
+/** What a child that is blocked says instead of "needs you": its manager answers it, or asks the user. */
+export const CHILD_BLOCKED = "blocked, with its manager";
+
 /** Length caps `applyOp` applies to text the CLI stores. */
 export const TEXT_CAPS = { step: 200, reason: 200, note: 200, ref: 300 } as const;
+
+/** A change of the notes file. */
+export type OrchestratorNotesOp =
+  | { op: "ask-open"; text: string; where: string }
+  | { op: "ask-close"; id: string; answer: string }
+  | { op: "moves"; moves: OrchestratorMove[] }
+  | { op: "filed"; job: string; ticket: string; url: string | null };
+
+/** What `applyNotes` cuts texts to, in characters, and how many moves and closed asks it keeps. */
+export const NOTES_CAPS = { text: 500, where: 200, answer: 500, moves: 40, closedAsks: 20 } as const;
+
+/** Something that must be in place before a repo's next production release. */
+export type ReleaseBlock = {
+  id: string;
+  text: string;
+  /**
+   * Who set it; `product` is that session's, and `triage` the root of its family when
+   * that is a triage. Each is null in a block that was stored without it.
+   */
+  by: { key: string; name: string; product: string | null; triage: string | null };
+  since: number;
+  lifted: { by: string; why: string; at: number } | null;
+};
+
+/** `<stateDir>/release-blocks/<hash of the repo>.json`; `repo` is the key `repoKeyOf` gives. */
+export type ReleaseBlocks = { schema: 1; repo: string; blocks: ReleaseBlock[] };
+
+export type ReleaseBlockOp =
+  | { op: "add"; text: string; by: ReleaseBlock["by"] }
+  | { op: "lift"; id: string; by: string; why: string };
+
+/** What `applyReleaseBlock` cuts texts to, in characters, and how many lifted blocks it keeps. */
+export const RELEASE_BLOCK_CAPS = { text: 500, why: 500, lifted: 20 } as const;
 
 const ROLES: readonly OrchestratorRole[] = ["triage", "manager", "child"];
 const DEP_KINDS: readonly OrchestratorDepKind[] = ["session", "pr", "release"];
@@ -306,6 +384,12 @@ function listOf<T>(value: unknown, item: (v: unknown) => T | null): T[] {
   return out;
 }
 
+/** Whether `text` is a progress file of `key`. `parseProgress` reads any other text as an empty one. */
+export function isProgressOf(text: string, key: string): boolean {
+  const o = parseObject(text);
+  return o !== null && o.schema === 1 && o.key === key;
+}
+
 /**
  * Parses a progress file for `key`. A file that is not JSON, has another
  * schema or names another key reads as `emptyProgress(key)`; malformed list
@@ -334,19 +418,118 @@ export function parseProgress(text: string | null, key: string): OrchestratorPro
   };
 }
 
-/**
- * Merges the identity file and the progress file into the read view. Null when
- * the identity file is bad (`parseIdentity`); a missing or bad progress file
- * reads as empty. Never throws.
- */
-export function parseRecord(identityText: string, progressText: string | null): OrchestratorRecord | null {
-  const identity = parseIdentity(identityText);
-  if (identity === null) return null;
-  return mergeRecord(identity, parseProgress(progressText, identity.key));
+function emptyNotes(key: string): OrchestratorNotes {
+  return { schema: 1, key, rev: 0, updatedAt: 0, owner: null, nextAsk: 1, asks: [], moves: [], filed: [] };
 }
 
-/** The read view of an identity and its progress; `updatedAt` is the larger of the two. */
-export function mergeRecord(identity: OrchestratorIdentity, progress: OrchestratorProgress): OrchestratorRecord {
+function isStringOrNull(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
+function isAsk(a: Obj): boolean {
+  return (
+    typeof a.id === "string" && typeof a.text === "string" && typeof a.where === "string" && isFiniteNumber(a.since) &&
+    (a.closedAt === null || isFiniteNumber(a.closedAt)) && isStringOrNull(a.answer)
+  );
+}
+
+function isMove(m: Obj): boolean {
+  return isFiniteNumber(m.at) && typeof m.step === "string" && isStringOrNull(m.from) && typeof m.to === "string";
+}
+
+function isFiled(f: Obj): boolean {
+  return typeof f.job === "string" && typeof f.ticket === "string" && isStringOrNull(f.url) && isFiniteNumber(f.at);
+}
+
+/** The list, whole. Throws when it is not one, or holds an item that does not fit: dropping it would lose it at the next write. */
+function wholeList<T>(value: unknown, fits: (item: Obj) => boolean, what: string): T[] {
+  if (!Array.isArray(value) || !value.every((v: unknown) => typeof v === "object" && v !== null && fits(v as Obj))) throw new Error(`not a list of ${what}`);
+  return value as T[];
+}
+
+function notesOwnerOf(value: unknown): NotesOwner | null {
+  if (typeof value !== "object" || value === null) return null;
+  const o = value as Obj;
+  return typeof o.product === "string" ? { name: stringOrNull(o.name), product: o.product, parent: stringOrNull(o.parent) } : null;
+}
+
+/**
+ * Parses the notes file of `key`. A missing file (null) has empty lists.
+ * Throws on text that is not this schema, another key's file and a list with a
+ * malformed item among them: unlike the progress file, nobody can write these
+ * lists again from what they still know.
+ */
+export function parseNotes(text: string | null, key: string): OrchestratorNotes {
+  if (text === null) return emptyNotes(key);
+  const o = parseObject(text);
+  if (o === null || o.schema !== 1 || o.key !== key) throw new Error(`not the notes of ${key}`);
+  if (!isFiniteNumber(o.rev) || !isFiniteNumber(o.updatedAt)) throw new Error(`the notes of ${key} carry no revision`);
+  const asks = wholeList<OrchestratorAsk>(o.asks, isAsk, "asks");
+  return {
+    schema: 1,
+    key,
+    rev: o.rev,
+    updatedAt: o.updatedAt,
+    owner: notesOwnerOf(o.owner),
+    // Never below what the questions themselves say: a file without the number still gives no id twice.
+    nextAsk: Math.max(Number.isSafeInteger(o.nextAsk) ? (o.nextAsk as number) : 1, highestId(asks) + 1),
+    asks,
+    moves: wholeList<OrchestratorMove>(o.moves, isMove, "moves"),
+    filed: wholeList<OrchestratorFiled>(o.filed, isFiled, "filed tickets"),
+  };
+}
+
+/**
+ * Parses the release blocks of `repo`. A missing file (null) has none. Throws
+ * on text that is not this schema, as `parseNotes` does.
+ */
+export function parseReleaseBlocks(text: string | null, repo: string): ReleaseBlocks {
+  if (text === null) return { schema: 1, repo, blocks: [] };
+  const o = parseObject(text);
+  if (o === null || o.schema !== 1 || o.repo !== repo) throw new Error(`not the release blocks of ${repo}`);
+  const isBlock = (b: Obj): boolean => {
+    const by = b.by as Obj | null | undefined;
+    const lifted = b.lifted as Obj | null | undefined;
+    return (
+      typeof b.id === "string" && typeof b.text === "string" && isFiniteNumber(b.since) &&
+      typeof by === "object" && by !== null && typeof by.key === "string" && typeof by.name === "string" &&
+      (lifted === null || (typeof lifted === "object" && typeof lifted.by === "string" && typeof lifted.why === "string" && isFiniteNumber(lifted.at)))
+    );
+  };
+  const blocks = wholeList<ReleaseBlock>(o.blocks, isBlock, "release blocks");
+  return { schema: 1, repo, blocks: blocks.map((b) => ({ ...b, by: { ...b.by, product: stringOrNull(b.by.product), triage: stringOrNull(b.by.triage) } })) };
+}
+
+/**
+ * Merges the identity file, the progress file and the notes file into the read
+ * view. Null when the identity file is missing or bad (`parseIdentity`); a
+ * missing or bad progress file reads as empty, a bad one with
+ * `progressUnreadable`, and a notes file `parseNotes` throws on gives
+ * `notesUnreadable`. Never throws.
+ */
+export function parseRecord(identityText: string | null, progressText: string | null, notesText: string | null): OrchestratorRecord | null {
+  const identity = identityText === null ? null : parseIdentity(identityText);
+  if (identity === null) return null;
+  let notes: OrchestratorNotes | null;
+  try {
+    notes = parseNotes(notesText ?? null, identity.key);
+  } catch {
+    notes = null;
+  }
+  return mergeRecord(identity, progressText === null || isProgressOf(progressText, identity.key) ? parseProgress(progressText, identity.key) : null, notes);
+}
+
+/**
+ * The read view of an identity, its progress and its notes; `stored` and `notes`
+ * are null for a file that is there and cannot be read. `updatedAt` is the
+ * larger of the first two.
+ */
+export function mergeRecord(
+  identity: OrchestratorIdentity,
+  stored: OrchestratorProgress | null,
+  notes: OrchestratorNotes | null = emptyNotes(identity.key),
+): OrchestratorRecord {
+  const progress = stored ?? emptyProgress(identity.key);
   return {
     ...identity,
     rev: progress.rev,
@@ -357,6 +540,11 @@ export function mergeRecord(identity: OrchestratorIdentity, progress: Orchestrat
     state: progress.state,
     doneAt: progress.doneAt,
     updatedAt: Math.max(identity.updatedAt, progress.updatedAt),
+    asks: notes?.asks ?? [],
+    moves: notes?.moves ?? [],
+    filed: notes?.filed ?? [],
+    notesUnreadable: notes === null,
+    progressUnreadable: stored === null,
   };
 }
 
@@ -534,8 +722,14 @@ export function rebindIdentity(identity: OrchestratorIdentity, bind: Orchestrato
 
 // --- progress operations ----------------------------------------------------------
 
+/** How many characters `text` has, as the length caps count them. */
+export function charCount(text: string): number {
+  return [...text].length;
+}
+
+/** The first `max` characters of `text`. */
 function cap(text: string, max: number): string {
-  return text.length > max ? text.slice(0, max) : text;
+  return text.length > max ? [...text].slice(0, max).join("") : text;
 }
 
 /** The fields `applyOp` reads and writes; both a progress file and a record carry them. */
@@ -622,6 +816,206 @@ export function applyOp<T extends ProgressFields>(progress: T, op: OrchestratorO
       break;
   }
   return next;
+}
+
+// --- notes ------------------------------------------------------------------------
+
+/** The highest number among ids like `a1`, `a2`, …; 0 when there is none. */
+function highestId(items: readonly { id: string }[]): number {
+  return items.reduce((max, item) => Math.max(max, idNumber(item.id)), 0);
+}
+
+function idNumber(id: string): number {
+  const n = Number(id.slice(1));
+  return Number.isSafeInteger(n) ? n : 0;
+}
+
+/**
+ * `items` with only the `max` that finished last, beside the unfinished ones.
+ * The item with the highest id is one of the `max` whenever it has finished:
+ * the next id of a list without a counter is one above it.
+ */
+function keepLatest<T extends { id: string }>(items: readonly T[], finishedAt: (item: T) => number | null, max: number): T[] {
+  const finished = items.filter((item) => finishedAt(item) !== null).sort((a, b) => (finishedAt(a) ?? 0) - (finishedAt(b) ?? 0) || idNumber(a.id) - idNumber(b.id));
+  const newest = highestId(items);
+  const drop = new Set(finished.filter((item) => idNumber(item.id) !== newest).slice(0, Math.max(0, finished.length - max)));
+  return items.filter((item) => !drop.has(item));
+}
+
+/** The open question `text` asks, compared as it is stored: cut to its cap. */
+export function openAskOf(asks: readonly OrchestratorAsk[], text: string): OrchestratorAsk | undefined {
+  const stored = cap(text, NOTES_CAPS.text);
+  return asks.find((a) => a.closedAt === null && a.text === stored);
+}
+
+/**
+ * Applies one operation and returns the new notes, `rev` and `updatedAt`
+ * raised; `notes` itself when there is nothing to change. The input is not changed.
+ *
+ * - `ask-open` adds a question under the id `nextAsk` numbers (`a1`, `a2`, …); an open one
+ *   with the same text is that question again, and only its `where` is renewed.
+ * - `ask-close` stores the answer of an open question; an id that is unknown or
+ *   closed changes nothing. The 20 closed last are kept.
+ * - `moves` adds them after the others and keeps the last 40.
+ * - `filed` adds a ticket to a job; the same ticket again replaces its entry.
+ */
+export function applyNotes(notes: OrchestratorNotes, op: OrchestratorNotesOp, now: number): OrchestratorNotes {
+  const next = (change: Partial<Pick<OrchestratorNotes, "asks" | "nextAsk" | "moves" | "filed">>): OrchestratorNotes => ({
+    ...notes,
+    ...change,
+    rev: notes.rev + 1,
+    updatedAt: nextUpdatedAt(notes.updatedAt, now),
+  });
+  switch (op.op) {
+    case "ask-open": {
+      const text = cap(op.text, NOTES_CAPS.text);
+      const where = cap(op.where, NOTES_CAPS.where);
+      const same = openAskOf(notes.asks, text);
+      if (same === undefined) {
+        return next({ asks: [...notes.asks, { id: `a${notes.nextAsk}`, text, where, since: now, closedAt: null, answer: null }], nextAsk: notes.nextAsk + 1 });
+      }
+      return same.where === where ? notes : next({ asks: notes.asks.map((a) => (a === same ? { ...a, where } : a)) });
+    }
+    case "ask-close": {
+      const open = notes.asks.find((a) => a.id === op.id && a.closedAt === null);
+      if (open === undefined) return notes;
+      const asks = notes.asks.map((a) => (a === open ? { ...a, closedAt: now, answer: cap(op.answer, NOTES_CAPS.answer) } : a));
+      return next({ asks: keepLatest(asks, (a) => a.closedAt, NOTES_CAPS.closedAsks) });
+    }
+    case "moves":
+      return op.moves.length === 0 ? notes : next({ moves: [...notes.moves, ...op.moves].slice(-NOTES_CAPS.moves) });
+    case "filed":
+      return next({ filed: [...notes.filed.filter((f) => f.job !== op.job || f.ticket !== op.ticket), { job: op.job, ticket: op.ticket, url: op.url, at: now }] });
+  }
+}
+
+/**
+ * What moved between two task tables. A task is the same one when its step text
+ * is the same, so a renumbered table moves nothing; one whose text is in no old
+ * row is the old row with its number, when that row is not another task's.
+ * A changed state is a move, and a task with no old row is one from null. The
+ * first table of a session moves nothing.
+ */
+export function movesBetween(before: readonly OrchestratorTask[], after: readonly OrchestratorTask[], now: number): OrchestratorMove[] {
+  if (before.length === 0) return [];
+  const left = new Set(before);
+  const old = new Map<OrchestratorTask, OrchestratorTask>();
+  const match = (same: (was: OrchestratorTask, task: OrchestratorTask) => boolean): void => {
+    for (const task of after) {
+      if (old.has(task)) continue;
+      const was = [...left].find((t) => same(t, task));
+      if (was === undefined) continue;
+      old.set(task, was);
+      left.delete(was);
+    }
+  };
+  // The number first among equal texts: two rows may carry the same step.
+  match((was, task) => was.step === task.step && was.n === task.n);
+  match((was, task) => was.step === task.step);
+  match((was, task) => was.n === task.n);
+  return after.flatMap((task) => {
+    const from = old.get(task)?.state ?? null;
+    return from === task.state ? [] : [{ at: now, step: task.step, from, to: task.state }];
+  });
+}
+
+/**
+ * What a triage takes over from the notes of the one before it: the open
+ * questions, the filed tickets and the count of questions. Its moves and its
+ * answered questions go.
+ */
+export function carryNotes(old: OrchestratorNotes): OrchestratorNotes {
+  return { ...old, rev: old.rev + 1, updatedAt: old.updatedAt + 1, asks: old.asks.filter((a) => a.closedAt === null), moves: [] };
+}
+
+const ASK_TAG_RE = /\[([^[\]]+)\]\s*$/;
+const OWN_ASK_RE = /^a\d+$/;
+const OTHERS_ASK_RE = /\/a\d+$/;
+
+/**
+ * The mark a question shown to the user ends with: `[a3]`, or `[a3, a4]` when it
+ * settles several asks. Ids are numbered per session, so one of another session
+ * is led by its name: `[<session>/a3]`.
+ */
+export function askTag(ids: readonly string[], session: string | null = null): string {
+  // The name's own brackets and commas would end the mark, or cut it in two.
+  const lead = session === null ? "" : `${session.replace(/[[\],\s]+/g, " ").trim()}/`;
+  return `[${ids.map((id) => lead + id).join(", ")}]`;
+}
+
+/**
+ * The ids of the asker's own questions in the mark (`askTag`) `question` ends
+ * with, each once. Null without a mark; empty when every id in it is led by
+ * another session's name.
+ */
+export function askIdsOf(question: string): string[] | null {
+  const parts = (ASK_TAG_RE.exec(question)?.[1] ?? "").split(",").map((part) => part.trim());
+  if (!parts.every((part) => OWN_ASK_RE.test(part) || OTHERS_ASK_RE.test(part))) return null;
+  return [...new Set(parts.filter((part) => OWN_ASK_RE.test(part)))];
+}
+
+/** The notes of one session whose identity file is gone or does not parse. `asks` are all its questions, the closed ones too. */
+export type OrphanNotes = { key: string; owner: NotesOwner | null; asks: OrchestratorAsk[]; unreadable: boolean };
+
+/**
+ * The notes no identity answers for, by key: those whose identity file is
+ * missing or does not parse, when they hold an open question or do not parse
+ * themselves (`unreadable`, with no questions and no owner). With `closedToo`,
+ * those with only closed questions as well. Both maps are file texts by key, `identities` whole: a file that is there and could not be read
+ * belongs in it as "", since a key it does not have counts as gone.
+ */
+export function orphanNotes(identities: ReadonlyMap<string, string>, notes: ReadonlyMap<string, string>, closedToo = false): OrphanNotes[] {
+  const out: OrphanNotes[] = [];
+  for (const [key, text] of notes) {
+    const identity = identities.get(key);
+    if (identity !== undefined && parseIdentity(identity) !== null) continue;
+    try {
+      const { owner, asks } = parseNotes(text, key);
+      if (asks.some((a) => closedToo || a.closedAt === null)) out.push({ key, owner, asks, unreadable: false });
+    } catch {
+      out.push({ key, owner: null, asks: [], unreadable: true });
+    }
+  }
+  return out.sort((a, b) => (a.key < b.key ? -1 : 1));
+}
+
+/**
+ * Those a triage answers for: the owner's product is one of `products`, or its
+ * parent one of `keys`. Without an owner nobody knows whose they are, so they
+ * are every triage's.
+ */
+export function orphansFor(orphans: readonly OrphanNotes[], products: ReadonlySet<string>, keys: ReadonlySet<string>): OrphanNotes[] {
+  return orphans.filter(({ owner }) => owner === null || products.has(owner.product) || (owner.parent !== null && keys.has(owner.parent)));
+}
+
+// --- release blocks ---------------------------------------------------------------
+
+/**
+ * Applies one operation; the input is not changed, and `blocks` itself comes
+ * back when there is nothing to change. `add` gives the next id (`b1`, `b2`,
+ * …); `lift` marks an open block lifted, and does nothing for an id that is
+ * unknown or lifted. The 20 lifted last are kept.
+ */
+export function applyReleaseBlock(blocks: ReleaseBlocks, op: ReleaseBlockOp, now: number): ReleaseBlocks {
+  if (op.op === "add") {
+    const block: ReleaseBlock = { id: `b${highestId(blocks.blocks) + 1}`, text: cap(op.text, RELEASE_BLOCK_CAPS.text), by: op.by, since: now, lifted: null };
+    return { ...blocks, blocks: [...blocks.blocks, block] };
+  }
+  const open = blocks.blocks.find((b) => b.id === op.id && b.lifted === null);
+  if (open === undefined) return blocks;
+  const lifted = { by: op.by, why: cap(op.why, RELEASE_BLOCK_CAPS.why), at: now };
+  const next = blocks.blocks.map((b) => (b === open ? { ...b, lifted } : b));
+  return { ...blocks, blocks: keepLatest(next, (b) => b.lifted?.at ?? null, RELEASE_BLOCK_CAPS.lifted) };
+}
+
+/** True when the hold's name says it guards a repo's production release, which a release block does. */
+export function isReleaseHold(what: string): boolean {
+  return holdName(what).endsWith(" production release");
+}
+
+/** A hold that guards a production release, as it is listed after the release blocks; `session` is its holder. */
+export function releaseHoldText(what: string, session: string): string {
+  return `${what} (hold by ${session}; it ends with that session)`;
 }
 
 // --- holds ------------------------------------------------------------------------

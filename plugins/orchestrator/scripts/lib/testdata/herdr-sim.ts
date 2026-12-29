@@ -214,7 +214,10 @@ export function simRunner(state: SimState, opts: { failOn?: (args: readonly stri
       const shell = p.shellPid ?? 8000;
       const foreground = p.shellReadyAt !== undefined || p.agentStatus && p.agentStatus !== "unknown" ? [shell + 100] : p.foregroundPids ?? [shell];
       return success("pane:process_info", "pane_process_info", { process_info: { pane_id: p.id, shell_pid: shell,
-        foreground_process_group_id: foreground[0], foreground_processes: foreground.map(pid => ({ pid, argv0: pid === shell ? "zsh" : "claude", name: pid === shell ? "zsh" : "2.1.321" })) } });
+        foreground_process_group_id: foreground[0], foreground_processes: foreground.map(pid => ({
+          pid, argv0: pid === shell ? "zsh" : "claude", argv: pid === shell ? ["-zsh"] : ["claude"],
+          name: pid === shell ? "zsh" : "2.1.321",
+        })) } });
     }
     if (noun === "pane" && verb === "split") {
       const newPane: SimPane = { id: nextPane(tab.workspace),

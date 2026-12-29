@@ -85,6 +85,21 @@ bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLA
 
 `/orchestrator:start-ticket` needs nothing else: the launcher reads the same stored answer.
 
+## Step 0c: open the board
+
+A short pane below this one that keeps every question for the user in sight, with the open
+tasks, the last moves and the release blocks of all sessions. Run, with `timeout: 90000`:
+
+```
+bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/board.ts" open
+```
+
+It leaves a board that runs here as it is, so run it every time this skill loads. On
+`"watching": false`, read its pane and run it once more; if it is still false, tell the user once
+that there is no board, and go on. On an `error`, tell the user once and carry on: nothing else
+depends on the board. For each pane in `left`, tell the user once that it stays open, and why.
+Never close or type into a board pane yourself.
+
 ## Project knowledge
 
 Find the tracker as the "Tracker" section of `three-levels.md` says: the product repo's
@@ -185,6 +200,15 @@ enough.
   without the user's yes. A `WOULD CHECK worktree` line is one the next real run removes
   only if its squash or rebase merge holds up; say so, no decision needed. A `FAILED` line
   (exit 4) means the run could not read or remove something: name it.
+- **"What waits for me?"**, or the open questions. Print what
+  `bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-state.ts" ask list`
+  gives, oldest first, one line each: the tag, the question, and the session to answer it in.
+  Mark one whose session has ended: the user answers it here. End the dialog you show for it
+  with its tag as listed, such as `[abc-12-sso/a1]`, never with a bare `[a1]`, which closes a
+  question of your own. Such a tag closes nothing by itself: then run
+  `ask close <id> --answer "<their words>" --session <key>` with the `key` from the list, since
+  two sessions can have one name. Name everything in `unreadable`; never say that nothing
+  waits while something is there.
 - **"What's left?"** at the end of a task means this session's leftovers, not the roadmap.
 - **"All remaining tasks".** Release projects only, one line each, running ones marked.
 - **A repeat question** you just investigated gets the latest answer without a rerun.
@@ -257,7 +281,8 @@ The release branch comes from the workbook's "Release" (for example
 `git log --first-parent prod..main`). When the release goes through a pull request, read
 what it ships from that PR's head commit (`gh pr view <PR URL> --json headRefOid`), not from
 any session's account of it. Name each merge in it, and say whether anything in it is
-unproven or past the commit an open production notice names. With no release branch in the
+unproven, and which release blocks `orch-state release-block list --dir <repo>` names as open. Anything
+in its `unreadable`, or an exit other than 0, means that is not known: say so. With no release branch in the
 workbook, ask the user once and write it there.
 
 ## Starting a ticket

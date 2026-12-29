@@ -25,7 +25,31 @@ export type OrchestratorHold = { what: string; since: number }
 /** Which multiplexer owns a session's pane, and which runs inside which when both are present. */
 export type OrchestratorMux = { kind: 'tmux' | 'herdr'; nesting: 'herdr-in-tmux' | 'tmux-in-herdr' | null }
 
-/** `<stateDir>/sessions/<key>.json` merged with `<stateDir>/progress/<key>.json`: the read view. */
+/** A question for the user; `where` is the session that asks it, by name. Open while `closedAt` is null. */
+export type OrchestratorAsk = { id: string; text: string; where: string; since: number; closedAt: number | null; answer: string | null }
+
+/** One change of a task's state; `from` is null for a task that is new in its table. */
+export type OrchestratorMove = { at: number; step: string; from: string | null; to: string }
+
+/** A ticket triage filed out of what a running job found. */
+export type OrchestratorFiled = { job: string; ticket: string; url: string | null; at: number }
+
+/** `<stateDir>/notes/<key>.json`: what is kept of a session beside its progress. */
+export type OrchestratorNotes = {
+  schema: 1
+  key: string
+  rev: number
+  updatedAt: number
+  /** whose notes they are, as of the last write; null in a file no write has named one in */
+  owner: { name: string | null; product: string; parent: string | null } | null
+  /** the number of the next question's id */
+  nextAsk: number
+  asks: OrchestratorAsk[]
+  moves: OrchestratorMove[]
+  filed: OrchestratorFiled[]
+}
+
+/** `sessions/<key>.json`, `progress/<key>.json` and `notes/<key>.json` of the state dir, merged: the read view. */
 export type OrchestratorRecord = {
   schema: 1
   key: string
@@ -52,6 +76,13 @@ export type OrchestratorRecord = {
   holds: OrchestratorHold[]
   state: 'active' | 'done'
   doneAt: number | null
+  asks: OrchestratorAsk[]
+  moves: OrchestratorMove[]
+  filed: OrchestratorFiled[]
+  /** the notes could not be read: the three lists are empty or older than what is there, and must not be shown as "none" */
+  notesUnreadable: boolean
+  /** the progress file is there and could not be read or parsed: tasks, deps, holds and the block are empty then, and must not be shown as "none" */
+  progressUnreadable: boolean
 }
 
 /** `<stateDir>/claims/<launch id>.json`: written once by the launcher. */
@@ -79,6 +110,9 @@ export type OrchestratorRowDep = OrchestratorDep & {
 /** A session with an open session dependency that names a row's session in its own scope (its product or its family). */
 export type OrchestratorWaiter = { key: string; label: string; role: OrchestratorRole }
 
+/** Something the user has to do: for the row's own session (`self`), or for one of its children, named by `who`. */
+export type OrchestratorNeed = { from: 'self' | 'child'; who: string; text: string }
+
 export type OrchestratorTarget =
   | { mux: 'tmux'; pane: string; window: string | null; session: string | null }
   | { mux: 'herdr'; pane: string; tab: string | null }
@@ -101,9 +135,14 @@ export type OrchestratorRow = {
   labelTicket: string | null
   ticket: OrchestratorTicket | null
   status: OrchestratorStatus
-  /** ms epoch the status began */
+  /** ms epoch the status began; while the row needs the user, when its first need did */
   since: number | null
-  /** Claude Code waiting on the user, or `blocked` */
+  /**
+   * what the user has to do for this session, its own need first: Claude Code waiting on the
+   * user, or `blocked`. A child's need is on the row of the session that answers for it
+   */
+  needs: OrchestratorNeed[]
+  /** `needs` is not empty */
   needsYou: boolean
   waits: string | null
   progress: { done: number; total: number } | null
@@ -122,7 +161,8 @@ export type OrchestratorRow = {
   ended: boolean
   /**
    * When the row finished, for folding: done → doneAt; gone → when the band first saw it end;
-   * null while it is unfinished, and while its record is blocked
+   * null while it is unfinished, while a session marked done is still blocked, and while its
+   * notes cannot be read
    */
   finishedAt: number | null
 }
@@ -134,6 +174,8 @@ export type OrchestratorRowsState = {
   rows: OrchestratorRow[]
   /** why liveness could not be read (`ps` refused or failed), short; null when it was read */
   unreadable: string | null
+  /** a newer version of this plugin is installed than the one drawing the band; null otherwise */
+  versionNote: string | null
 }
 
 /** The panel: closed; open with `key: null` is the session list; open with a key shows that session. */

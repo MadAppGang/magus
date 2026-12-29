@@ -110,7 +110,9 @@ export function readLivePanes(run: HerdrRunner): { ok: true; live: LivePanes } |
 }
 
 export interface LayoutOutcome {
-  status: "applied" | "unchanged" | "refused" | "failed";
+  status: "applied" | "unchanged" | "refused" | "failed" | "skipped";
+  /** Why the layout was skipped; only then. */
+  reason?: "board" | "board-unreadable";
   /** The tab's panes in tree order, as last seen. */
   order: string[];
   /** The caller's slots, handed back. */
@@ -131,6 +133,12 @@ export interface LayoutCommand {
   /** When given, a pane in the tab outside these and `main` makes the layout refuse. */
   members?: readonly string[];
   slots?: readonly string[];
+  /**
+   * Panes that belong to no family, such as a triage's board. Their place is
+   * their own, and a layout places every pane there is, so a window or tab that
+   * holds one is skipped with nothing moved.
+   */
+  ignore?: ReadonlySet<string>;
   mainMin?: number;
   mainShare?: number;
   columnSize?: number;
@@ -283,7 +291,9 @@ export function applyLayout(run: HerdrRunner, req: LayoutCommand): LayoutOutcome
   const before = readTabLayout(run, req.main);
   if (!before.ok) return outcome("failed", [], { error: before.error });
   const { view } = before;
-  const order = paneIds(view);
+  const inTab = paneIds(view);
+  const order = inTab.filter((pane) => !req.ignore?.has(pane));
+  if (order.length < inTab.length) return outcome("skipped", order, { reason: "board" });
 
   if (req.members !== undefined) {
     const allowed = new Set([...req.members, req.main]);

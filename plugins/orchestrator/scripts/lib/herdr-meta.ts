@@ -7,12 +7,12 @@
 // source and must strictly increase, or the report is ignored; `--clear-title`
 // alone keeps the labels; an empty label value is refused.
 
-import { type OrchestratorDep, type OrchestratorRecord, progressOf } from "./state-core.ts";
+import { CHILD_BLOCKED, type OrchestratorDep, type OrchestratorRecord, progressOf } from "./state-core.ts";
 
 /** The `--source` every orchestrator report carries. */
 export const HERDR_SOURCE = "orchestrator";
 
-type MetaRecord =Pick<OrchestratorRecord, "key" | "role" | "name" | "ticket" | "herdr" | "tasks" | "deps" | "blocked" | "updatedAt">;
+type MetaRecord = Pick<OrchestratorRecord, "key" | "role" | "name" | "ticket" | "herdr" | "tasks" | "deps" | "blocked" | "updatedAt">;
 
 /** What a label names the session by: its ticket id, else its name, else its key. */
 function subjectOf(record: MetaRecord): string {
@@ -39,7 +39,7 @@ export function herdrTitle(record: MetaRecord): string {
  *
  *   working=<subject>[ <d>/<t>]
  *   idle=<subject>[ <d>/<t>][ · waits <kind> <ref>]
- *   blocked=<subject> needs you
+ *   blocked=<subject> needs you, or for a child <subject> blocked, with its manager
  *   done=<subject> done
  *
  * `<d>/<t>` is `progressOf(tasks)` and is left out when there are no tasks;
@@ -51,7 +51,8 @@ export function herdrLabels(record: MetaRecord): string[] {
   const counted = progress === null ? subject : `${subject} ${progress.done}/${progress.total}`;
   const dep = firstOpenExternalDep(record.deps);
   const idle = dep === null ? counted : `${counted} · waits ${dep.kind} ${dep.ref}`;
-  return [`working=${counted}`, `idle=${idle}`, `blocked=${subject} needs you`, `done=${subject} done`];
+  const blocked = record.role === "child" ? `${subject} ${CHILD_BLOCKED}` : `${subject} needs you`;
+  return [`working=${counted}`, `idle=${idle}`, `blocked=${blocked}`, `done=${subject} done`];
 }
 
 /**

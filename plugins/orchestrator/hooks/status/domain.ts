@@ -1,6 +1,29 @@
 // Constants of the orchestrator status mod: the pane, its sizes, the cadences and the glyphs.
 // Pure: no import, no IO.
 
+/** The version of the plugin this module belongs to: the `version` of its plugin.json. */
+export const PLUGIN_VERSION = '0.14.0'
+/** The note of the newest installed version is read again after this long. */
+export const VERSION_CHECK_MS = 30_000
+
+/** A whole version, so what the header shows of a file's text is digits and dots alone. */
+const VERSION_RE = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/
+
+/**
+ * What the header says while a newer version of the plugin is installed than `own`, the one
+ * this module was loaded from; null when `installed` is not newer, or either is no version.
+ */
+export function versionNote(own: string, installed: string | null): string | null {
+  const a = VERSION_RE.exec(own)
+  const b = installed === null ? null : VERSION_RE.exec(installed)
+  if (a === null || b === null) return null
+  for (const part of [1, 2, 3]) {
+    const by = Number(b[part]) - Number(a[part])
+    if (by !== 0) return by > 0 ? `plugin ${b[0]} installed: run /reload-plugins` : null
+  }
+  return null
+}
+
 /** The one pane: the session list, or one session's tasks, dependencies and screen. */
 export const SHOW_PANE_ID = 'orchestrator-show'
 export const SHOW_PANE_TITLE = 'orchestrator'
@@ -41,11 +64,16 @@ export const FOLD_FINISHED_MS = 5 * 60_000
 
 /** The closing line: how many rows were folded. */
 export function foldedText(count: number): string {
-  return `(${count} ${count === 1 ? 'task' : 'tasks'} done)`
+  return `(${count} ${count === 1 ? 'session' : 'sessions'} ended)`
 }
 
 /** Below this many band columns a row keeps only its label, its status and Show. */
 export const NARROW_COLUMNS = 60
+
+/** What a row says instead of nothing when its session's questions are there and cannot be read. */
+export const NOTES_UNREADABLE = 'notes could not be read'
+/** What a row needs while Claude Code waits on the user and does not say for what. */
+export const DIALOG_OPEN = 'a dialog is open'
 
 export const GONE_SCREEN_NOTE = 'the pane is gone'
 export const OTHER_MUX_NOTE = 'not reachable from this multiplexer'

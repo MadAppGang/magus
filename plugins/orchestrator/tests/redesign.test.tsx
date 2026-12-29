@@ -1,14 +1,34 @@
 import { expect } from "claude-code/testing";
 import { test } from "./kit";
 import { machine, seedFamily, start } from "./fake-machine";
-import { SURFACES, mountBand, mountPane, pressRow, textOf } from "./ui";
+import { SURFACES, bandProps, mountBand, mountPane, pressRow, textOf, walk, type Mounted } from "./ui";
 import { CHILD, MANAGER, NOW, TRIAGE } from "./testdata";
 
 const TICKET = { id: "ABC-463", url: "https://example.test/ABC-463" };
 
+function renderedText(tree: unknown): string {
+  if (typeof tree === "string" || typeof tree === "number") return String(tree);
+  if (!tree || typeof tree !== "object") return "";
+  const node = tree as { children?: unknown; props?: { children?: unknown } };
+  const children = node.children ?? node.props?.children ?? [];
+  return (Array.isArray(children) ? children.flat(Infinity) : [children]).map(renderedText).join("");
+}
+
+// Use the same visible label and Show button that the user uses to select a row.
+async function bandRow(band: Mounted, label: string, otherLabel?: string): Promise<string> {
+  const row = walk(await band.drawn()).reverse().find(node => {
+    const text = renderedText(node);
+    return text.includes(label) && (otherLabel === undefined || !text.includes(otherLabel)) &&
+      walk(node).some(b => b.type === "Button" && b.props?.label === "Show");
+  });
+  expect(row).toBeDefined();
+  return renderedText(row);
+}
+
 for (const surface of SURFACES) {
-  test(`TEST-1321 ${surface} band draws one line per session: ticket-first labels, counts and the last column`, async ($, on) => {
-    const h = machine(on), records = seedFamily(h, 2);
+  test(`[REQ-1142] TEST-1321 ${surface} band draws family counts and puts the child’s reason on the manager’s row`, async ($, on) => {
+    const h = machine(on, { selfId: "triage01" }), records = seedFamily(h, 2);
+    h.alias("triage01", TRIAGE);
     const triage = records.find(r => r.key === TRIAGE)!;
     const manager = records.find(r => r.key === MANAGER)!;
     const child = records.find(r => r.key === CHILD)!;
@@ -22,16 +42,32 @@ for (const surface of SURFACES) {
     h.native(ledChild, "idle");
     h.seed({ ...second, deps: [{ kind: "session", ref: triage.key, note: "plan", since: NOW - 1000, doneAt: null }] });
     await start($, h, surface);
-    const band = await mountBand($, surface);
+    const band = await mountBand($, surface, bandProps(200));
     const text = await textOf(band);
     expect(text).toContain("orchestrator · 4 sessions · 1 needs you · 1 waiting");
     expect(text).toContain("ABC-463 auth-config");
     expect(text).toContain("⚠");
-    expect(text).toContain("? Approve the schema change");
+    const managerRow = await bandRow(band, "api-manager");
+    const childRow = await bandRow(band, "ABC-463 auth-config", "api-manager");
+    expect(managerRow).toContain(" needs you ");
+    expect(managerRow).toContain("? ABC-463 auth-config-dir-key: Approve the schema change");
+    expect(managerRow).not.toContain("Panel mockup");
+    expect(childRow).toContain(" blocked ");
+    expect(childRow).not.toContain(" needs you ");
+    expect(childRow).toContain("Approve the schema change");
     expect(text).toContain("⇠ triage (plan)");
-    expect(text).toContain("▶ Panel mockup");
     // the ticket-led row carries no separate ticket cell
     expect(text.split("\n").filter(l => l.trim() === "ABC-463")).toEqual([]);
+  });
+
+  test(`[REQ-1142] ${surface} the band shows the current step on a manager row with no need`, async ($, on) => {
+    const h = machine(on, { selfId: "triage01" }), records = seedFamily(h);
+    h.alias("triage01", TRIAGE);
+    const manager = records.find(r => r.key === MANAGER)!;
+    h.seed({ ...manager, tasks: [{ n: 1, step: "Panel mockup", who: "this session", state: "In progress" }] });
+    await start($, h, surface);
+    const band = await mountBand($, surface, bandProps(200));
+    expect(await bandRow(band, "api-manager")).toContain("▶ Panel mockup");
   });
 
   test(`TEST-1322 ${surface} the session view groups tasks, wraps steps and lists the family both ways`, async ($, on) => {
@@ -63,8 +99,9 @@ for (const surface of SURFACES) {
     expect(lines.slice(from, to).join(" ")).not.toContain("…");
   });
 
-  test(`TEST-1325 ${surface} a row that needs the user reads needs you on its badge; one waiting on another session draws ◷`, async ($, on) => {
-    const h = machine(on), records = seedFamily(h, 2);
+  test(`[REQ-1142] TEST-1325 ${surface} the manager needs you, the child is blocked in both views, and a waiting sibling draws ◷`, async ($, on) => {
+    const h = machine(on, { selfId: "triage01" }), records = seedFamily(h, 2);
+    h.alias("triage01", TRIAGE);
     const triage = records.find(r => r.key === TRIAGE)!;
     const child = records.find(r => r.key === CHILD)!;
     const second = records.find(r => r.key !== TRIAGE && r.key !== MANAGER && r.key !== CHILD)!;
@@ -73,16 +110,20 @@ for (const surface of SURFACES) {
     await start($, h, surface);
     const band = await mountBand($, surface);
     const texts = (await band.findAll({ type: "Text" })).map(t => t.text);
-    expect(texts).toContain(" needs you ");
-    expect(texts).not.toContain(" blocked ");
+    const managerRow = await bandRow(band, "api-manager");
+    const childRow = await bandRow(band, "child-01");
+    expect(managerRow).toContain(" needs you ");
+    expect(managerRow).toContain("child-01: Approve");
+    expect(childRow).toContain(" blocked ");
+    expect(childRow).not.toContain(" needs you ");
     expect(texts.map(t => t.trim())).toContain("◷");
     expect(texts.map(t => t.trim())).not.toContain("◆");
     await pressRow(band, "child-01", "Show");
     await h.clock.settle();
     const pane = await mountPane($, surface);
     const paneTexts = (await pane.findAll({ type: "Text" })).map(t => t.text);
-    expect(paneTexts).toContain(" needs you ");
-    expect(paneTexts).not.toContain(" blocked ");
+    expect(paneTexts).toContain(" blocked ");
+    expect(paneTexts).not.toContain(" needs you ");
   });
 
   test(`TEST-1323 ${surface} a refused ps says why in the header, in the error tone`, async ($, on) => {

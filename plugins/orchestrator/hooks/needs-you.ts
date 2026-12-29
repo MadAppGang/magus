@@ -2,7 +2,8 @@
 // UserPromptSubmit hook: gives a session its start brief when the SessionStart
 // hook did not, binding a session with a launch claim that has no record yet
 // first, and, while the session's record is blocked, tells it on every
-// prompt that its panel row shows "needs you", with the reason it recorded and
+// prompt that its panel row shows "needs you" (a child's: blocked, with its
+// manager), with the reason it recorded and
 // the command that clears the mark once the user has answered.
 //
 // The brief is given when briefs/<key>.json is missing or names another session:

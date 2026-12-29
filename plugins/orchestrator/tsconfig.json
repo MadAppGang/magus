@@ -19,6 +19,7 @@
     "hooks/needs-you.ts",
     "hooks/session-record.ts",
     "hooks/tracker-ids.ts",
+    "hooks/user-answer.ts",
     "hooks/status/domain.ts",
     "hooks/status/model.ts",
     "hooks/status/layout.ts",

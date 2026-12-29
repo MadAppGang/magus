@@ -13,7 +13,7 @@ test('REQ-1: the legend explains activity, attention, completion and unreadable 
     const line = PANEL_LEGEND.split('\n').find(l => l.startsWith('- ' + state + ':'));
     expect(line).toContain(explanation);
   }
-  expect(PANEL_LEGEND).toContain('unless they hold a shared environment or are blocked');
+  expect(PANEL_LEGEND).not.toContain('or are blocked');
 });
 
 test('REQ-2: a blocked start identifies the row and tells the session how to answer and unblock', () => {
@@ -50,4 +50,15 @@ for (const event of ['SessionStart', 'UserPromptSubmit'] as const) test('REQ-2: 
   const line = hookContext(event, text).trimEnd();
   expect(line.split('\n')).toHaveLength(1);
   expect(JSON.parse(line)).toEqual({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
+});
+
+test('[REQ-1111] a blocked child points to its manager, while a blocked manager still needs the user', () => {
+  const manager = { ...blocked('choose a window'), ticket: null, name: 'api-manager' };
+  const child = { ...manager, role: 'child' as const, name: 'api-child' };
+  const brief = sessionStartBrief(child, NOW, command);
+  const rowLine = "This session's row now: blocked, with its manager";
+  expect(brief).toContain(rowLine);
+  expect(brief.slice(0, brief.indexOf(rowLine))).toContain(child.name);
+  expect(brief).toContain('choose a window');
+  expect(sessionStartBrief(manager, NOW, command)).toContain('needs you since');
 });

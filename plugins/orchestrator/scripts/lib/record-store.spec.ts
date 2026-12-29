@@ -1,16 +1,17 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync, existsSync, utimesSync, rmSync, openSync, closeSync, fstatSync, statSync, mkdirSync, readdirSync, symlinkSync, chmodSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, utimesSync, rmSync, openSync, closeSync, fstatSync, statSync, mkdirSync, readdirSync, renameSync, symlinkSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
-  readRecord, readIdentity, readProgress, ownedKey, aliasKey, writableKey, readClaim,
+  readRecord, readIdentity, readProgress, notesPath, updateNotes, updateNotesLocked, updateTasks, ownedKey, aliasKey, writableKey, readClaim,
   moveRecord, moveRegistryEntry, notePluginRoot, pluginRootPath, recordedPlace,
-  bindSession, updateProgress, writeClaim, fillTicket, prune, ownPid, identityLive,
+  bindSession, updateProgress, progressPath, writeClaim, fillTicket, prune, ownPid, identityLive,
   claudeConfigDirOf, pruneNow, liveHolders, takeHold, holdLockPath, identityLiveIn, productOf, type BindInput,
   withLock, updateJson, updateJsonLocked, LockBusy, DamagedFile, HOOK_LOCK_WAIT_MS, CLI_LOCK_WAIT_MS, BIND_LOCK_WAIT_MS,
 } from "./record-store";
 import { spawnWriter, storePrelude, waitForMarker, whileLockHeld } from "./lock-process-testdata";
 import { until } from "./child-process-testdata";
+import { repairCommand } from "./testdata/repair-command";
 import { panesOf, simTab } from "./testdata/herdr-sim";
 import { followMove } from "./place-record";
 import { parseTrackerIds, trackerIdsPath, readTrackerIds } from "./tracker-ids";
@@ -225,7 +226,7 @@ describe("store ownership and bind routes [R1.4, R3.4; record-store contract]", 
     expect(readFileSync(progPath(s), "utf8")).toBe(before);
   });
 
-  test("[REQ-4, REQ-8, REQ-16] TEST-607 a live triage refuses a second register, dead takeover keeps key and clears previous progress", async () => {
+  test("[REQ-4, REQ-8, REQ-16] TEST-607 [REQ-1104] live triage refuses takeover; ended triage carries open asks and filed entries", async () => {
     const s = space();
     const init = Bun.spawnSync(["git", "init", "--quiet", "--initial-branch=main", s.root], { env: s.env });
     expect(init.exitCode).toBe(0);
@@ -238,6 +239,11 @@ describe("store ownership and bind routes [R1.4, R3.4; record-store contract]", 
       expect(oldKey).toBe("t-" + createHash("sha256").update(s.root).digest("hex").slice(0, 12));
       expect((await first.run("scripts/orch-state.ts", ["block", "old block"])).code).toBe(0);
       expect((await first.run("scripts/orch-state.ts", ["hold", "old hold"])).code).toBe(0);
+      updateNotes(s.ctx, oldKey, { op: "ask-open", text: "Keep this question?", where: "triage" }, NOW, 0);
+      updateNotes(s.ctx, oldKey, { op: "ask-open", text: "Forget this question?", where: "triage" }, NOW + 1, 0);
+      updateNotes(s.ctx, oldKey, { op: "ask-close", id: "a2", answer: "Yes" }, NOW + 2, 0);
+      updateNotes(s.ctx, oldKey, { op: "filed", job: "Publish", ticket: "DEMO-8", url: null }, NOW + 3, 0);
+      updateNotes(s.ctx, oldKey, { op: "moves", moves: [{ at: NOW + 4, step: "Draft", from: "next", to: "done" }] }, NOW + 4, 0);
       expect((await first.run("scripts/orch-state.ts", ["tasks"], renderTasksTable(taskRows()))).code).toBe(0);
       const denied = await runBun(s, "scripts/orch-state.ts", ["register", "--role", "triage"], "", { CLAUDE_CODE_SESSION_ID: "triage02" });
       expect(denied.code).toBe(1);
@@ -248,6 +254,11 @@ describe("store ownership and bind routes [R1.4, R3.4; record-store contract]", 
     expect(next.code).toBe(0);
     expect(JSON.parse(next.stdout).key).toBe(oldKey);
     expect(readRecord(s.ctx, oldKey)).toMatchObject({ sessionId: "triage02", tasks: [], deps: [], blocked: null, holds: [], rev: 0 });
+    expect(existsSync(progressPath(s.ctx, oldKey))).toBe(false);
+    expect(readRecord(s.ctx, oldKey)).toMatchObject({
+      asks: [{ id: "a1", text: "Keep this question?", closedAt: null }],
+      filed: [{ job: "Publish", ticket: "DEMO-8", url: null }], moves: [], notesUnreadable: false,
+    });
   }, 30_000);
 });
 
@@ -270,7 +281,7 @@ describe("atomic storage and command protocol [R1.4, R1.8; §6 Store]", () => {
       while (!finished) {
         const i = readFileSync(idPath(s), "utf8");
         const text = readFileSync(progPath(s), "utf8");
-        const parsed = parseRecord(i, text);
+        const parsed = parseRecord(i, text, null);
         expect(parsed).not.toBeNull();
         const raw = JSON.parse(text);
         expect(raw.schema).toBe(1);
@@ -411,6 +422,72 @@ describe("atomic storage and command protocol [R1.4, R1.8; §6 Store]", () => {
     expect(existsSync(newTemp)).toBe(true);
     expect(existsSync(oldTemp)).toBe(false);
     expect(readClaim(s.ctx, "l-newclaim1")).not.toBeNull();
+  });
+
+  test("[REQ-1166] prune keeps an old ended record and its notes until its ask is closed", () => {
+    const s = space(), now = Date.now(), then = now - 9 * 86_400_000;
+    s.identity(identity({ pid: null, procStart: null, updatedAt: then }));
+    s.progress(progress({ state: "done", doneAt: then, updatedAt: then }));
+    const ask = updateNotes(s.ctx, MANAGER, { op: "ask-open", text: "Which region?", where: "api-manager" }, then, 0).asks[0]!;
+    const notes = notesPath(s.ctx, MANAGER);
+    const bytes = readFileSync(notes);
+    const run = () => prune(s.ctx, { days: 7, now, live: () => false });
+
+    expect(run().records).not.toContain(MANAGER);
+    expect(existsSync(idPath(s))).toBe(true);
+    expect(existsSync(progPath(s))).toBe(true);
+    expect(readFileSync(notes)).toEqual(bytes);
+
+    updateNotes(s.ctx, MANAGER, { op: "ask-close", id: ask.id, answer: "West" }, then + 1_000, 0);
+    expect(run().records).toContain(MANAGER);
+    expect(existsSync(idPath(s))).toBe(false);
+    expect(existsSync(progPath(s))).toBe(false);
+  });
+
+  test("[REQ-1166] prune keeps unreadable notes and their record but removes an equally old ended record with no ask", () => {
+    const s = space(), now = Date.now(), then = now - 9 * 86_400_000;
+    for (const [key, sessionId] of [[MANAGER, SELF], [CHILD, "ended001"]] as const) {
+      s.identity(identity({ key, sessionId, pid: null, procStart: null, updatedAt: then }));
+      s.progress(progress({ key, state: "done", doneAt: then, updatedAt: then }));
+    }
+    updateNotes(s.ctx, MANAGER, { op: "ask-open", text: "Which region?", where: "api-manager" }, then, 0);
+    const notes = notesPath(s.ctx, MANAGER), damaged = "{invalid notes\n";
+    writeFileSync(notes + ".tmp", damaged);
+    renameSync(notes + ".tmp", notes);
+
+    expect(prune(s.ctx, { days: 7, now, live: () => false }).records).toEqual([CHILD]);
+    expect(existsSync(idPath(s))).toBe(true);
+    expect(existsSync(progPath(s))).toBe(true);
+    expect(readFileSync(notes, "utf8")).toBe(damaged);
+    expect(existsSync(idPath(s, CHILD))).toBe(false);
+  });
+
+  test("[REQ-1167] prune removes board files and stale locks for missing and pruned records, not the kept board", () => {
+    const s = space(), now = Date.now(), then = now - 9 * 86_400_000;
+    const missing = "t-000000000009";
+    for (const [key, sessionId] of [[MANAGER, SELF], [CHILD, "ended001"]] as const) {
+      s.identity(identity({ key, sessionId, pid: null, procStart: null, updatedAt: then }));
+    }
+    const boards = join(s.ctx.stateDir, "boards"), locks = join(s.ctx.stateDir, "locks");
+    mkdirSync(boards);
+    const board = (key: string) => join(boards, key + ".json");
+    const lock = (key: string) => join(locks, "board-" + key);
+    for (const key of [missing, CHILD, MANAGER]) {
+      writeFileSync(board(key), JSON.stringify({ schema: 1, key, mux: "herdr", pane: "w1:p2", witness: "term_2",
+        token: "0123456789abcdef", version: "1.0.0", watcher: null, openedAt: then }));
+    }
+    for (const key of [missing, CHILD]) {
+      mkdirSync(lock(key), { recursive: true });
+      writeFileSync(join(lock(key), "info.json"), JSON.stringify({ pid: 999_999, name: "board-" + key, since: then }));
+    }
+    const kept = readFileSync(board(MANAGER));
+
+    expect(prune(s.ctx, { days: 7, now, live: key => key.key === MANAGER }).records).toEqual([CHILD]);
+    for (const key of [missing, CHILD]) {
+      expect(existsSync(board(key))).toBe(false);
+      expect(existsSync(lock(key))).toBe(false);
+    }
+    expect(readFileSync(board(MANAGER))).toEqual(kept);
   });
 
   test("prune keeps every record on the parent chain of a live session, whatever its age and repo", () => {
@@ -1599,3 +1676,366 @@ test("[REQ-1011] product lookup falls back to cwd when Git exceeds either deadli
     expect(observed.elapsed).toBeLessThan(cap);
   }
 }, 6500);
+
+test("[REQ-1103] rewriting and deleting a progress file leaves every notes list intact", () => {
+  const s = space();
+  s.identity(identity());
+  s.progress(progress({ tasks: taskRows() }));
+  const path = notesPath(s.ctx, MANAGER);
+  expect(path).toBe(join(s.ctx.stateDir, "notes", MANAGER + ".json"));
+  const originalProgress = readFileSync(progPath(s));
+  const ask = { op: "ask-open", text: "Which region?", where: "api-manager" } as const;
+  const move = { at: NOW + 1, step: "Draft", from: "next", to: "done" };
+  const filed = { job: "Publish", ticket: "DEMO-8", url: "https://example.test/DEMO-8" };
+  updateNotes(s.ctx, MANAGER, ask, NOW, 0);
+  updateNotes(s.ctx, MANAGER, { op: "moves", moves: [move] }, NOW + 1, 0);
+  updateNotes(s.ctx, MANAGER, { op: "filed", ...filed }, NOW + 2, 0);
+  expect(readFileSync(progPath(s))).toEqual(originalProgress);
+  const bytes = readFileSync(path);
+  const assertNotes = () => {
+    expect(readRecord(s.ctx, MANAGER)).toMatchObject({
+      asks: [{ id: "a1", text: ask.text, where: ask.where, closedAt: null }],
+      moves: [move], filed: [{ ...filed, at: NOW + 2 }], notesUnreadable: false,
+    });
+    expect(readFileSync(path)).toEqual(bytes);
+  };
+  s.progress(progress({ tasks: [], rev: 2 }));
+  assertNotes();
+  rmSync(progPath(s));
+  assertNotes();
+});
+
+test("[REQ-1210] merged records distinguish damaged and unreadable progress from missing and valid files", () => {
+  const s = space();
+  const owner = identity();
+  const path = progressPath(s.ctx, owner.key);
+  const tasks = taskRows();
+  s.identity(owner);
+
+  expect(existsSync(path)).toBe(false);
+  expect(readRecord(s.ctx, owner.key)).toMatchObject({ key: owner.key, progressUnreadable: false });
+
+  s.progress(progress({ key: owner.key, tasks }));
+  expect(readRecord(s.ctx, owner.key)).toMatchObject({ key: owner.key, tasks, progressUnreadable: false });
+
+  writeFileSync(path + ".tmp", "{");
+  renameSync(path + ".tmp", path);
+  expect(readRecord(s.ctx, owner.key)).toMatchObject({ key: owner.key, progressUnreadable: true });
+
+  // A directory in place of the file makes the read fail even under a privileged runner.
+  renameSync(path, path + ".bad");
+  mkdirSync(path);
+  expect(() => readFileSync(path, "utf8")).toThrow();
+  expect(readRecord(s.ctx, owner.key)).toMatchObject({ key: owner.key, progressUnreadable: true });
+});
+
+test("[REQ-1105] damaged notes are preserved even when the new task table is saved", () => {
+  const s = space();
+  s.identity(identity());
+  const path = notesPath(s.ctx, MANAGER);
+  const op = { op: "ask-open", text: "Where?", where: "api-manager" } as const;
+  updateNotes(s.ctx, MANAGER, op, NOW, 0);
+  expect(readRecord(s.ctx, MANAGER)?.asks[0]?.text).toBe(op.text);
+
+  const damaged = Buffer.from("{damaged\r\n");
+  writeFileSync(path, damaged);
+  expect(() => updateNotes(s.ctx, MANAGER, op, NOW + 1, 0)).toThrow(DamagedFile);
+  expect(readRecord(s.ctx, MANAGER)).toMatchObject({ asks: [], moves: [], filed: [], notesUnreadable: true });
+  s.progress(progress({ tasks: taskRows() }));
+  const tasks = taskRows().map(t => ({ ...t, state: "waiting" }));
+  const result = updateTasks(s.ctx, MANAGER, tasks, NOW + 2, 0);
+  expect(result.progress.tasks).toEqual(tasks);
+  expect(result.notesError).toEqual(expect.any(String));
+  expect(readProgress(s.ctx, MANAGER).tasks).toEqual(tasks);
+  expect(readFileSync(path)).toEqual(damaged);
+});
+
+test("[REQ-1226] the emitted sh repair preserves an earlier notes copy", () => {
+  const s = space();
+  const ctx = { ...s.ctx, stateDir: join(s.root, "team's state") };
+  const sessions = join(ctx.stateDir, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  writeFileSync(join(sessions, MANAGER + ".json"), JSON.stringify(identity({ ticket: null })));
+  const ask = { op: "ask-open", text: "Which region?", where: "api-manager" } as const;
+  const path = notesPath(ctx, MANAGER);
+  const dir = join(path, "..");
+  mkdirSync(dir, { recursive: true });
+
+  const damage = (bytes: Buffer) => {
+    writeFileSync(path + ".tmp", bytes);
+    renameSync(path + ".tmp", path);
+  };
+  const run = () => updateNotes(ctx, MANAGER, ask, NOW, 0);
+
+  const first = Buffer.from("{first damaged copy\r\n");
+  damage(first);
+  let reason: unknown;
+  try { run(); } catch (error) { reason = error; }
+  if (!(reason instanceof DamagedFile)) throw new Error("Expected DamagedFile", { cause: reason });
+  expect(readFileSync(path)).toEqual(first);
+
+  const line = reason.message.match(/\bmv[ \t]+[^\r\n]+/)?.[0];
+  if (!line) throw new Error("No shell repair in: " + reason.message);
+  const sh = () => Bun.spawnSync(["sh", "-c", line], {
+    cwd: s.root, env: { ...s.env, PATH: process.env.PATH ?? s.bin },
+  });
+  const moved = sh();
+  expect(moved.exitCode, moved.stderr.toString()).toBe(0);
+  expect(existsSync(path)).toBe(false);
+  const saved = readdirSync(dir, { withFileTypes: true })
+    .filter(entry => entry.isFile())
+    .map(entry => join(dir, entry.name))
+    .filter(file => readFileSync(file).equals(first));
+  expect(saved).toHaveLength(1);
+
+  const second = Buffer.from("{second damaged copy\n");
+  damage(second);
+  sh();
+  expect(readFileSync(saved[0]!)).toEqual(first);
+  // A collision can leave the source in place or save it under a fresh name.
+  expect(readdirSync(dir, { withFileTypes: true }).some(entry =>
+    entry.isFile() && readFileSync(join(dir, entry.name)).equals(second))).toBe(true);
+
+  rmSync(path, { force: true });
+  expect(run()).toMatchObject({ asks: [{ id: "a1", text: ask.text, closedAt: null }] });
+});
+
+test("[REQ-1106] notes refuse a busy record lock and allow the same write after it is released", async () => {
+  const s = space();
+  s.identity(identity());
+  const op = { op: "ask-open", text: "Where?", where: "api-manager" } as const;
+  const path = notesPath(s.ctx, MANAGER);
+  await whileLockHeld(s, "rec-" + MANAGER, async () => {
+    expect(() => updateNotes(s.ctx, MANAGER, op, NOW, 0)).toThrow(LockBusy);
+    expect(existsSync(path)).toBe(false);
+  });
+  expect(updateNotes(s.ctx, MANAGER, op, NOW, 0).asks).toMatchObject([{ id: "a1", text: op.text }]);
+  expect(readRecord(s.ctx, MANAGER)?.asks).toMatchObject([{ id: "a1", text: op.text }]);
+}, 25_000);
+
+test("[REQ-1106] two processes opening different asks leave two tags and neither write is lost", async () => {
+  const s = space();
+  s.identity(identity());
+  const start = join(s.root, "start-notes");
+  const workers = ["Which plan?", "Which region?"].map((question, index) => {
+    const ready = join(s.root, "notes-ready-" + index);
+    const source = storePrelude(s) + `
+      mark(${JSON.stringify(ready)});
+      wait(${JSON.stringify(start)});
+      const notes = store.updateNotes(ctx, ${JSON.stringify(MANAGER)},
+        {op: "ask-open", text: ${JSON.stringify(question)}, where: "api-manager"}, ${NOW + index}, 5000);
+      console.log(JSON.stringify(notes.asks.find(a => a.text === ${JSON.stringify(question)})));
+    `;
+    return { ready, ...spawnWriter(s, source) };
+  });
+  try {
+    await Promise.all(workers.map(w => waitForMarker(w.ready, 8_000)));
+    writeFileSync(start, "");
+    const results = await Promise.all(workers.map(w => w.result));
+    expect(results.map(r => r.code)).toEqual([0, 0]);
+    const returned = results.map(r => JSON.parse(r.stdout)).sort((a, b) => a.id.localeCompare(b.id));
+    const stored = readRecord(s.ctx, MANAGER)?.asks;
+    expect(stored).toHaveLength(2);
+    expect([...stored!].sort((a, b) => a.id.localeCompare(b.id))).toEqual(returned);
+    expect(returned.map(a => a.id)).toEqual(["a1", "a2"]);
+    expect(returned.map(a => a.text).sort()).toEqual(["Which plan?", "Which region?"]);
+  } finally {
+    await Promise.all(workers.map(w => w.stop()));
+  }
+}, 28_000);
+
+test("[REQ-1106] an already locked notes update succeeds under the caller's record lock", () => {
+  const s = space();
+  s.identity(identity());
+  const op = { op: "ask-open", text: "When?", where: "api-manager" } as const;
+  const result = withLock(s.ctx, "rec-" + MANAGER, 0, () => updateNotesLocked(s.ctx, MANAGER, op, NOW));
+  expect(result.asks).toMatchObject([{ text: op.text, id: "a1" }]);
+  expect(readRecord(s.ctx, MANAGER)?.asks).toEqual(result.asks);
+});
+
+test("[REQ-1105] a filesystem obstruction loses history but does not roll back the task table", () => {
+  const s = space();
+  s.identity(identity());
+  const old = [{ n: 1, step: "Draft", who: "manager", state: "next" }];
+  const next = [{ ...old[0]!, state: "done" }];
+  const obstruction = join(s.ctx.stateDir, "notes");
+  writeFileSync(obstruction, "not a directory");
+  s.progress(progress({ tasks: old }));
+  const result = updateTasks(s.ctx, MANAGER, next, NOW, 0);
+  expect(result.notesError).toEqual(expect.any(String));
+  expect(readProgress(s.ctx, MANAGER).tasks).toEqual(next);
+  expect(readFileSync(obstruction, "utf8")).toBe("not a directory");
+
+  rmSync(obstruction);
+  const resumed = updateTasks(s.ctx, MANAGER, old, NOW + 1, 0);
+  expect(resumed.notesError).toBeNull();
+  expect(readRecord(s.ctx, MANAGER)).toMatchObject({
+    tasks: old, moves: [{ at: NOW + 1, step: "Draft", from: "done", to: "next" }],
+  });
+});
+
+test("[REQ-1113] every notes operation records the identity's name, product and parent", () => {
+  const s = space();
+  const i = ownIdentity(s);
+  const expected = { name: i.name, product: i.product, parent: i.parent };
+  const read = () => JSON.parse(readFileSync(notesPath(s.ctx, MANAGER), "utf8"));
+  for (const op of [
+    { op: "ask-open", text: "Which region?", where: i.name! },
+    { op: "ask-close", id: "a1", answer: "EU" },
+    { op: "moves", moves: [{ at: NOW, step: "Verify", from: "next", to: "done" }] },
+    { op: "filed", job: "Deploy", ticket: "DEMO-3", url: null },
+  ] as const) {
+    // Start each write with a file from before owner information was stored.
+    const path = notesPath(s.ctx, MANAGER);
+    if (existsSync(path)) {
+      const notes = read();
+      delete notes.owner;
+      writeFileSync(path + ".tmp", JSON.stringify(notes));
+      renameSync(path + ".tmp", path);
+    }
+    updateNotes(s.ctx, MANAGER, op.op === "moves" ? { ...op, moves: [...op.moves] } : op, NOW, 0);
+    expect(read().owner).toEqual(expected);
+  }
+  expect(read()).toMatchObject({
+    nextAsk: 2, asks: [{ id: "a1", answer: "EU" }],
+    moves: [{ step: "Verify" }], filed: [{ ticket: "DEMO-3" }],
+  });
+});
+
+test("[REQ-1116] prune keeps every notes, board and progress file when sessions cannot be listed", async () => {
+  const s = space(), sessions = join(s.ctx.stateDir, "sessions");
+  const keys = [MANAGER, CHILD];
+  const paths = keys.flatMap(key => [
+    notesPath(s.ctx, key), progPath(s, key), join(s.ctx.stateDir, "boards", key + ".json"),
+  ]);
+  mkdirSync(join(s.ctx.stateDir, "boards"), { recursive: true });
+  mkdirSync(join(s.ctx.stateDir, "notes"), { recursive: true });
+  for (const key of keys) {
+    const at = NOW - 10 * 86_400_000;
+    writeFileSync(notesPath(s.ctx, key), JSON.stringify({
+      schema: 1, key, rev: 0, updatedAt: at, owner: null, nextAsk: 1, asks: [], moves: [], filed: [],
+    }));
+    s.progress(progress({ key, updatedAt: at }));
+    writeFileSync(join(s.ctx.stateDir, "boards", key + ".json"), JSON.stringify({
+      schema: 1, key, mux: "herdr", pane: "w1:p2", witness: "term_2",
+      token: "0123456789abcdef", version: "1.0.0", watcher: null, openedAt: at,
+    }));
+  }
+  const saved = paths.map(path => readFileSync(path));
+  const run = () => prune(s.ctx, { days: 7, now: NOW, live: () => false });
+  renameSync(sessions, sessions + "-saved");
+  writeFileSync(sessions, "Not a directory");
+  const unknown = await runBun(s, "scripts/orch-state.ts", ["prune"]);
+  expect(paths.map(path => readFileSync(path))).toEqual(saved);
+  expect(unknown.stdout + unknown.stderr).toContain("sessions");
+
+  rmSync(sessions);
+  renameSync(sessions + "-saved", sessions);
+  run();
+  expect(paths.filter(path => existsSync(path))).toEqual([]);
+});
+
+for (const failure of ["cannot read", "cannot parse"] as const) {
+  test(`[REQ-1116, REQ-1175] prune reports a kept identity it ${failure} and removes notes for a missing identity`, () => {
+    const s = space();
+    s.identity(identity({ pid: null, procStart: null }));
+    const path = idPath(s);
+    const damaged = "{invalid identity";
+    if (failure === "cannot parse") {
+      writeFileSync(path + ".tmp", damaged);
+      renameSync(path + ".tmp", path);
+    } else {
+      // A symlink loop denies reads even when the test runner is root.
+      rmSync(path);
+      symlinkSync(path, path);
+      expect(() => readFileSync(path)).toThrow(/ELOOP/);
+    }
+
+    const kept = notesPath(s.ctx, MANAGER), orphan = notesPath(s.ctx, CHILD);
+    mkdirSync(join(s.ctx.stateDir, "notes"), { recursive: true });
+    for (const [key, file] of [[MANAGER, kept], [CHILD, orphan]] as const) {
+      writeFileSync(file, JSON.stringify({
+        schema: 1, key, rev: 0, updatedAt: NOW, owner: null, nextAsk: 1, asks: [], moves: [], filed: [],
+      }));
+    }
+    const bytes = readFileSync(kept);
+
+    const reports: { key: string; identity: OrchestratorIdentity | null }[] = [];
+    const result = prune(s.ctx, {
+      days: 7, now: NOW, live: () => false,
+      kept: ({ key, identity }) => reports.push({ key, identity }),
+    });
+    expect(reports).toEqual([{ key: MANAGER, identity: null }]);
+    expect(result.records).not.toContain(MANAGER);
+    expect(readFileSync(kept)).toEqual(bytes);
+    if (failure === "cannot parse") expect(readFileSync(path, "utf8")).toBe(damaged);
+    else expect(() => readFileSync(path)).toThrow(/ELOOP/);
+    expect(existsSync(orphan)).toBe(false);
+  });
+}
+
+test("[REQ-1240] prune keeps the sidecars of a repaired record but clears those without a copy", () => {
+  const s = space();
+  const original = idPath(s);
+  const damaged = Buffer.from("{damaged identity\r\n");
+  writeFileSync(original + ".tmp", damaged);
+  renameSync(original + ".tmp", original);
+
+  const sidecars = (key: string) => {
+    const dir = s.ctx.stateDir;
+    return [
+      [progressPath(s.ctx, key), progress({ key })],
+      [notesPath(s.ctx, key), {
+        schema: 1, key, rev: 0, updatedAt: NOW, owner: null, nextAsk: 1, asks: [], moves: [], filed: [],
+      }],
+      [trackerIdsPath(s.ctx, key), { schema: 1, key, servers: {} }],
+      [join(dir, "boards", key + ".json"), {
+        schema: 1, key, mux: "herdr", pane: "w1:p1", witness: "term_1",
+        token: "0123456789abcdef", version: "1.0.0", watcher: null, openedAt: NOW,
+      }],
+      [join(dir, "panes", key + ".json"), {
+        schema: 1, manager: key, mux: "herdr", main: "w1:p1", mainTerminal: "term_1", children: [], ended: [],
+      }],
+    ] as const;
+  };
+  const seed = (key: string) => sidecars(key).map(([path, value]) => {
+    mkdirSync(join(path, ".."), { recursive: true });
+    const bytes = Buffer.from(JSON.stringify(value));
+    writeFileSync(path, bytes);
+    return { path, bytes };
+  });
+  const protectedFiles = seed(MANAGER);
+  const pruneReports = () => {
+    const reports: { key: string; why: string }[] = [];
+    prune(s.ctx, {
+      days: 7, now: NOW + 8 * 24 * 3600_000, live: () => false,
+      kept: ({ key }, why) => reports.push({ key, why }),
+    });
+    return reports;
+  };
+  const damagedReports = pruneReports();
+  expect(damagedReports.map(({ key }) => key)).toEqual([MANAGER]);
+  const repair = repairCommand(damagedReports[0]!.why);
+  const moved = Bun.spawnSync(["sh", "-c", repair], {
+    cwd: s.root, env: { ...s.env, PATH: [s.bin, process.env.PATH].filter(Boolean).join(":") },
+  });
+  expect(moved.exitCode, moved.stderr.toString()).toBe(0);
+  expect(existsSync(original)).toBe(false);
+
+  const sessions = join(original, "..");
+  const copies = readdirSync(sessions, { withFileTypes: true })
+    .filter(entry => entry.isFile() && readFileSync(join(sessions, entry.name)).equals(damaged))
+    .map(entry => entry.name);
+  expect(copies).toHaveLength(1);
+  const copy = copies[0]!;
+  const controlFiles = seed(CHILD);
+  expect(existsSync(idPath(s, CHILD))).toBe(false);
+
+  const reports = pruneReports();
+
+  expect(reports.map(({ key }) => key)).toEqual([MANAGER]);
+  expect(reports[0]!.why).toContain(copy);
+  expect(readFileSync(join(sessions, copy))).toEqual(damaged);
+  for (const { path, bytes } of protectedFiles) expect(readFileSync(path)).toEqual(bytes);
+  for (const { path } of controlFiles) expect(existsSync(path)).toBe(false);
+});

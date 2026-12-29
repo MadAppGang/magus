@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, renameSync, rmSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { managerSpace, type ManagerSpace, mutateSim, json } from "./child-process-testdata";
-import { runBun, psTable } from "./process-testdata";
+import { collect, psTable, sandbox, script, spawnEval } from "./process-testdata";
 import { simTab, simRunner } from "./testdata/herdr-sim";
 import { readIdentity } from "./record-store";
 import { MANAGER, SELF } from "../../tests/testdata";
@@ -53,6 +53,34 @@ test("tmux read argv is unchanged", () => {
   expect(io.read("%5", { lines: 200, source: "visible" })).toEqual({ ok: true, text: "tmux screen" });
   expect(calls).toEqual([["capture-pane", "-p", "-J", "-t", "%5", "-S", "-200"], ["capture-pane", "-p", "-t", "%5"]]);
 });
+for (const side of ["down", "right"] as const) {
+  test("[REQ-1165] herdr splits " + side + " without focus and gives the new pane 28 percent", () => {
+    const state = simTab(["w1:p1"]);
+    const run = simRunner(state), dir = join(import.meta.dir, "testdata");
+    const result = paneIO("herdr", { herdr: run }).split("w1:p1", { dir, side, share: 0.28 });
+    expect(result).toMatchObject({ ok: true, pane: "w1:p2", witness: "term_2" });
+    expect(state.tabs[0]?.focused).toBe("w1:p1");
+    expect(state.tabs[0]?.tree).toMatchObject({ direction: side, ratio: 0.72, second: { pane: { id: "w1:p2", cwd: dir } } });
+  });
+
+  test("[REQ-1165] tmux splits " + side + " without focus and gives the new pane 28 percent", () => {
+    const calls: string[][] = [], dir = join(import.meta.dir, "testdata");
+    const io = paneIO("tmux", { tmux: argv => {
+      calls.push([...argv]);
+      if (argv[0] === "split-window" || argv[0] === "splitw" || argv[0] === "display-message" || argv[0] === "display") {
+        const format = argv.find(a => a.includes("#{"));
+        return { ok: true, out: format?.replaceAll("#{pane_id}", "%8").replaceAll("#{pane_pid}", "740") ?? "" };
+      }
+      return { ok: false, out: "unexpected command" };
+    } });
+    expect(io.split("%5", { dir, side, share: 0.28 })).toEqual({ ok: true, pane: "%8", witness: "%8:740" });
+    const split = calls.find(a => a[0] === "split-window" || a[0] === "splitw")!;
+    for (const [flag, value] of [["-t", "%5"], ["-c", dir], ["-l", "28%"]]) expect(split[split.indexOf(flag!) + 1]).toBe(value);
+    expect(split).toContain("-d");
+    expect(split).toContain(side === "down" ? "-v" : "-h");
+    expect(split).not.toContain(side === "down" ? "-h" : "-v");
+  });
+}
 const contexts: ManagerSpace[] = [];
 const space = async () => { const c = await managerSpace(); contexts.push(c); return c; };
 afterEach(async () => { for (const c of contexts.splice(0)) await c.cleanup(); });
@@ -123,3 +151,98 @@ test("[REQ-1004] tmux rename updates the owning window and leaves the other wind
   expect(io.rename("%8", "new title")).toEqual({ ok: true });
   expect([...labels]).toEqual([["@4", "new title"], ["@5", "other"]]);
 });
+
+test("[REQ-1157] herdr family omits the board but keeps ordinary siblings in split order", () => {
+  const state = simTab(["w1:p1", "w1:p2", "w1:p3"]);
+  const io = paneIO("herdr", { herdr: simRunner(state) });
+  const live = io.livePanes();
+  expect(live.ok).toBe(true);
+  if (!live.ok) throw new Error(live.error);
+  expect(io.family("w1:p1", live.panes)).toMatchObject({ ok: true, order: ["w1:p1", "w1:p2", "w1:p3"] });
+  const family = io.family("w1:p1", live.panes, new Set(["w1:p2"]));
+  expect(family).toMatchObject({ ok: true, order: ["w1:p1", "w1:p3"] });
+  if (!family.ok) throw new Error(family.error);
+  expect(family.slots.has("w1:p2")).toBe(false);
+});
+
+const foregroundCases = [
+  { label: "the pane's interactive shell with flags", command: "bash -i", own: true, expected: true },
+  { label: "bash running a script as the pane process", command: "bash maintenance.sh", own: true, expected: false },
+  { label: "a foreground child running a bash script", command: "bash maintenance.sh", expected: false },
+  { label: "bash running a command with -c", command: "bash -c 'sleep 90'", own: true, expected: false },
+  { label: "a bare dash is not an interactive flag", command: "bash -", own: true, expected: false },
+  { label: "a bare double dash is not an interactive flag", command: "bash --", own: true, expected: false },
+  { label: "a dash-prefixed script after the option terminator", command: "bash -- -job", own: true, expected: false },
+  { label: "an interactive shell started by the first shell", command: "fish -i", expected: true },
+  { label: "the descendant has the pane shell's argv", command: "bash -i", expected: null },
+  { label: "argv matches the grandparent but not the immediate parent", command: "bash -i", middle: "zsh -i", expected: null },
+  { label: "argv matches the immediate parent but not the pane", command: "fish -i", middle: "fish -i", expected: null },
+  { label: "same executable but different flags from its ancestor", command: "bash -il", expected: true },
+  { label: "an interactive shell outside the pane's ancestry", command: "fish -i", unrelated: true, expected: false },
+  { label: "an unreadable foreground", command: null, expected: null },
+] as const;
+
+for (const mux of ["tmux", "herdr"] as const) {
+  test("[REQ-1190, REQ-1220] " + mux + " distinguishes shell prompts, commands, ancestry and unreadable panes", async () => {
+    const s = sandbox();
+    try {
+      const ps = join(s.bin, "ps");
+      rmSync(ps);
+      writeFileSync(ps, "#!" + process.execPath + " --no-env-file\n" + `
+const args = process.argv.slice(2);
+const { pane, foreground, rows } = JSON.parse(process.env.QA_PROCESS_TREE);
+if (!rows) process.exit(1);
+const fields = args.flatMap((arg, i) =>
+  /^-[a-zA-Z]*o$/.test(arg) ? (args[i + 1] ?? "").split(/[ ,]+/) : []).filter(Boolean);
+const index = args.findIndex(arg => arg === "-p" || arg === "--pid");
+const pids = index === -1 ? Object.keys(rows).map(Number) : args[index + 1].trim().split(/[, ]+/).map(Number);
+if (fields.length === 0) process.exit(1);
+for (const pid of pids) {
+  if (!rows[pid]) continue;
+  const { command, parent } = rows[pid];
+  const name = command.split(" ")[0];
+  const row = { pid, ppid: parent, pgid: pid, tpgid: foreground, tty: "pts/4", tt: "pts/4",
+    stat: pid === foreground ? "S+" : "S", state: "S", comm: name, ucomm: name, args: command, command };
+  console.log(fields.map(field => row[field.split("=")[0]] ?? "").join(" "));
+}
+`, { mode: 0o755 });
+
+      for (const scenario of foregroundCases) {
+        const pane = 73001;
+        const middle = pane + 2;
+        const foreground = "own" in scenario ? pane : pane + 1;
+        const rows = scenario.command === null ? null : {
+          [pane]: { command: "bash -i", parent: 1 },
+          ...("middle" in scenario ? { [middle]: { command: scenario.middle, parent: pane } } : {}),
+          [foreground]: { command: scenario.command,
+            parent: foreground === pane || "unrelated" in scenario ? 1 : "middle" in scenario ? middle : pane },
+        };
+        const result = await collect(spawnEval(s, `
+          import { paneIO } from ${JSON.stringify(script("scripts/lib/mux/io.ts"))};
+          const { pane, foreground, rows } = JSON.parse(process.env.QA_PROCESS_TREE);
+          const mux = process.env.QA_MUX;
+          const id = mux === "tmux" ? "%4" : "w1:p1";
+          const args = rows?.[foreground].command.split(" ");
+          const fields = { pane_id: id, pane_pid: pane, pane_current_command: args?.[0] ?? "bash", pane_tty: "/dev/pts/4" };
+          const tmux = argv => {
+            const format = argv.find(arg => arg.includes("#{")) ?? "";
+            return { ok: true, out: format.replace(/#{(\\w+)}/g, (_, name) => fields[name] ?? "") };
+          };
+          const herdr = argv => {
+            const ok = rows !== null && argv[0] === "pane" && argv[1] === "process-info" && argv.includes(id);
+            const name = args?.[0];
+            const json = ok ? { result: { process_info: {
+              pane_id: id, shell_pid: pane, foreground_process_group_id: foreground,
+              foreground_processes: [{ pid: foreground, argv0: name, name, argv: args }],
+            } } } : { error: { code: "sim_failure", message: "process-info unavailable" } };
+            return { ok, exitCode: ok ? 0 : 1, stdout: ok ? JSON.stringify(json) : "",
+              stderr: ok ? "" : JSON.stringify(json), timedOut: false, json, errorCode: ok ? null : "sim_failure" };
+          };
+          console.log(JSON.stringify(paneIO(mux, { tmux, herdr }).shellForeground(id)));
+        `, { QA_MUX: mux, QA_PROCESS_TREE: JSON.stringify({ pane, foreground, rows }) }), "");
+        expect(result.code, scenario.label + ": " + result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout), scenario.label).toBe(scenario.expected);
+      }
+    } finally { s.cleanup(); }
+  }, 120_000);
+}

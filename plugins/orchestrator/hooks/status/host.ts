@@ -36,8 +36,8 @@ export type Host = {
   now(): Promise<number>
   after(ms: number, fn: () => void): Timer
   env(): Promise<OrchestratorEnv>
-  /** a directory's entries with their size and modification time; [] when missing or refused */
-  list(dir: string): Promise<readonly { name: string; mtimeMs: number; size: number }[]>
+  /** a directory's entries with their size and modification time; [] when it does not exist, null when it could not be listed */
+  list(dir: string): Promise<readonly { name: string; mtimeMs: number; size: number }[] | null>
   /** a path's modification time in ms; null when missing or refused */
   mtime(path: string): Promise<number | null>
   /** a file's text; null when missing or refused */
@@ -84,7 +84,7 @@ export function capped<T>(fn: (v: T) => T): (v: T) => T {
 
 export const CLOSED_SHOW: OrchestratorShowState = { open: false, key: null, page: 0 }
 export const EMPTY_SCREEN: OrchestratorScreenState = { key: null, lines: [], at: 0, error: null, misses: 0 }
-export const EMPTY_ROWS: OrchestratorRowsState = { at: 0, selfKey: null, rows: [], unreadable: null }
+export const EMPTY_ROWS: OrchestratorRowsState = { at: 0, selfKey: null, rows: [], unreadable: null, versionNote: null }
 
 /** An error's message, short, for a toast or the debug log. */
 export function messageOf(err: unknown): string {

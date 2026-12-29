@@ -12,6 +12,8 @@
 // - When the process list or the open working directories cannot be read, or
 //   their output does not list this process, no worktree is removed; when the
 //   process list cannot be trusted, no record is.
+// - A session whose notes hold an open question, or cannot be read, keeps its
+//   worktree and its record: the question would vanish with them.
 // - Worktree paths are compared as real paths on both sides, so a symlinked
 //   `.claude` or `.claude/worktrees` never makes a checkout look gone.
 // - Right before a removal, under the checkout's start lock, every fact the
@@ -62,6 +64,9 @@ import {
   identityLiveIn,
   identityPath,
   listIdentities,
+  notesPath,
+  openNotesReason,
+  presenceOf,
   panesLock,
   progressPath,
   prune,
@@ -216,12 +221,13 @@ function errText(err: unknown): string {
 
 /**
  * Removes a record whole, only while it is still the one the caller read:
- * identity, progress, tracker ids, pane list and every alias naming its key
+ * identity, progress, notes, tracker ids, pane list and every alias naming its key
  * (the current session id and the previous ones).
  *
  * Everything runs under the locks of its pane list (tried once) and of the
  * record (up to 1 s), so no bind, progress write or pane change happens in
- * between. While either is busy, the record is kept: `changed`.
+ * between. While either is busy, the record is kept: `changed`. So is one whose
+ * notes hold an open question or cannot be read.
  *
  * A session on an older version of this plugin writes without the lock, so the
  * identity is still first moved aside (renamed to a `.tmp` name `prune` sweeps
@@ -249,6 +255,8 @@ function removeLocked(ctx: StoreContext, expected: OrchestratorIdentity, isLive:
   if (current === null) return { kind: "changed", why: "its identity file is gone" };
   if (!sameIdentity(current, expected)) return { kind: "changed", why: "it changed during the run" };
   if (isLive(current)) return { kind: "changed", why: "its session is live again" };
+  const open = openNotesReason(ctx, key);
+  if (open !== null) return { kind: "changed", why: open };
 
   const path = identityPath(ctx, key);
   const aside = `${path}.${process.pid}.removing.tmp`;
@@ -280,6 +288,7 @@ function removeLocked(ctx: StoreContext, expected: OrchestratorIdentity, isLive:
   };
   const aliases = aliasesOf(ctx, key).filter((id) => removeAlias(ctx, id, key, (err) => failed.push(`${aliasPath(ctx, id)}: ${errText(err)}`)));
   unlink(progressPath(ctx, key));
+  unlink(notesPath(ctx, key));
   unlink(trackerIdsPath(ctx, key));
   const panes = unlink(join(ctx.stateDir, "panes", `${key}.json`));
   unlink(aside);
@@ -518,6 +527,11 @@ class Run {
         this.add("KEPT", "record", s.identity.key, `${label(s.identity)} has ended, but it is on the parent chain of the live session ${descendant}`);
         continue;
       }
+      const open = openNotesReason(this.ctx, s.identity.key);
+      if (open !== null) {
+        this.add("KEPT", "record", s.identity.key, `${label(s.identity)} has ended, but ${open}`);
+        continue;
+      }
       const gone = s.state === "gone";
       const why = `${label(s.identity).slice(s.identity.key.length + 1)}, session ${s.identity.sessionId}: ended (${s.reason}), ${gone ? "worktree gone" : "worktree removed"}`;
       if (this.dryRun) {
@@ -555,7 +569,8 @@ class Run {
    * Runs `prune`, dry in a dry run. A dry run leaves the records it reported
    * above on disk, so prune may report them and their aliases again; an item
    * already reported as removed is not repeated. A record this run reported as
-   * kept or failed stays, whatever its age. Right before a record goes, its
+   * kept or failed stays, whatever its age. One prune itself keeps for its notes
+   * is reported as kept, a triage's among them. Right before a record goes, its
    * liveness is read from a new process list; when that cannot be read, it stays.
    */
   private prune(live: (identity: OrchestratorIdentity) => boolean, keep: (identity: OrchestratorIdentity) => boolean, now: number): void {
@@ -566,7 +581,9 @@ class Run {
       const read = readStarts(this.deps);
       return "error" in read || identityLiveIn(this.ctx, identity, read.starts);
     };
-    for (const item of pruneItems(prune(this.ctx, { days: PRUNE_DAYS, now, live, liveNow, keep: keepHere, dryRun: this.dryRun }))) {
+    const kept = ({ key, identity }: { key: string; identity: OrchestratorIdentity | null }, why: string): void =>
+      this.add("KEPT", "record", key, identity === null ? why : `${label(identity)} has ended, but ${why}`);
+    for (const item of pruneItems(prune(this.ctx, { days: PRUNE_DAYS, now, live, liveNow, keep: keepHere, kept, dryRun: this.dryRun }))) {
       if (reported.has(`${item.kind}\0${item.target}`)) continue;
       this.add(item.action, item.kind, item.target, item.why);
     }
@@ -592,7 +609,7 @@ class Run {
         if (entry !== undefined) {
           root = entry.path;
           state = "present";
-        } else state = existsSync(wt.root) ? "unknown" : "gone";
+        } else state = presenceOf(wt.root).there ? "unknown" : "gone";
       }
     }
     return { identity, record, root, repo, state, reason: endedReason(record, { live: isLive, worktree: state }, now) };
@@ -603,6 +620,14 @@ class Run {
     return listIdentities(this.ctx)
       .filter((identity) => inside(realOr(identity.cwd), root) || inside(identity.cwd, root))
       .map((identity) => this.see(identity, identityLiveIn(this.ctx, identity, starts), now));
+  }
+
+  /** One reason to keep the worktree at `root` for each ended session in it whose notes hold an open question or cannot be read. */
+  private openQuestions(root: string, starts: ReadonlyMap<number, string>, now: number): string[] {
+    return this.sessionsIn(root, starts, now).flatMap((s) => {
+      const open = s.reason === null ? null : openNotesReason(this.ctx, s.identity.key);
+      return open === null ? [] : [`${label(s.identity)} has ended, but ${open}`];
+    });
   }
 
   /**
@@ -698,7 +723,7 @@ class Run {
     const entry = repo?.entries.find((e) => e.path === root);
     if (repo === null || entry === undefined || entry.path === repo.entries[0]?.path) return false;
     const facts = this.inspect(repo, entry, starts, lsof, now);
-    const blockers = removalBlockers(facts);
+    const blockers = [...removalBlockers(facts), ...this.openQuestions(root, starts, now)];
     if (blockers.length > 0) {
       this.add("KEPT", "worktree", root, blockers.join("; "));
       return false;
@@ -759,7 +784,7 @@ class Run {
       }
       const fresh: Repo = { ...repo, entries };
       const facts = this.inspect(fresh, entry, read.starts, lsof, now);
-      const blockers = removalBlockers(facts);
+      const blockers = [...removalBlockers(facts), ...this.openQuestions(root, read.starts, now)];
       if (blockers.length > 0 || facts.merge.proof !== first.merge.proof) {
         this.add("KEPT", "worktree", root, blockers.length > 0 ? blockers.join("; ") : "its merge proof changed during the run");
         return false;

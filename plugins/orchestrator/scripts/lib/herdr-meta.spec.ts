@@ -40,3 +40,11 @@ describe("herdr metadata [R2.1–R2.3; §4.5, final metadata decisions]", () => 
     ]);
   });
 });
+
+test("[REQ-1111] herdr directs a blocked child's needs to its manager", () => {
+  const manager = record({ blocked: { reason: "Choose a region", since: NOW } });
+  const child = { ...manager, role: "child" as const, ticket: null, name: "api-child" };
+  expect(herdrLabels(child)).toContain("blocked=api-child blocked, with its manager");
+  expect(herdrLabels(child)).not.toContain("blocked=api-child needs you");
+  expect(herdrLabels(manager)).toContain("blocked=example/product#7 needs you");
+});

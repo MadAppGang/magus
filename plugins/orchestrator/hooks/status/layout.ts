@@ -8,6 +8,7 @@ import {
   GONE_SCREEN_NOTE,
   NARROW_COLUMNS,
   NEEDS_YOU_GLYPH,
+  NOTES_UNREADABLE,
   NO_TARGET_NOTE,
   OTHER_MUX_NOTE,
   ROLE_BADGE,
@@ -208,13 +209,16 @@ export type DetailTone = 'plain' | 'attention'
 export type Detail = { text: string; tone: DetailTone }
 
 /**
- * The band's last column, first match wins: the row needs the user (`? <reason>`); an open
+ * The band's last column, first match wins: the row needs the user (`? <reason>`); its notes
+ * could not be read; it is a child that stopped for a reason its manager's row carries; an open
  * session dependency (`⇠ <its label> (<note>)`); another open dependency (`⇠ <kind> <ref>`);
  * an active session's step in progress, else its first next step (`▶ <step>`); nothing.
  */
 export function rowDetail(row: OrchestratorRow): Detail {
   if (row.needsYou) return { text: row.waits ? `? ${row.waits}` : '?', tone: 'attention' }
+  if (row.waits === NOTES_UNREADABLE) return { text: row.waits, tone: 'attention' }
   const open = row.deps.filter(d => d.open)
+  if (row.waits && (row.status === 'blocked' || (row.status === 'waiting' && open.length === 0))) return { text: row.waits, tone: 'plain' }
   const session = open.find(d => d.kind === 'session')
   if (session) return { text: `⇠ ${session.label ?? session.ref}${session.note ? ` (${session.note})` : ''}`, tone: 'plain' }
   const other = open[0]
@@ -333,11 +337,12 @@ export function pickRows(rows: readonly OrchestratorRow[], room: number): Orches
 /**
  * The header: `orchestrator · <n> sessions`, then `<k> need(s) you`, `<k> waiting` (waiting on
  * something other than the user) and `<k> done`, each only above zero. While states are
- * unreadable it names why instead of the counts, which would all read unknown.
+ * unreadable it names why instead of the counts, which would all read unknown. `note` comes
+ * last: a newer version of the plugin is installed.
  */
-export function bandHeader(rows: readonly OrchestratorRow[], unreadable: string | null): string {
+export function bandHeader(rows: readonly OrchestratorRow[], unreadable: string | null, note: string | null = null): string {
   const lead = `orchestrator · ${rows.length} ${rows.length === 1 ? 'session' : 'sessions'}`
-  if (unreadable !== null) return `${lead} · ⚠ states unreadable: ${unreadable}`
+  if (unreadable !== null) return [lead, `⚠ states unreadable: ${unreadable}`, note ?? ''].filter(p => p !== '').join(' · ')
   const needYou = rows.filter(r => r.needsYou).length
   const waiting = rows.filter(r => r.status === 'waiting' && !r.needsYou).length
   const done = rows.filter(r => r.status === 'done').length
@@ -345,6 +350,7 @@ export function bandHeader(rows: readonly OrchestratorRow[], unreadable: string 
     needYou > 0 ? `${needYou} need${needYou === 1 ? 's' : ''} you` : '',
     waiting > 0 ? `${waiting} waiting` : '',
     done > 0 ? `${done} done` : '',
+    note ?? '',
   ].filter(p => p !== '')
   return [lead, ...parts].join(' · ')
 }
@@ -363,6 +369,7 @@ export function bandModel(
   panelOpen: boolean,
   now: number,
   unreadable: string | null = null,
+  note: string | null = null,
 ): BandModel | null {
   if (rows.length === 0) return null
   const { shown, folded } = foldFinished(rows, now)
@@ -375,7 +382,7 @@ export function bandModel(
   const moreInHeader = more > 0 && maxRows < 2
   const plan = planCells(drawn.length > 0 ? drawn : shown.map(r => bandRow(r, now)), bodyColumns)
   return {
-    header: bandHeader(shown, unreadable),
+    header: bandHeader(shown, unreadable, note),
     headerTone: unreadable !== null ? 'error' : needYou > 0 ? 'attention' : 'plain',
     needYou,
     panelOpen,

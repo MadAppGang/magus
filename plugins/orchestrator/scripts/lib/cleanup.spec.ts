@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { type CleanupDeps, type CleanupItem, type GitRun, appendCleanupLog, cleanup, cleanupLockPath, freeLock, removeRecord, runCleanup, systemGit, tryLock } from "./cleanup";
 import { CLEANUP_INTERVAL_MS, cleanupLogPath, cleanupStampPath } from "./cleanup-spawn";
-import { type StoreContext, bindSession, prune } from "./record-store";
+import { type StoreContext, bindSession, notesPath, prune, updateNotes } from "./record-store";
 import type { OrchestratorDep } from "./state-core";
 import { runBun, sandbox, type Sandbox } from "./process-testdata";
 import { whileLockHeld } from "./lock-process-testdata";
@@ -192,6 +192,50 @@ describe("cleanup of ended sessions", () => {
     expect(log.filter((l) => l.startsWith("REMOVED alias prev0001:"))).toHaveLength(1);
     expect(log.filter((l) => l.startsWith(`REMOVED panes ${m.key}:`))).toHaveLength(1);
     expect(log.filter((l) => !l.startsWith("REMOVED"))).toEqual([]);
+  });
+
+  test("[REQ-1168] cleanup keeps open asks and damaged notes, then removes the worktree whose ask closes", () => {
+    const w = world();
+    const asking = mergedDone(w, "open-ask", { role: "manager", pid: null, procStart: null });
+    w.git(w.main, "merge", "--ff-only", "origin/main");
+    const damagedTree = addWorktree(w, "damaged-notes");
+    const damagedHead = commit(w, damagedTree, "other-feature.ts", "export const y = 2;\n");
+    land(w, damagedTree);
+    const damaged = {
+      wt: damagedTree, head: damagedHead, branch: "worktree-damaged-notes",
+      ...session(w, damagedTree, { doneAgo: 25 * HOUR, role: "manager", pid: null, procStart: null }),
+    };
+    const then = T - 26 * HOUR;
+    const opened = updateNotes(w.ctx, asking.key, { op: "ask-open", text: "Which region?", where: "name-1" }, then, 0);
+    const ask = opened.asks[0]!;
+    const openPath = notesPath(w.ctx, asking.key), damagedPath = notesPath(w.ctx, damaged.key);
+    const openBytes = readFileSync(openPath);
+    const damagedBytes = "{invalid notes\n";
+    updateNotes(w.ctx, damaged.key, { op: "ask-open", text: "Which plan?", where: "name-2" }, then, 0);
+    writeFileSync(damagedPath + ".tmp", damagedBytes);
+    renameSync(damagedPath + ".tmp", damagedPath);
+
+    expect(run(w).status).toBe("ran");
+    const keptFor = (m: typeof asking) => lines(w).filter(line =>
+      line.startsWith("KEPT ") && (line.includes(m.wt) || line.includes(m.key))).join("\n");
+    expect(keptFor(asking)).toMatch(new RegExp("\\b" + ask.id + "\\b"));
+    expect(keptFor(damaged)).toContain(damagedPath);
+    for (const m of [asking, damaged]) {
+      expect(hasRecord(w, m.key)).toBe(true);
+      expect(existsSync(m.wt)).toBe(true);
+      expect(branchExists(w, m.branch)).toBe(true);
+    }
+    expect(readFileSync(openPath)).toEqual(openBytes);
+    expect(readFileSync(damagedPath, "utf8")).toBe(damagedBytes);
+
+    updateNotes(w.ctx, asking.key, { op: "ask-close", id: ask.id, answer: "West" }, then + 1_000, 0);
+    expect(run(w).status).toBe("ran");
+    expect(hasRecord(w, asking.key)).toBe(false);
+    expect(existsSync(asking.wt)).toBe(false);
+    expect(branchExists(w, asking.branch)).toBe(false);
+    expect(hasRecord(w, damaged.key)).toBe(true);
+    expect(existsSync(damaged.wt)).toBe(true);
+    expect(readFileSync(damagedPath, "utf8")).toBe(damagedBytes);
   });
 
   test("removes a squash-merged worktree and its branch", () => {

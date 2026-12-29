@@ -5,7 +5,7 @@
 
 import { basename, dirname } from "node:path";
 import { scriptCommand } from "./command-form.ts";
-import { type OrchestratorRecord, progressOf } from "./state-core.ts";
+import { CHILD_BLOCKED, type OrchestratorRecord, progressOf } from "./state-core.ts";
 
 /** The legend, one line per state the panel can show. */
 export const PANEL_LEGEND = [
@@ -14,10 +14,11 @@ export const PANEL_LEGEND = [
   "- idle: at rest, with nothing recorded to wait on.",
   "- waiting: on a dependency the session recorded with orch-state dep add.",
   '- needs you: the session ran orch-state block "<reason>", and the row shows that reason; or Claude Code is showing the user a permission or question dialog. Under herdr the sidebar also says needs you whenever herdr sees such a dialog.',
+  "- blocked, or waiting: a child's row, when the child ran orch-state block or shows a dialog. The row of its manager then says needs you, with the child's name and reason.",
   "- done: the session ran orch-state done.",
   "- gone: its process ended. That is not a failure.",
   "- unknown: the panel could not read whether the session runs.",
-  "Rows that are done or gone fold into one closing line after a few minutes, unless they hold a shared environment or are blocked.",
+  "Rows that are done or gone fold into one closing line after a few minutes, unless they hold a shared environment, or are done and still blocked.",
 ].join("\n");
 
 /** Recorded reasons are cut to this many characters before quoting. */
@@ -61,15 +62,16 @@ function subjectOf(record: OrchestratorRecord): string {
   return id !== "" ? id : (name ?? record.key);
 }
 
-type OwnState = { word: "needs you" | "done" | "waiting" | "active"; since: number | null };
+type OwnState = { word: "needs you" | typeof CHILD_BLOCKED | "done" | "waiting" | "active"; since: number | null };
 
 /**
- * The word the session's own row carries, from its record alone: needs you (blocked), done,
- * waiting (an open dependency), else active. The hook runs in the live session, so it cannot
- * be gone; it cannot tell working from idle, which the band shows.
+ * The word the session's own row carries, from its record alone: needs you (blocked; a child
+ * is blocked, with its manager), done, waiting (an open dependency), else active. The hook
+ * runs in the live session, so it cannot be gone; it cannot tell working from idle, which the
+ * band shows.
  */
 function ownState(record: OrchestratorRecord): OwnState {
-  if (record.blocked !== null && record.state !== "done") return { word: "needs you", since: record.blocked.since };
+  if (record.blocked !== null && record.state !== "done") return { word: record.role === "child" ? CHILD_BLOCKED : "needs you", since: record.blocked.since };
   if (record.state === "done") return { word: "done", since: record.doneAt };
   const open = record.deps.find((d) => d.doneAt === null);
   if (open !== undefined) return { word: "waiting", since: open.since };
@@ -97,8 +99,9 @@ function unblockCommand(orchState: string): string {
 
 /**
  * The session's own row as the panel draws it, from its record alone (the hook runs in the
- * live session, so liveness is known): role, subject, the word (`needs you`, `done`,
- * `waiting`, else `active`), since, tasks done/total, open dependencies, holds.
+ * live session, so liveness is known): role, subject, the word (`needs you`, for a child
+ * `blocked, with its manager`; `done`, `waiting`, else `active`), since, tasks done/total,
+ * open dependencies, holds.
  */
 export function ownEntry(record: OrchestratorRecord, now: number): string {
   return `the ${record.role} row ${JSON.stringify(subjectOf(record))} (record ${record.key}): ${rowState(record, now)}`;
@@ -111,9 +114,9 @@ export function sessionStartBrief(record: OrchestratorRecord, now: number, orchS
     PANEL_LEGEND,
     `This session's row now: ${rowState(record, now)}`,
   ];
-  if (ownState(record).word === "needs you" && record.blocked !== null) {
+  if (record.blocked !== null && record.state !== "done") {
     lines.push(
-      `It shows needs you because this session ran orch-state block with the reason: ${quoted(record.blocked.reason)}. When the user asks what you need, answer from that reason. Once it is answered or no longer applies, run: ${unblockCommand(orchState)}`,
+      `It shows ${ownState(record).word} because this session ran orch-state block with the reason: ${quoted(record.blocked.reason)}. When ${record.role === "child" ? "your manager or the user" : "the user"} asks what you need, answer from that reason. Once it is answered or no longer applies, run: ${unblockCommand(orchState)}`,
     );
   }
   return lines.join("\n");
@@ -124,7 +127,7 @@ export function needsYouReminder(record: OrchestratorRecord, now: number, orchSt
   if (record.blocked === null) return null;
   const since = sinceText(record.blocked.since, now);
   const when = since === "" ? "" : ` since ${since}`;
-  return `Orchestrator panel: this session's row shows "needs you"${when}, with the reason this session recorded: ${quoted(record.blocked.reason)}. If this prompt answers it, or it no longer applies, run: ${unblockCommand(orchState)}`;
+  return `Orchestrator panel: this session's row shows "${record.role === "child" ? CHILD_BLOCKED : "needs you"}"${when}, with the reason this session recorded: ${quoted(record.blocked.reason)}. If this prompt answers it, or it no longer applies, run: ${unblockCommand(orchState)}`;
 }
 
 /** `{"hookSpecificOutput":{"hookEventName":event,"additionalContext":text}}` */

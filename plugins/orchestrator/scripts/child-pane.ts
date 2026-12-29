@@ -70,7 +70,9 @@
 // failure is { "error": "<sentence>", … }.
 //
 // Exit codes:
-//   0   done (for open and close, also when the layout was refused or failed with nothing stranded)
+//   0   done (for open and close, also when the layout was refused or failed with nothing stranded).
+//       A layout with status "skipped" moved no pane: the window or tab holds a triage's board (reason
+//       "board"), or a board's file could not be read, so that any pane may be one ("board-unreadable")
 //   1   bad input, a multiplexer error, the registry could not be read or written, a shell never ready,
 //       a claim expired, a registry of the other multiplexer, `wait --until done` under tmux,
 //       prompt: a first prompt with no workflow and no --management-only; a first or a slash prompt over
@@ -113,11 +115,13 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync 
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type Multiplexer, resolveHerdrBin } from "../hooks/lib/mux-core.ts";
+import { boardPanes } from "./lib/board-file.ts";
 import { callerPath } from "./lib/caller-cwd.ts";
 import { MAX_ENDED, type ChildMove, type ChildPaneCommand, type Occupant, type PaneEntry, type PanesFile, type UnboundClock, BIND_SUSPECT_MS, BRIEF_ATTEMPTS, INLINE_PROMPT_LIMIT, childRunDir, tickUnbound, briefPathFor, claimBriefPath, familyOf, inlinePrompt, occupantOf, parseChildPaneArgs, parsePanesFile, reconcile, serializePanesFile } from "./lib/child-pane-core.ts";
 import { type HerdrRunner, failureDetail, herdrRunner } from "./lib/herdr-cli.ts";
 import { type AgentSeen, type Family, type LayoutOutcome, type PaneIO, leftInInput, paneIO } from "./lib/mux/io.ts";
 import { callerPlace, placeDeps } from "./lib/mux/place.ts";
+import { waitForShell } from "./lib/mux/shell.ts";
 import type { LivePanes } from "./lib/pane-layout.ts";
 import { followMove } from "./lib/place-record.ts";
 import { type ReadyState, type RestSample, deliveryPaths, inputHolds, parseDeliveryState, readinessStep, stoppedStage } from "./lib/deliver-core.ts";
@@ -168,11 +172,8 @@ const CHILD_LIMIT = 10;
 const LOCK_WAIT_MS = 120_000;
 const LOCK_POLL_MS = 250;
 const PRINT_LINE_TIMEOUT_MS = 60_000;
-/** How long a new pane's shell may take to draw its prompt; on a loaded machine that is well over 15 s. */
-const SHELL_READY_MS = 45_000;
 /** How long `retype` waits for the shell to be back after Claude Code was told to quit. */
 const SHELL_BACK_MS = 15_000;
-const SHELL_STABLE_MS = 700;
 const SHELL_POLL_MS = 250;
 const SHELL_SETTLE_MS = 1_500;
 const BIND_WAIT_MS = 60_000;
@@ -336,6 +337,8 @@ interface PaneState {
   file: PanesFile;
   children: PaneEntry[];
   gone: PaneEntry[];
+  /** Panes that show a triage's board: neither children nor somebody else's. Null when a board's file could not be read, so that any pane may be one. */
+  boards: ReadonlySet<string> | null;
   /** The children whose pane id is not the one the file on disk has. */
   moves: ChildMove[];
 }
@@ -366,7 +369,16 @@ function readPaneState(s: Session): PaneState {
   const mainWitness = listed.panes.get(s.main);
   if (mainWitness === undefined) throw new CliExit(EXIT_ERROR, `this session's ${s.mux} pane ${s.main} is not live`);
   const { file, live, gone, moves } = reconcile(parsed, listed.panes, s.key, s.main, mainWitness, Date.now(), s.mux);
-  return { live: listed.panes, file, children: live, gone, moves };
+  return { live: listed.panes, file, children: live, gone, moves, boards: boardsIn(s, listed.panes) };
+}
+
+function boardsIn(s: Session, live: LivePanes): PaneState["boards"] {
+  try {
+    return boardPanes(s.ctx, live);
+  } catch (err) {
+    warn(`it could not be read which panes hold a triage's board: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
 }
 
 function writeRegistry(s: Session, file: PanesFile): void {
@@ -426,16 +438,19 @@ function readRecordFile(path: string): string | null {
   }
 }
 
-/** The window or tab holding the manager, with a note on slots that could not be read. */
-function familyNow(s: Session, live: LivePanes): Extract<Family, { ok: true }> {
-  const fam = s.io.family(s.main, live);
+/** The window or tab holding the manager, without the panes in `ignore`, and with a note on slots that could not be read. */
+function familyNow(s: Session, live: LivePanes, ignore: ReadonlySet<string> | null): Extract<Family, { ok: true }> {
+  const fam = s.io.family(s.main, live, ignore ?? undefined);
   if (!fam.ok) throw new CliExit(EXIT_ERROR, fam.error);
   if (fam.slotsNote !== null) warn(fam.slotsNote);
   return fam;
 }
 
-function layOut(s: Session, members: readonly string[], slots: readonly string[]): LayoutOutcome {
-  const outcome = s.io.layout({ layout: "main-columns", main: s.main, members, slots });
+function layOut(s: Session, members: readonly string[], slots: readonly string[], boards: PaneState["boards"]): LayoutOutcome {
+  if (boards === null) {
+    return { status: "skipped", order: [...members], slots: [...slots], foreign: [], restored: [], stranded: [], error: null, reason: "board-unreadable" };
+  }
+  const outcome = s.io.layout({ layout: "main-columns", main: s.main, members, slots, ignore: boards });
   if (outcome.status === "refused") {
     const where = s.mux === "tmux" ? "window" : "tab";
     warn(
@@ -446,12 +461,12 @@ function layOut(s: Session, members: readonly string[], slots: readonly string[]
   return outcome;
 }
 
-function relayout(s: Session, live: LivePanes, children: readonly PaneEntry[]): LayoutOutcome {
-  const fam = s.io.family(s.main, live);
+function relayout(s: Session, state: PaneState, children: readonly PaneEntry[]): LayoutOutcome {
+  const fam = s.io.family(s.main, state.live, state.boards ?? undefined);
   if (!fam.ok) return { status: "failed", order: [], slots: [], foreign: [], restored: [], stranded: [], error: fam.error };
   if (fam.slotsNote !== null) warn(fam.slotsNote);
   const family = familyOf(fam.order, s.main, children, fam.slots);
-  return layOut(s, family.members, family.slots);
+  return layOut(s, family.members, family.slots, state.boards);
 }
 
 // --- what is in a pane --------------------------------------------------------------------
@@ -582,26 +597,6 @@ function confirmWitness(s: Session, entry: PaneEntry): void {
   throw witnessLost(entry.pane);
 }
 
-/** A fresh shell is ready once it runs nothing else and has drawn its prompt: a non-empty screen unchanged for a moment. */
-function waitForShell(s: Session, pane: string): boolean {
-  const deadline = Date.now() + SHELL_READY_MS;
-  let last = "";
-  let stableSince = 0;
-  for (;;) {
-    const read = s.io.read(pane, { lines: 0, source: "visible" });
-    const screen = read.ok ? read.text.trim() : "";
-    const now = Date.now();
-    if (screen !== last) {
-      last = screen;
-      stableSince = now;
-    } else if (screen !== "" && now - stableSince >= SHELL_STABLE_MS && s.io.shellForeground(pane) === true) {
-      return true;
-    }
-    if (now > deadline) return false;
-    Bun.sleepSync(100);
-  }
-}
-
 /**
  * The launcher's stage 2 argv for `entry`, typing `prompt` (none: only wait
  * until Claude Code is up). `lock` is set only at start-up; a prompt comes after
@@ -716,11 +711,11 @@ function open(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "open" }>): Outc
   if (twin !== undefined) throw new CliExit(EXIT_NAME_TAKEN, `a child named ${cmd.name} is already open in ${twin.pane}`, { pane: twin.pane });
 
   const printed = printLine(cmd);
-  const fam = familyNow(s, state.live);
+  const fam = familyNow(s, state.live, state.boards);
   const family = familyOf(fam.order, s.main, state.children, fam.slots);
 
   // Split from the last family pane, so the order of starts stays the pane order.
-  const split = s.io.splitBeside(family.lastFamilyPane, { dir: printed.dir });
+  const split = s.io.split(family.lastFamilyPane, { dir: printed.dir, side: "right", share: 0.5 });
   if (!split.ok) throw new CliExit(EXIT_ERROR, split.error);
   const { pane, witness } = split;
 
@@ -733,7 +728,7 @@ function open(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "open" }>): Outc
     throw err;
   }
   recordMoves(s, state.moves);
-  const layout = layOut(s, [...family.members, pane], family.slots);
+  const layout = layOut(s, [...family.members, pane], family.slots, state.boards);
 
   let code = 0;
   let error: string | null = null;
@@ -744,7 +739,7 @@ function open(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "open" }>): Outc
     if (check.reason === "failed") return { code: EXIT_ERROR, error: `${check.detail}; nothing was typed` };
     return { code: EXIT_GONE, error: `${pane} closed or now holds another process; nothing was typed` };
   };
-  const shellReady = waitForShell(s, pane);
+  const shellReady = waitForShell(s.io, pane);
   const lostNow = lost();
   if (lostNow !== null) {
     code = lostNow.code;
@@ -1266,7 +1261,7 @@ function stepOfChild(s: Session, key: string): string | null {
 
 function list(s: Session): Outcome {
   const state = readPaneState(s);
-  const fam = familyNow(s, state.live);
+  const fam = familyNow(s, state.live, state.boards);
   const family = familyOf(fam.order, s.main, state.children, fam.slots);
   const children = state.children.map((entry) => {
     const seen = s.io.agent(entry.pane);
@@ -1326,7 +1321,7 @@ function close(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "close" }>): Ou
   const ended = [...state.file.ended, { pane, name: entry.name, at: Date.now(), how: "closed" as const }].slice(-MAX_ENDED);
   writeRegistry(s, { ...state.file, children, ended });
   recordMoves(s, state.moves.filter((move) => move.key !== entry.claim));
-  const layout = relayout(s, state.live, children);
+  const layout = relayout(s, state, children);
   return { code: layout.stranded.length > 0 ? EXIT_STRANDED : 0, view: { closed: pane, children: children.length, layout } };
 }
 
@@ -1339,14 +1334,19 @@ function layoutCode(outcome: LayoutOutcome): number {
 /**
  * Moves every child that lives in another tab back beside this session, after
  * the last pane of the family, and returns the ones that came. One that will
- * not move stays where it is, with a line on stderr.
+ * not move stays where it is, with a line on stderr. None moves into a tab that
+ * is not laid out: one that holds a board, or may hold one, or a foreign pane.
  */
 function bringBack(s: Session, state: PaneState): PaneEntry[] {
-  if (s.mux !== "herdr") return [];
-  const fam = familyNow(s, state.live);
+  const { boards } = state;
+  if (s.mux !== "herdr" || boards === null) return [];
+  const fam = familyNow(s, state.live, null);
+  if (fam.order.some((pane) => boards.has(pane))) return [];
   const away = state.children.filter((entry) => !fam.order.includes(entry.pane));
   if (away.length === 0 || fam.tab === null) return [];
-  let beside = familyOf(fam.order, s.main, state.children, fam.slots).lastFamilyPane;
+  const family = familyOf(fam.order, s.main, state.children, fam.slots);
+  if (family.foreign.length > 0) return [];
+  let beside = family.lastFamilyPane;
   const back: PaneEntry[] = [];
   for (const entry of away) {
     const moved = s.herdr(["pane", "move", entry.pane, "--tab", fam.tab, "--target-pane", beside, "--split", "right", "--ratio", "0.5", "--no-focus"]);
@@ -1375,7 +1375,7 @@ function layout(s: Session): Outcome {
     const claims = new Set(back.map((entry) => entry.claim));
     recordMoves(s, state.children.filter((entry) => claims.has(entry.claim)).map((entry) => ({ key: entry.claim, from: entry.pane, to: entry.pane })));
   }
-  const outcome = relayout(s, state.live, state.children);
+  const outcome = relayout(s, state, state.children);
   return { code: layoutCode(outcome), view: { ...outcome, children: state.children.length } };
 }
 

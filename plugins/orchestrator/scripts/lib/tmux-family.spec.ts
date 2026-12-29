@@ -157,3 +157,30 @@ describe("tmux family()", () => {
     });
   }, testTimeout);
 });
+
+test("[REQ-1157] tmux family omits an ignored board without hiding ordinary panes or slots", () => {
+  const main = "%41", board = "%42", slot = "%43", ordinary = "%44";
+  const ids = [main, board, slot, ordinary];
+  const io = paneIO("tmux", { tmux: argv => {
+    const verb = argv[0], fmt = argv.find(arg => arg.includes("#{")) ?? "";
+    const render = (id: string) => {
+      const fields: Record<string, string> = {
+        pane_id: id, pane_pid: String(501 + ids.indexOf(id)), pane_index: String(ids.indexOf(id)),
+        pane_active: id === main ? "1" : "0", window_id: "@9", session_id: "$7", window_width: "120", window_height: "40",
+        "@mcp_pane": id === slot ? slot : "", "@mcp_agent": id === slot ? main : "",
+        "@mcp_owner": id === slot ? "agent" : "", "@mcp_session": id === slot ? "test-session" : "",
+        "@mcp_kind": id === slot ? "beside" : "", "@mcp_slot": id === slot ? "1" : "",
+      };
+      return fmt.replace(/#{([^}]+)}/g, (_, name) => fields[name] ?? "");
+    };
+    if (verb === "list-panes") return { ok: true, out: ids.map(render).join("\n") };
+    if (verb === "display" || verb === "display-message") return { ok: true, out: render(main) };
+    return { ok: false, out: "unexpected tmux command" };
+  } });
+  const live = new Map(ids.map((id, i) => [id, id + ":" + (501 + i)]));
+  expect(io.family(main, live)).toMatchObject({ ok: true, order: [main, board, slot, ordinary] });
+  const family = io.family(main, live, new Set([board]));
+  expect(family).toMatchObject({ ok: true, order: [main, slot, ordinary] });
+  if (!family.ok) throw new Error(family.error);
+  expect(family.slots).toEqual(new Set([slot]));
+});

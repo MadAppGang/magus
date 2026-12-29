@@ -1,13 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import {
   isSessionId, isFamilyKey, isRole, isDepKind, triageKey, sessionKey, launchKey,
-  parseIdentity, parseProgress, parseRecord, mergeRecord, parseClaim, emptyProgress,
+  parseIdentity, parseProgress, parseRecord, parseNotes, applyNotes, movesBetween, carryNotes, orphanNotes, orphansFor, mergeRecord, parseClaim, emptyProgress,
   recordFromClaim, rebindIdentity, nextUpdatedAt, applyOp, depKey, parseDepSpec,
   resolveDeps, openDeps, normaliseTicketId, parseTasksTable, renderTasksTable,
   progressOf, parseLstart, sameProcess, psArgv, psAllArgv, parsePsStarts, parseTmuxField,
   holdName, ancestorsOf, familyRoot, familyRootLookup, inScope, parentLookup, type OrchestratorOp,
 } from "./state-core";
 import { identity, progress, record, claim, taskRows, NOW, START, MANAGER, TRIAGE, SELF, PRODUCT } from "../../tests/testdata";
+
+const emptyNotesFields = { asks: [], moves: [], filed: [], notesUnreadable: false };
 
 describe("state files [R1.4, R3.4; §4.1]", () => {
   test("[REQ-2, REQ-4, REQ-8; §4.1] TEST-101 accepts required identity fields and defaults optional malformed fields", () => {
@@ -35,19 +37,23 @@ describe("state files [R1.4, R3.4; §4.1]", () => {
   for (const text of ["", "{", "null", "[]", "7"]) {
     test(`[REQ-2, REQ-4, REQ-8; §4.1] TEST-101 never throws and returns null for malformed identity ${JSON.stringify(text)}`, () => {
       expect(parseIdentity(text)).toBeNull();
-      expect(parseRecord(text, null)).toBeNull();
+      expect(parseRecord(text, null, null)).toBeNull();
       expect(parseClaim(text)).toBeNull();
     });
   }
 
-  test("[REQ-2, REQ-4, REQ-8; §4.1] TEST-102 merges max updatedAt, ignores bad progress and drops bad list items", () => {
+  test("[REQ-2, REQ-4, REQ-8, REQ-1210; §4.1] TEST-102 merges max updatedAt, flags bad progress and drops bad list items", () => {
     const i = identity({ updatedAt: 50 });
     const p = progress({ rev: 3, updatedAt: 80, tasks: taskRows() });
-    expect(parseRecord(JSON.stringify(i), JSON.stringify(p))).toEqual({ ...i, ...p });
+    expect(parseRecord(JSON.stringify(i), JSON.stringify(p), null)).toEqual({
+      ...i, ...p, ...emptyNotesFields, progressUnreadable: false,
+    });
     expect(mergeRecord(i, { ...p, updatedAt: 20 }).updatedAt).toBe(50);
     for (const text of [null, "{", "null", JSON.stringify({ ...p, schema: 2 }), JSON.stringify({ ...p, key: TRIAGE })]) {
       expect(parseProgress(text, MANAGER)).toEqual(emptyProgress(MANAGER));
-      expect(parseRecord(JSON.stringify(i), text)).toEqual({ ...i, ...emptyProgress(MANAGER), updatedAt: 50 });
+      expect(parseRecord(JSON.stringify(i), text, null)).toEqual({
+        ...i, ...emptyProgress(MANAGER), updatedAt: 50, ...emptyNotesFields, progressUnreadable: text !== null,
+      });
     }
     const tasks = taskRows();
     expect(tasks.length).toBeGreaterThan(0);
@@ -326,4 +332,137 @@ describe("hold names", () => {
   test("holdName of a text with nothing before its colon is the whole text", () => {
     expect(holdName(": Something  Else")).toBe(": something else");
   });
+});
+
+test("[REQ-1100] repeated open text keeps its tag, and closing by ID records the answer", () => {
+  const open = { op: "ask-open", text: "Which region?", where: "api-manager" } as const;
+  let notes = applyNotes(parseNotes(null, MANAGER), open, NOW);
+  notes = applyNotes(notes, open, NOW + 1);
+  notes = applyNotes(notes, { ...open, text: "Which plan?" }, NOW + 2);
+  expect(notes.asks).toHaveLength(2);
+  expect(notes.asks.find(a => a.id === "a1")).toEqual({
+    id: "a1", text: open.text, where: open.where, since: NOW, closedAt: null, answer: null,
+  });
+  notes = applyNotes(notes, { op: "ask-close", id: "a1", answer: "EU, private" }, NOW + 3);
+  expect(notes.asks.find(a => a.id === "a1")).toMatchObject({ closedAt: NOW + 3, answer: "EU, private" });
+  expect(notes.asks.find(a => a.id === "a2")).toMatchObject({ text: "Which plan?", closedAt: null, answer: null });
+  notes = applyNotes(notes, open, NOW + 4);
+  expect(notes.asks.find(a => a.id === "a3")).toMatchObject({ text: open.text, closedAt: null, answer: null });
+});
+
+test("[REQ-1101] notes cap text, retain the 20 most recent closed asks and the 40 most recent moves", () => {
+  let notes = applyNotes(parseNotes(null, MANAGER), {
+    op: "ask-open", text: "q".repeat(501), where: "w".repeat(201),
+  }, NOW);
+  expect(notes.asks[0]).toMatchObject({ text: "q".repeat(500), where: "w".repeat(200) });
+  notes = applyNotes(notes, { op: "ask-close", id: "a1", answer: "a".repeat(501) }, NOW + 1);
+  expect(notes.asks[0]?.answer).toBe("a".repeat(500));
+  notes = applyNotes(notes, { op: "ask-open", text: "Still open?", where: "triage" }, NOW + 2);
+  for (let n = 0; n < 21; n++) {
+    notes = applyNotes(notes, { op: "ask-open", text: "Question " + n, where: "triage" }, NOW + 3 + 2 * n);
+    const id = notes.asks.find(a => a.text === "Question " + n)!.id;
+    notes = applyNotes(notes, { op: "ask-close", id, answer: "Yes" }, NOW + 4 + 2 * n);
+  }
+  expect(notes.asks.filter(a => a.closedAt === null).map(a => a.text)).toEqual(["Still open?"]);
+  expect(notes.asks.filter(a => a.closedAt !== null).map(a => a.text).sort())
+    .toEqual(Array.from({ length: 20 }, (_, n) => "Question " + (n + 1)).sort());
+  const moves = Array.from({ length: 42 }, (_, n) => ({ at: NOW + n, step: "Step " + n, from: null, to: "Done" }));
+  notes = applyNotes(notes, { op: "moves", moves: moves.slice(0, 20) }, NOW + 50);
+  notes = applyNotes(notes, { op: "moves", moves: moves.slice(20) }, NOW + 51);
+  expect([...notes.moves].sort((a, b) => a.at - b.at)).toEqual(moves.slice(2));
+});
+
+test("[REQ-1102] task moves match step before number, ignore unchanged states and skip the first table", () => {
+  const task = (n: number, step: string, state: string) => ({ n, step, state, who: "manager" });
+  const before = [task(1, "Draft", "next"), task(2, "Review", "waiting"), task(3, "Check", "next"), task(4, "Ship", "next")];
+  const after = [task(2, "Draft", "done"), task(1, "Review", "waiting"), task(3, "Verify", "waiting"),
+    task(5, "Ship", "next"), task(6, "Notify", "next")];
+  expect(movesBetween([], after, NOW)).toEqual([]);
+  const moves = movesBetween(before, after, NOW);
+  expect(moves).toHaveLength(3);
+  expect(moves).toEqual(expect.arrayContaining([
+    { at: NOW, step: "Draft", from: "next", to: "done" },
+    { at: NOW, step: "Verify", from: "next", to: "waiting" },
+    { at: NOW, step: "Notify", from: null, to: "next" },
+  ]));
+});
+
+test("[REQ-1104] carried notes retain the open ask and filed ticket but not closed asks or moves", () => {
+  const open = { op: "ask-open", where: "triage", text: "Which plan?" } as const;
+  let notes = applyNotes(parseNotes(null, TRIAGE), open, NOW);
+  notes = applyNotes(notes, { ...open, text: "Which region?" }, NOW + 1);
+  notes = applyNotes(notes, { op: "ask-close", id: "a1", answer: "Basic" }, NOW + 2);
+  notes = applyNotes(notes, { op: "filed", job: "Deploy", ticket: "DEMO-4", url: null }, NOW + 3);
+  notes = applyNotes(notes, { op: "moves", moves: [{ at: NOW + 4, step: "Draft", from: "next", to: "done" }] }, NOW + 4);
+  expect(notes.asks).toHaveLength(2);
+  expect(notes.moves).toHaveLength(1);
+  expect(carryNotes(notes)).toMatchObject({
+    asks: [{ id: "a2", text: "Which region?", closedAt: null }],
+    filed: [{ job: "Deploy", ticket: "DEMO-4", url: null, at: NOW + 3 }],
+    moves: [],
+  });
+});
+
+test("[REQ-1105] missing notes differ from malformed JSON and a mismatched notes schema or key", () => {
+  const i = JSON.stringify(identity());
+  expect(parseNotes(null, MANAGER)).toMatchObject({ schema: 1, key: MANAGER, asks: [], moves: [], filed: [] });
+  const notes = applyNotes(parseNotes(null, MANAGER), { op: "ask-open", text: "Where?", where: "manager" }, NOW);
+  expect(parseRecord(i, null, JSON.stringify(notes))).toMatchObject({ asks: notes.asks, notesUnreadable: false });
+  for (const bad of ["{", "[]", JSON.stringify({ ...notes, schema: 2 }), JSON.stringify({ ...notes, key: TRIAGE }),
+    JSON.stringify({ ...notes, asks: "oops" })]) {
+    expect(() => parseNotes(bad, MANAGER)).toThrow();
+    expect(parseRecord(i, null, bad)).toMatchObject({ ...emptyNotesFields, notesUnreadable: true });
+  }
+  expect(parseRecord(i, null, null)).toMatchObject(emptyNotesFields);
+});
+
+test("[REQ-1113] older notes have no owner and never reuse a previously closed ID after carry", () => {
+  const ask = (id: string, closedAt: number | null) => ({
+    id, text: "Question " + id, where: "triage", since: NOW, closedAt, answer: closedAt === null ? null : "Done",
+  });
+  const old = parseNotes(JSON.stringify({
+    schema: 1, key: TRIAGE, rev: 3, updatedAt: NOW,
+    asks: [ask("a1", null), ask("a2", NOW)], moves: [], filed: [],
+  }), TRIAGE);
+  expect(old.owner).toBeNull();
+  const carried = carryNotes(old);
+  expect(carried.asks.map(a => a.id)).toEqual(["a1"]);
+  const updated = applyNotes(carried, { op: "ask-open", text: "Next question?", where: "triage" }, NOW + 1);
+  expect(updated.asks.map(a => a.id)).toEqual(["a1", "a3"]);
+  expect(updated.nextAsk).toBe(4);
+});
+
+test("[REQ-1114] orphan notes keep only open questions or unreadable notes and use product or parent scope", () => {
+  const local = MANAGER, linked = "l-000000000003", foreign = "s-far-work", legacy = "s-old-notes";
+  const damaged = "s-broken-notes", closed = "s-closed-asks", present = "s-still-present";
+  const identities = new Map([[linked, "{"], [present, JSON.stringify(identity({ key: present }))]]);
+  const note = (key: string, owner?: { name: string; product: string; parent: string | null }, isClosed = false) => {
+    let notes = applyNotes(parseNotes(null, key), { op: "ask-open", text: "Which plan?", where: "manager" }, NOW);
+    if (isClosed) notes = applyNotes(notes, { op: "ask-close", id: "a1", answer: "Basic" }, NOW + 1);
+    const { owner: _inferredOwner, nextAsk: _nextAsk, ...older } = notes;
+    return JSON.stringify(owner ? { ...notes, owner } : older);
+  };
+  const owner = { name: "manager", product: PRODUCT, parent: null };
+  const linkedOwner = { ...owner, product: "other-product", parent: TRIAGE };
+  const notes = new Map([
+    [local, note(local, owner)], [linked, note(linked, linkedOwner)],
+    [foreign, note(foreign, { ...linkedOwner, parent: null })], [legacy, note(legacy)],
+    [damaged, "{"], [closed, note(closed, owner, true)], [present, note(present, owner)],
+  ]);
+  const found = orphanNotes(identities, notes);
+  const keys = (entries: typeof found) => entries.map(entry => entry.key).sort();
+  expect(keys(found)).toEqual([local, linked, foreign, legacy, damaged].sort());
+  expect(found.find(entry => entry.key === local)).toMatchObject({
+    owner, unreadable: false, asks: [{ id: "a1", text: "Which plan?", closedAt: null }],
+  });
+  expect(found.find(entry => entry.key === damaged)).toEqual({ key: damaged, owner: null, asks: [], unreadable: true });
+  expect(found.find(entry => entry.key === legacy)?.owner).toBeNull();
+  for (const [products, parents, expected] of [
+    [[PRODUCT], [], [local, legacy, damaged]],
+    [[], [TRIAGE], [linked, legacy, damaged]],
+    [[PRODUCT], [TRIAGE], [local, linked, legacy, damaged]],
+    [[], [], [legacy, damaged]],
+  ]) {
+    expect(keys(orphansFor(found, new Set(products), new Set(parents)))).toEqual(expected!.slice().sort());
+  }
 });

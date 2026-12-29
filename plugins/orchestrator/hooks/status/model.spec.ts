@@ -5,7 +5,8 @@ import {
   trackGone, sessionActivity, statusOf, sessionResolver, mergeRows, isActive, sameRows, ticketLabel, psProblem,
   candidatesOf, type SessionFile, type Liveness,
 } from "./model";
-import { familyRootLookup } from "../../scripts/lib/state-core";
+import { foldFinished } from "./layout";
+import { familyRootLookup, parseNotes, applyNotes } from "../../scripts/lib/state-core";
 import { identity, progress, record, row, NOW, START, LATER_START, ROOT, PRODUCT, SELF, TRIAGE, MANAGER, CHILD, taskRows } from "../../tests/testdata";
 import type { OrchestratorRecord, OrchestratorRowDep } from "../../types";
 
@@ -38,10 +39,10 @@ describe("files and family trees [R1.1, R1.4–R1.5; §4.7]", () => {
     }));
     for (const text of ["{", "null", JSON.stringify({ pid: "701" })]) expect(parseSessionFile(text)).toBeNull();
     const parsed = parseRecords(new Map([
-      [MANAGER, { identity: JSON.stringify(identity()), progress: JSON.stringify(progress({ tasks: taskRows() })) }],
-      [CHILD, { identity: "{", progress: null }],
+      [MANAGER, { identity: JSON.stringify(identity()), progress: JSON.stringify(progress({ tasks: taskRows() })), notes: null }],
+      [CHILD, { identity: "{", progress: null, notes: null }],
     ]));
-    expect(parsed).toEqual([record({ tasks: taskRows() })]);
+    expect(parsed).toEqual([{ ...record({ tasks: taskRows() }), asks: [], moves: [], filed: [], notesUnreadable: false }]);
   });
 
   test("[REQ-1, REQ-2, REQ-5, REQ-8] TEST-902 manager and child see ancestors and descendants, never sibling branches", () => {
@@ -233,7 +234,7 @@ describe("status precedence and row values [R1.2, R1.8; §4.7]", () => {
   for (const [status, expected] of [["busy", "working"], ["shell", "working"], ["waiting", "waiting"], ["idle", "idle"], ["future-value", "idle"], [null, "idle"]] as const) {
     test(`[REQ-1, REQ-2, REQ-5, REQ-8] TEST-905 maps session status ${status} to ${expected}`, () => {
       expect(sessionActivity(status)).toBe(expected);
-      expect(statusOf(record(), live({ status, waitingFor: status === "waiting" ? "approval" : null }), [])).toEqual({
+      expect(statusOf(record(), live({ status, waitingFor: status === "waiting" ? "approval" : null }), [])).toMatchObject({
         status: expected, needsYou: status === "waiting", since: NOW - 500,
         waits: status === "waiting" ? "approval" : null,
       });
@@ -242,15 +243,15 @@ describe("status precedence and row values [R1.2, R1.8; §4.7]", () => {
   test("[REQ-1, REQ-2, REQ-5, REQ-8] TEST-905 done and gone precede waiting/block/busy; blocking precedes busy and deps", () => {
     const dep: OrchestratorRowDep = { kind: "release", ref: "api 2.0", note: null, since: NOW - 300, doneAt: null, open: true, problem: null };
     const r = record({ blocked: { reason: "choose scope", since: NOW - 1000 } });
-    expect(statusOf(r, { live: false, file: null }, [dep])).toEqual({ status: "gone", needsYou: false, since: r.updatedAt, waits: null });
+    expect(statusOf(r, { live: false, file: null }, [dep])).toMatchObject({ status: "gone", needsYou: false, since: r.updatedAt, waits: null });
     expect(statusOf(r, { live: false, file: file() }, [dep]).since).toBe(NOW - 100);
     for (const l of [live({ status: "waiting" }), { live: false, file: null }]) {
-      expect(statusOf({ ...r, state: "done", doneAt: NOW - 200 }, l, [dep])).toEqual({ status: "done", needsYou: false, since: NOW - 200, waits: null });
+      expect(statusOf({ ...r, state: "done", doneAt: NOW - 200 }, l, [dep])).toMatchObject({ status: "done", needsYou: false, since: NOW - 200, waits: null });
     }
-    expect(statusOf(r, live({ status: "waiting", waitingFor: "permission" }), [dep])).toEqual({ status: "waiting", needsYou: true, since: NOW - 500, waits: "permission" });
-    expect(statusOf(r, live(), [dep])).toEqual({ status: "blocked", needsYou: true, since: NOW - 1000, waits: "choose scope" });
+    expect(statusOf(r, live({ status: "waiting", waitingFor: "permission" }), [dep])).toMatchObject({ status: "waiting", needsYou: true, since: NOW - 500, waits: "permission" });
+    expect(statusOf(r, live(), [dep])).toMatchObject({ status: "blocked", needsYou: true, since: NOW - 1000, waits: "choose scope" });
     expect(statusOf(record(), live(), [dep]).status).toBe("working");
-    expect(statusOf(record(), live({ status: "idle" }), [dep])).toEqual({ status: "waiting", needsYou: false, since: NOW - 300, waits: "release api 2.0" });
+    expect(statusOf(record(), live({ status: "idle" }), [dep])).toMatchObject({ status: "waiting", needsYou: false, since: NOW - 300, waits: "release api 2.0" });
     expect(statusOf(record(), { live: false, file: null }, [], false).status).toBe("unknown");
   });
 
@@ -372,7 +373,7 @@ test('REQ-6: gone time is first observation of exit, or last update for a cold s
   expect(memo.liveSeen.has(MANAGER)).toBe(true);
 });
 
-test('REQ-6: exit and explicit completion use different clocks, and blocked exits cannot fold', () => {
+test('REQ-6 [REQ-1111]: exit and explicit completion use different clocks; a hold, not a block, keeps an ended row', () => {
   const merged = (r: OrchestratorRecord, isLive: boolean, known = true) => mergeRows({ selfKey: MANAGER,
     records: [r], live: new Map([[MANAGER, isLive ? live() : { live: false, file: null }]]), known, now: NOW,
     goneSeen: new Map([[MANAGER, NOW - 2000]]) })[0]!;
@@ -381,5 +382,110 @@ test('REQ-6: exit and explicit completion use different clocks, and blocked exit
     .toMatchObject({ status: 'done', ended: !running, finishedAt: NOW - 9000 });
   expect(merged(record(), true)).toMatchObject({ ended: false, finishedAt: null });
   expect(merged(record(), false, false)).toMatchObject({ ended: false, finishedAt: null });
-  expect(merged(record({ blocked: { reason: 'choose region', since: NOW } }), false)).toMatchObject({ ended: true, finishedAt: null });
+  const blocked = record({ blocked: { reason: 'choose region', since: NOW - 60_000 } });
+  const draw = (r: OrchestratorRecord) => mergeRows({
+    selfKey: TRIAGE, records: [triage(), r],
+    live: new Map([[TRIAGE, live({ name: "triage" })], [MANAGER, { live: false, file: null }]]),
+    known: true, now: NOW, goneSeen: new Map([[MANAGER, NOW - 2000]]),
+  });
+  const afterFoldTime = NOW + 60 * 60_000;
+  const held = draw({ ...blocked, holds: [{ what: "staging", since: NOW - 60_000 }] });
+  const blockOnly = draw(blocked);
+  for (const rows of [held, blockOnly]) {
+    expect(rows.find(r => r.key === MANAGER)).toMatchObject({
+      status: "gone", ended: true, finishedAt: NOW - 2000,
+    });
+  }
+  const heldView = foldFinished(held, afterFoldTime);
+  expect(heldView.shown.map(r => r.key)).toEqual([TRIAGE, MANAGER]);
+  expect(heldView.folded).toBe(0);
+  const blockView = foldFinished(blockOnly, afterFoldTime);
+  expect(blockView.shown.map(r => r.key)).toEqual([TRIAGE]);
+  expect(blockView.folded).toBe(1);
+
+  // [REQ-1122] The otherwise foldable manager still carries a read warning.
+  const unreadable = draw({ ...blocked, notesUnreadable: true });
+  expect(unreadable.find(r => r.key === MANAGER)?.waits).toBe("notes could not be read");
+  const unreadableView = foldFinished(unreadable, afterFoldTime);
+  expect(unreadableView.shown.map(r => r.key)).toEqual([TRIAGE, MANAGER]);
+  expect(unreadableView.folded).toBe(0);
+});
+
+test("[REQ-1105] band records read notes and an unreadable notes file is visible on its row", () => {
+  const notes = applyNotes(parseNotes(null, MANAGER), { op: "ask-open", text: "Which region?", where: "api-manager" }, NOW);
+  const load = (notes: string | null) => parseRecords(new Map([
+    [MANAGER, { identity: JSON.stringify(identity()), progress: null, notes }],
+  ]));
+  expect(load(JSON.stringify(notes))[0]).toMatchObject({ asks: notes.asks, notesUnreadable: false });
+  const merged = (notes: string | null) => mergeRows({
+    selfKey: MANAGER, records: load(notes), live: new Map([[MANAGER, live()]]), known: true, now: NOW,
+  })[0]!;
+  expect(merged("{")).toMatchObject({ waits: "notes could not be read" });
+  expect(merged(null)).toMatchObject({ waits: null, needs: [], needsYou: false });
+});
+
+for (const source of ["block", "dialog"] as const) {
+  test(`[REQ-1111] a child's ${source} shows on its live manager, not as a need on the child row`, () => {
+    const reason = "Choose the API region";
+    const c = { ...child(), ticket: null, blocked: source === "block" ? { reason, since: NOW - 10 } : null };
+    const childLive = live({ name: c.name, status: source === "dialog" ? "waiting" : "busy",
+      waitingFor: source === "dialog" ? reason : null });
+    const draw = (selfReason?: string) => {
+      const m = { ...manager(), ticket: null, blocked: selfReason ? { reason: selfReason, since: NOW - 20 } : null };
+      return mergeRows({
+        selfKey: MANAGER, records: [triage(), m, c],
+        live: new Map([[TRIAGE, live({ name: "triage" })], [MANAGER, live({ name: "api-manager" })], [CHILD, childLive]]),
+        known: true, now: NOW,
+      });
+    };
+    const alone = draw();
+    expect(alone.find(r => r.key === MANAGER)).toMatchObject({
+      waits: "api-child: " + reason, needsYou: true, needs: [{ from: "child", who: "api-child", text: reason }],
+    });
+    expect(alone.find(r => r.key === CHILD)).toMatchObject({
+      status: source === "block" ? "blocked" : "waiting", needsYou: false, needs: [],
+    });
+    expect(alone.find(r => r.key === TRIAGE)).toMatchObject({ needs: [], needsYou: false });
+
+    const both = draw("Approve the schema");
+    expect(both.find(r => r.key === MANAGER)).toMatchObject({
+      waits: "Approve the schema +1", needsYou: true, needs: [
+        { from: "self", who: "api-manager", text: "Approve the schema" },
+        { from: "child", who: "api-child", text: reason },
+      ],
+    });
+    for (const r of [...alone, ...both]) expect(r.needsYou).toBe(r.needs.length > 0);
+  });
+}
+
+test("[REQ-1111] a child's need falls back to live triage, or stays with the child when no one else can show it", () => {
+  const c = { ...child(), ticket: null, blocked: { reason: "Choose region", since: NOW } };
+  const draw = (selfKey: string, hasTriage: boolean, hasManagerRecord: boolean) => mergeRows({
+    selfKey, records: [...(hasTriage ? [triage()] : []), ...(hasManagerRecord ? [manager()] : []), c],
+    live: new Map<string, Liveness>([
+      [CHILD, live({ name: c.name })],
+      ...(hasTriage ? [[TRIAGE, live({ name: "triage" })] as const] : []),
+      ...(hasManagerRecord ? [[MANAGER, { live: false, file: null }] as const] : []),
+    ]),
+    known: true, now: NOW,
+  });
+  const childNeed = {
+    needsYou: true, status: "blocked", waits: "Choose region",
+    needs: [{ from: "self", who: "api-child", text: "Choose region" }],
+  };
+  const triageNeed = {
+    needsYou: true, waits: "api-child: Choose region",
+    needs: [{ from: "child", who: "api-child", text: "Choose region" }],
+  };
+  const delegatedChild = { status: "blocked", needsYou: false, needs: [] };
+
+  for (const rows of [draw(TRIAGE, true, true), draw(CHILD, true, true), draw(TRIAGE, true, false)]) {
+    expect(rows.find(r => r.key === TRIAGE)).toMatchObject(triageNeed);
+    expect(rows.find(r => r.key === CHILD)).toMatchObject(delegatedChild);
+  }
+
+  const orphanView = draw(CHILD, true, false);
+  expect(orphanView.find(r => r.key === TRIAGE)).toBeUndefined();
+  expect(orphanView.find(r => r.key === CHILD)).toMatchObject(childNeed);
+  expect(draw(CHILD, false, false).find(r => r.key === CHILD)).toMatchObject(childNeed);
 });

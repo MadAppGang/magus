@@ -7,7 +7,7 @@ Runs ticket work as three levels of Claude Code sessions: triage owns tickets an
 
 | | |
 |---|---|
-| Version | `0.13.0` |
+| Version | `0.14.0` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 1 |
 | Subagents | 0 |

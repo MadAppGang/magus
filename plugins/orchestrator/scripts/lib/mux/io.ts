@@ -9,12 +9,12 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { type Multiplexer, ancestry, parseProcessInfo, parsePsTable, resolveHerdrBin } from "../../../hooks/lib/mux-core.ts";
 import { type SendKey, alternationRegex, parseAgentInfo, parseSlotRegistry, shellInForeground } from "../child-pane-core.ts";
 import { EVIDENCE_CHARS, headCountAboveInput, inputBoxEmpty, inputIsPartOf } from "../deliver-core.ts";
 import { type HerdrResult, type HerdrRunner, type LayoutCommand, type LayoutOutcome, HERDR_TIMEOUT_MS, applyLayout, failureDetail, herdrRunner, readLivePanes, readTabLayout, spawnEnv } from "../herdr-cli.ts";
-import type { LivePanes } from "../pane-layout.ts";
+import { type LivePanes, roundRatio } from "../pane-layout.ts";
 import { claudeConfigDirOf, incarnationLive } from "../record-store.ts";
 import { buildHerdrRun, isClaudeForeground, parseHerdrPane, parseHerdrPaneState, promptStillInInput } from "../window.ts";
 import { paneSessionFile } from "./tmux-session-files.ts";
@@ -67,6 +67,7 @@ export type Family =
       slotsNote: string | null;
     }
   | { ok: false; error: string };
+export type SplitOptions = { dir: string; side: "right" | "down"; share: number };
 export type Split = { ok: true; pane: string; witness: Witness } | { ok: false; error: string };
 
 /** What a script asks of, or does to, a pane in the multiplexer it lives in. */
@@ -82,7 +83,11 @@ export interface PaneIO {
    * can stop at once instead of waiting out the timeout.
    */
   agentWait(pane: string, until: readonly WaitStatus[], timeoutMs: number): WaitOutcome;
-  /** Whether the pane's own shell is in the foreground; null when that could not be read. */
+  /**
+   * Whether a shell that takes commands is in front: the pane's own, or one
+   * started in it. False for any other program, a shell that runs a script
+   * included. Null when that could not be read.
+   */
   shellForeground(pane: string): boolean | null;
   /** Whether process `pid` runs in the pane: it descends from the pane's own process. Null when that could not be read. */
   hosts(pane: string, pid: number): boolean | null;
@@ -119,10 +124,16 @@ export interface PaneIO {
   landed(pane: string, prompt: string, before: string, wasDone: boolean, opts?: { screenOnly?: boolean }): boolean;
   /** Every pane on this multiplexer's server, in any window or tab, with its witness. */
   livePanes(): LiveList;
-  /** The window or tab holding `main`. `live` saves a second pane list when the caller has one. */
-  family(main: string, live?: LivePanes): Family;
-  /** Opens a pane to the right of `target`, in `dir`, without taking the focus. */
-  splitBeside(target: string, opts: { dir: string }): Split;
+  /**
+   * The window or tab holding `main`. `live` saves a second pane list when the
+   * caller has one; the panes in `ignore` are left out of the order and the slots.
+   */
+  family(main: string, live?: LivePanes, ignore?: ReadonlySet<string>): Family;
+  /**
+   * Opens a pane beside `target`, in `dir`, without taking the focus. `share`
+   * is the part of the target's room the new pane gets, from 0.1 to 0.9.
+   */
+  split(target: string, opts: SplitOptions): Split;
   close(pane: string): Result;
   /** Names the window or tab the pane is in. */
   rename(pane: string, label: string): Result;
@@ -150,6 +161,9 @@ export interface PaneIODeps {
   home?: string;
 }
 
+/** The least and the most of the target's room a split gives the new pane. */
+const MIN_SHARE = 0.1;
+const MAX_SHARE = 0.9;
 /** How long one `herdr agent wait` poll may block when it only checks the state now. */
 const HERDR_AGENT_POLL_MS = 500;
 /** How long `landed` waits for Claude Code to show it took a submitted prompt. */
@@ -162,6 +176,15 @@ const RECENT_LINES = 200;
 /** How often what is left of an unsent line is cleared from the input box, and how long a clear takes to show. */
 const CLEAR_TRIES = 2;
 const CLEAR_SETTLE_MS = 500;
+
+function shareOf(o: SplitOptions): number {
+  return Math.min(MAX_SHARE, Math.max(MIN_SHARE, o.share));
+}
+
+/** `panes` without the ones to ignore. */
+function without(panes: Iterable<string>, ignore: ReadonlySet<string> | undefined): string[] {
+  return [...panes].filter((pane) => !ignore?.has(pane));
+}
 
 // --- herdr ----------------------------------------------------------------------
 
@@ -305,8 +328,15 @@ function herdrIO(run: HerdrRunner, env: Readonly<Record<string, string | undefin
     },
     shellForeground: (pane) => {
       const r = run(["pane", "process-info", "--pane", pane]);
-      const procs = parseProcessInfo(r.stdout.trim() !== "" ? r.stdout : r.stderr, r.exitCode);
-      return procs !== null && typeof procs === "object" ? shellInForeground(procs) : null;
+      const answer = r.stdout.trim() !== "" ? r.stdout : r.stderr;
+      const procs = parseProcessInfo(answer, r.exitCode);
+      if (procs === null || typeof procs !== "object" || procs.leader === null) return null;
+      const { pid, name } = procs.leader;
+      if (!isShellCommand(name)) return false;
+      const args = herdrArgs(answer, pid);
+      if (args === null) return null;
+      if (!shellInForeground({ shellPid: pid, foregroundPids: procs.foregroundPids })) return false;
+      return shellInFront(pid, args, procs.shellPid, processRows);
     },
     hosts: (pane, pid) => {
       const r = run(["pane", "process-info", "--pane", pane]);
@@ -385,7 +415,7 @@ function herdrIO(run: HerdrRunner, env: Readonly<Record<string, string | undefin
       const listed = readLivePanes(run);
       return listed.ok ? { ok: true, panes: listed.live } : { ok: false, error: listed.error };
     },
-    family: (main, known) => {
+    family: (main, known, ignore) => {
       const tab = readTabLayout(run, main);
       if (!tab.ok) return { ok: false, error: tab.error };
       let live = known;
@@ -398,16 +428,18 @@ function herdrIO(run: HerdrRunner, env: Readonly<Record<string, string | undefin
       const { view } = tab;
       return {
         ok: true,
-        order: view.panes.map((pane) => pane.id),
-        slots,
+        order: without(view.panes.map((pane) => pane.id), ignore),
+        slots: new Set(without(slots, ignore)),
         tab: view.tabId,
         size: view.area === null ? null : { columns: view.area.width, rows: view.area.height },
         active: view.focused,
         slotsNote: note,
       };
     },
-    splitBeside: (target, { dir }) => {
-      const r = run(["pane", "split", target, "--direction", "right", "--ratio", "0.5", "--cwd", dir, "--no-focus"]);
+    split: (target, opts) => {
+      // herdr's ratio is the part the target keeps.
+      const kept = String(roundRatio(1 - shareOf(opts)));
+      const r = run(["pane", "split", target, "--direction", opts.side, "--ratio", kept, "--cwd", opts.dir, "--no-focus"]);
       if (!r.ok) return { ok: false, error: `herdr pane split: ${failureDetail(r)}` };
       const pane = parseHerdrPane(r.stdout)?.paneId ?? null;
       if (pane === null) return { ok: false, error: `herdr pane split named no pane: ${r.stdout.trim()}` };
@@ -462,6 +494,44 @@ function psTable(): string | null {
   }
 }
 
+type ProcessRow = { ppid: number; /** The foreground group of its terminal. */ group: number; args: string[] };
+
+/** Every process by pid; null when `ps` could not say. */
+function processRows(): Map<number, ProcessRow> | null {
+  try {
+    const p = Bun.spawnSync(["ps", "-axwwo", "pid=,ppid=,tpgid=,args="], { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 2_000 });
+    if (p.exitCode !== 0) return null;
+    const lines = p.stdout.toString().matchAll(/^\s*(\d+)\s+(\d+)\s+(-?\d+)\s+(\S.*)$/gm);
+    return new Map([...lines].map(([, pid, ppid, group, args = ""]) => [Number(pid), { ppid: Number(ppid), group: Number(group), args: args.trim().split(/\s+/) }] as const));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether `front`, the program in front of a pane's terminal, is a shell that
+ * takes commands: the pane's own process, or one started below it. A subshell
+ * forked for a part of a command shows the arguments of the shell it came from,
+ * so a descendant with those of an ancestor is not told apart: null.
+ */
+function shellInFront(front: number, args: readonly string[], panePid: number, table: () => ReadonlyMap<number, ProcessRow> | null): boolean | null {
+  if (!takesCommands(args)) return false;
+  if (front === panePid) return true;
+  const rows = table();
+  if (rows === null) return null;
+  const chain = ancestry(new Map([...rows].map(([pid, { ppid }]) => [pid, ppid] as const)), front);
+  const top = chain.indexOf(panePid);
+  if (top < 0) return false;
+  return chain.slice(1, top + 1).some((pid) => rows.get(pid)?.args.join(" ") === args.join(" ")) ? null : true;
+}
+
+/** The arguments herdr's process-info answer has for process `pid`; null when it gives none. */
+function herdrArgs(answer: string, pid: number): string[] | null {
+  const info = JSON.parse(answer) as { result: { process_info: { foreground_processes: { pid?: unknown; argv?: unknown }[] } } };
+  const argv = info.result.process_info.foreground_processes.find((p) => p?.pid === pid)?.argv;
+  return Array.isArray(argv) && argv.length > 0 ? argv.map(String) : null;
+}
+
 /** tmux's answer for a pane that does not exist. */
 function tmuxSaysGone(out: string): boolean {
   return /can't find (pane|window)/i.test(out);
@@ -491,9 +561,26 @@ const TMUX_KEYS: Readonly<Record<KeyName, readonly string[]>> = {
 
 const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "elvish", "xonsh"]);
 
+/** The long flags an interactive shell is started with. None takes a value. */
+const INTERACTIVE_FLAGS = new Set([
+  "--login", "--interactive", "--norc", "--noprofile", "--noediting", "--posix", "--restricted",
+  "--no-rcs", "--no-globalrcs", "--no-config", "--private", "--no-config-file", "--no-history", "--no-rc",
+]);
+
 /** Whether a `#{pane_current_command}` names an interactive shell; a login shell's leading `-` is ignored. */
 function isShellCommand(command: string): boolean {
   return SHELLS.has(command.trim().replace(/^-/, ""));
+}
+
+/**
+ * Whether a program started with these arguments is a shell that takes commands
+ * from its terminal. A script has the name of the shell that runs it, so the
+ * arguments tell the two apart: only flags known from interactive shells count.
+ * `-c` brings its commands along, `-s` may read them from elsewhere, and what
+ * follows `--` may be a script whatever it looks like.
+ */
+function takesCommands([program = "", ...rest]: readonly string[]): boolean {
+  return isShellCommand(basename(program)) && rest.every((arg) => /^-[abd-rt-zA-Z]+$/.test(arg) || INTERACTIVE_FLAGS.has(arg));
 }
 
 /**
@@ -530,7 +617,12 @@ function misplaced(planned: ReadonlyMap<string, CellRect>, listed: string): stri
 
 type Displayed = { ok: true; values: string[] } | { ok: false; gone: boolean; detail: string };
 
-function tmuxIO(tmux: TmuxRunner, sessionsDir: string, ps: () => string | null, live: (pid: number, procStart: string | null) => boolean): PaneIO {
+function tmuxIO(
+  tmux: TmuxRunner,
+  sessionsDir: string,
+  ps: () => string | null,
+  live: (pid: number, procStart: string | null) => boolean,
+): PaneIO {
   /**
    * `display -p` of `fields` for one pane, led by `#{pane_id}`: tmux answers a
    * pane that does not exist with exit 0 and empty fields, so an empty or other
@@ -573,7 +665,7 @@ function tmuxIO(tmux: TmuxRunner, sessionsDir: string, ps: () => string | null, 
     return { kind: "agent", agent: "claude", session: file.sessionId, status: claudeStatus(file.status) };
   };
 
-  const family = (main: string): Family => {
+  const family = (main: string, ignore?: ReadonlySet<string>): Family => {
     const listed = tmux(["list-panes", "-t", main, "-F", "#{pane_id}\t#{pane_index}\t#{pane_active}\t#{@mcp_pane}\t#{@mcp_owner}\t#{@mcp_slot}\t#{@mcp_agent}"]);
     if (!listed.ok) return { ok: false, error: `tmux list-panes: ${listed.out || "failed"}` };
     const rows = listed.out
@@ -592,8 +684,8 @@ function tmuxIO(tmux: TmuxRunner, sessionsDir: string, ps: () => string | null, 
     const [columns, rowsTall] = size.ok ? size.values.map(Number) : [];
     return {
       ok: true,
-      order: rows.map((row) => row.id),
-      slots: new Set(rows.filter((row) => row.slot).map((row) => row.id)),
+      order: without(rows.map((row) => row.id), ignore),
+      slots: new Set(without(rows.filter((row) => row.slot).map((row) => row.id), ignore)),
       tab: null,
       size: Number.isInteger(columns) && Number.isInteger(rowsTall) ? { columns: columns as number, rows: rowsTall as number } : null,
       active: rows.find((row) => row.active)?.id ?? null,
@@ -615,7 +707,8 @@ function tmuxIO(tmux: TmuxRunner, sessionsDir: string, ps: () => string | null, 
     if (cmd.layout !== "main-columns") return outcome("failed", [], { error: `layout ${cmd.layout} is herdr only; tmux lays out main-columns` });
     const fam = family(cmd.main);
     if (!fam.ok) return outcome("failed", [], { error: fam.error });
-    const order = fam.order;
+    const order = without(fam.order, cmd.ignore);
+    if (order.length < fam.order.length) return outcome("skipped", order, { reason: "board" });
     if (cmd.members !== undefined) {
       const allowed = new Set([...cmd.members, cmd.main]);
       const foreign = order.filter((pane) => !allowed.has(pane));
@@ -693,8 +786,15 @@ function tmuxIO(tmux: TmuxRunner, sessionsDir: string, ps: () => string | null, 
       }
     },
     shellForeground: (pane) => {
-      const r = display(pane, ["#{pane_current_command}"]);
-      return r.ok ? isShellCommand(r.values[0] ?? "") : null;
+      const r = display(pane, ["#{pane_current_command}", "#{pane_pid}"]);
+      if (!r.ok) return null;
+      const [command = "", pid = ""] = r.values;
+      if (!isShellCommand(command)) return false;
+      if (!/^\d+$/.test(pid)) return null;
+      const rows = processRows();
+      const front = rows?.get(Number(pid))?.group;
+      const leader = front === undefined ? undefined : rows?.get(front);
+      return front === undefined || leader === undefined ? null : shellInFront(front, leader.args, Number(pid), () => rows);
     },
     hosts: (pane, pid) => {
       const r = display(pane, ["#{pane_pid}"]);
@@ -773,9 +873,10 @@ function tmuxIO(tmux: TmuxRunner, sessionsDir: string, ps: () => string | null, 
       }
       return { ok: true, panes };
     },
-    family: (main) => family(main),
-    splitBeside: (target, { dir }) => {
-      const r = tmux(["split-window", "-d", "-h", "-t", target, "-c", dir, "-P", "-F", "#{pane_id}\t#{pane_pid}"]);
+    family: (main, _live, ignore) => family(main, ignore),
+    split: (target, opts) => {
+      const size = `${Math.round(shareOf(opts) * 100)}%`;
+      const r = tmux(["split-window", "-d", opts.side === "down" ? "-v" : "-h", "-l", size, "-t", target, "-c", opts.dir, "-P", "-F", "#{pane_id}\t#{pane_pid}"]);
       if (!r.ok) return { ok: false, error: `tmux split-window: ${r.out || "failed"}` };
       const [pane, pid] = r.out.split("\t");
       if (!pane || !pid || !/^\d+$/.test(pid)) return { ok: false, error: `tmux split-window named no pane: ${r.out}` };

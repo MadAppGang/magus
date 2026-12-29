@@ -142,4 +142,119 @@ for (const surface of SURFACES) {
     expect(await textOf(band)).toContain("child-02");
     expect(await textOf(band)).toContain("1/2");
   });
+
+  test(`[REQ-1144] ${surface} reports damaged notes once read, caches unchanged notes and clears the warning after repair`, async ($, on) => {
+    const h = machine(on); seedFamily(h);
+    const notesDir = h.stateDir + "/notes/";
+    const managerNotes = notesDir + MANAGER + ".json";
+    const childNotes = notesDir + CHILD + ".json";
+    const valid = (key: string, rev: number) => JSON.stringify({
+      schema: 1, key, rev, updatedAt: NOW + rev, asks: [], moves: [], filed: [],
+    });
+    const notesReads = () => h.fsCalls.filter(c => c.op === "read" && c.path.startsWith(notesDir)).map(c => c.path);
+    const warning = "notes could not be read";
+
+    h.files.set(managerNotes, valid(MANAGER, 1));
+    h.files.set(childNotes, valid(CHILD, 1));
+    await start($, h, surface);
+    const band = await mountBand($, surface);
+    expect(await textOf(band)).toContain("api-manager");
+    expect(await textOf(band)).not.toContain(warning);
+    expect(notesReads()).toContain(managerNotes);
+    expect(notesReads()).toContain(childNotes);
+
+    h.fsCalls.length = 0;
+    h.files.set(managerNotes, '{"schema":');
+    await ticks(h, 1);
+    expect(await textOf(band)).toContain(warning);
+    expect(notesReads()).toEqual([managerNotes]);
+
+    await ticks(h, RELIST_TICKS);
+    expect(await textOf(band)).toContain(warning);
+    expect(notesReads()).toEqual([managerNotes]);
+
+    h.files.set(managerNotes, valid(MANAGER, 2));
+    await ticks(h, 1);
+    expect(await textOf(band)).toContain("api-manager");
+    expect(await textOf(band)).not.toContain(warning);
+    expect(notesReads()).toEqual([managerNotes, managerNotes]);
+  });
+}
+
+for (const surface of SURFACES) {
+  test(`[REQ-1122] ${surface} lists a notes file that denies reads and shows the warning until recovery`, async ($, on) => {
+    const h = machine(on); seedFamily(h);
+    const notesDir = h.stateDir + "/notes/";
+    h.files.set(notesDir + MANAGER + ".json", JSON.stringify({
+      schema: 1, key: MANAGER, rev: 1, updatedAt: NOW, owner: null, nextAsk: 1,
+      asks: [], moves: [], filed: [],
+    }));
+    h.denyReadsUnder = notesDir;
+    await start($, h, surface);
+    const band = await mountBand($, surface);
+    expect(await textOf(band)).toContain("notes could not be read");
+
+    h.denyReadsUnder = null;
+    await ticks(h, RELIST_TICKS);
+    expect(await textOf(band)).toContain("api-manager");
+    expect(await textOf(band)).not.toContain("notes could not be read");
+  });
+
+  test(`[REQ-1177] ${surface} warns on the manager row while the notes directory cannot be listed and clears the warning on recovery`, async ($, on) => {
+    let denyNotesList = false, notesDir = "";
+    // Keep the shared fake host unchanged. Override only the notes directory's
+    // list and existence responses so the other directories remain readable.
+    const h: Machine = machine(new Proxy(on, {
+      apply(register, receiver, [effect, handler]) {
+        if (effect !== "fs.list" && effect !== "fs.exists") {
+          return Reflect.apply(register, receiver, [effect, handler]);
+        }
+        const handle = (host: unknown, event: { path: string }, next: unknown) => {
+          if (event.path.replace(/\/+$/, "") === notesDir) {
+            const exists = h.files.dirs.has(notesDir);
+            if (effect === "fs.exists") return { value: exists };
+            if (!exists) return { deny: "not found" };
+            if (denyNotesList) return { deny: "permission denied" };
+          }
+          return handler(host, event, next);
+        };
+        return Reflect.apply(register, receiver, [effect, handle]);
+      },
+    }));
+    seedFamily(h);
+    notesDir = h.stateDir + "/notes";
+    const warning = "notes could not be read";
+    const path = notesDir + "/" + MANAGER + ".json";
+    const note = (rev: number) => JSON.stringify({
+      schema: 1, key: MANAGER, rev, updatedAt: NOW + rev, owner: null, nextAsk: 2,
+      asks: [{ id: "a1", text: "Which region?", where: "api-manager", since: NOW, closedAt: null, answer: null }],
+      moves: [], filed: [],
+    });
+
+    await start($, h, surface);
+    const band = await mountBand($, surface);
+    const expectWarning = async (visible: boolean) => {
+      const text = await textOf(band);
+      expect(text).toContain("api-manager");
+      if (visible) expect(text).toContain(warning);
+      else expect(text).not.toContain(warning);
+    };
+
+    await expectWarning(false);
+
+    h.files.set(path, note(1));
+    await ticks(h, RELIST_TICKS);
+    await expectWarning(false);
+
+    denyNotesList = true;
+    h.files.set(path, note(2));
+    await ticks(h, RELIST_TICKS);
+    await expectWarning(true);
+    await ticks(h, RELIST_TICKS);
+    await expectWarning(true);
+
+    denyNotesList = false;
+    await ticks(h, RELIST_TICKS);
+    await expectWarning(false);
+  });
 }
