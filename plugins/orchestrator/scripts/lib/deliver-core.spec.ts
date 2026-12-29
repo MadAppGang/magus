@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
-import { readinessStep, inputBoxShown, inputBoxEmpty, inputHolds, inputIsPartOf, stoppedStage, progressDue, deliveryKey, parseDeliveryState, parseCancelMarker, lockInfoPid, notRunningAnswer, cancelAnswer, type DeliveryState, type ReadyState, type RestSample } from './deliver-core.ts';
+import { aboveInput, readinessStep, inputBoxShown, inputBoxEmpty, inputBoxUntyped, inputHolds, inputIsPartOf, holdForEnter, stoppedStage, progressDue, deliveryKey, parseDeliveryState, parseCancelMarker, lockInfoPid, notRunningAnswer, cancelAnswer, type DeliveryState, type ReadyState, type RestSample } from './deliver-core.ts';
+
+import { lowPaneScreen, measuredLine, measuredScreens } from './testdata/low-pane-screen';
 
 const sample = (at: number, rest: RestSample = 'at-rest') => ({ at, rest, screen: '○ api-manager  idle ' + at + 'ms\n❯ ', screenError: null });
 test('REQ-9: changing band text cannot prevent readiness after two continuous seconds at rest', () => {
@@ -99,6 +101,225 @@ test("[REQ-1062] clearing requires at least forty characters of the beginning an
     expect(inputIsPartOf(box(text), line)).toBe(false);
   }
   expect(inputIsPartOf(box("short"), "short")).toBe(false);
+});
+
+const visibleSuffix = "keep the source unchanged and report the measured result";
+const clippedLine = (width: number, hidden: number) =>
+  "sample/" + "p".repeat((width - 4) * hidden - "sample/".length) + " " + visibleSuffix;
+
+test("[REQ-1610] finds the drawn top clip but ignores the same words in conversation", () => {
+  const history = "The display said ↑ 5 more before it refreshed.";
+  const line = clippedLine(59, 5);
+  const screen = history + "\n" + lowPaneScreen(line, 59, { top: 5 }) + "\nIdle";
+  expect(inputHolds(screen, line)).toBe("whole");
+  expect(inputBoxShown(screen)).toBe(false);
+  expect(inputBoxEmpty(history)).toBeNull();
+  expect(aboveInput(history)).toBe(history);
+});
+
+for (const [width, hidden] of [[40, 1], [59, 5], [119, 12]] as const) {
+  test(`[REQ-1611] returns whole at width ${width} with ${hidden} hidden rows of a long path`, () => {
+    const line = clippedLine(width, hidden);
+    expect(inputHolds(lowPaneScreen(line, width, { top: hidden }), line)).toBe("whole");
+  });
+}
+
+test("[REQ-1611] counts rows that end early when words wrap", () => {
+  const line = ["a".repeat(30), "b".repeat(28), "c".repeat(30), visibleSuffix].join(" ");
+  expect(inputHolds(lowPaneScreen(line, 59, { top: 2 }), line)).toBe("whole");
+});
+
+for (const startsInSpareColumns of [true, false]) {
+  test(`[REQ-1611] accepts a long word starting ${startsInSpareColumns ? "in spare columns" : "on its own row"}`, () => {
+    const suffix = "z".repeat(45);
+    const line = "leading " + "p".repeat(100) + " " + suffix;
+    const top = startsInSpareColumns ? 2 : 3;
+    const screen = lowPaneScreen(line, 59, { top, fillBeforeLongWord: startsInSpareColumns });
+    expect(screen.split("\n").slice(1, -1)).toEqual(["  " + suffix]);
+    expect(inputHolds(screen, line)).toBe("whole");
+    expect(inputIsPartOf(screen, line)).toBe(true);
+  });
+}
+
+for (const delta of [-1, 1]) {
+  test(`[REQ-1611] returns partial when the marker claims one ${delta < 0 ? "fewer" : "more"} hidden row`, () => {
+    const suffix = "z".repeat(54);
+    const line = "p".repeat(112) + " " + suffix;
+    // The prefix takes three 55-column rows but fits in two 57-column rows.
+    const whole = lowPaneScreen(line, 59, { top: 3 });
+    const wrongCount = whole.replace("↑ 3 more", `↑ ${3 + delta} more`);
+    expect(whole.split("\n").slice(1, -1)).toEqual(["  " + suffix]);
+
+    expect(inputHolds(whole, line)).toBe("whole");
+    expect(inputHolds(wrongCount, line)).toBe("partial");
+    expect(inputIsPartOf(wrongCount, line)).toBe(false);
+  });
+}
+
+test("[REQ-1611] returns partial when foreign text adds one hidden row at the drawn width", () => {
+  const line = clippedLine(59, 1);
+  const withDraft = "q".repeat(55) + line;
+  const whole = lowPaneScreen(line, 59, { top: 1 });
+  const nearMiss = lowPaneScreen(withDraft, 59, { top: 2 });
+  expect(lowPaneScreen(withDraft, 59).split("\n")).toHaveLength(lowPaneScreen(line, 59).split("\n").length + 1);
+  expect(nearMiss.replace("↑ 2 more", "↑ 1 more")).toBe(whole);
+
+  expect(inputHolds(whole, line)).toBe("whole");
+  expect(inputHolds(nearMiss, line)).toBe("partial");
+  expect(inputIsPartOf(nearMiss, line)).toBe(false);
+});
+
+test("[REQ-1611] returns partial when the end matches but the box shows other text too", () => {
+  const prefix = "p".repeat(55);
+  const line = prefix + " original " + visibleSuffix;
+  for (const other of [line + " unrelated draft", prefix + " modified " + visibleSuffix]) {
+    expect(inputHolds(lowPaneScreen(other, 59, { top: 1 }), line)).toBe("partial");
+  }
+});
+
+test("[REQ-1611] returns none when a clipped box shows neither end of the prompt", () => {
+  const line = clippedLine(59, 5);
+  const other = line.replace(visibleSuffix, "Some unrelated notes with no part of the requested wording.");
+  expect(inputHolds(lowPaneScreen(other, 59, { top: 5 }), line)).toBe("none");
+});
+
+test("[REQ-1611] requires 40 visible characters for a whole clipped line", () => {
+  for (const length of [39, 40]) {
+    const suffix = "Z".repeat(length);
+    const line = "A".repeat(55) + suffix;
+    const screen = lowPaneScreen(line, 59, { top: 1 });
+    expect(screen.split("\n").slice(1, -1)).toEqual(["  " + suffix]);
+    expect(inputHolds(screen, line)).toBe(length === 40 ? "whole" : "partial");
+  }
+});
+
+test("[REQ-1611][REQ-1617] never authorizes Enter when the bottom clip hides the prompt's end", () => {
+  const line = clippedLine(59, 5);
+  const screen = lowPaneScreen(line, 59, { bottom: 5 });
+  const unrelated = lowPaneScreen("q".repeat(275) + " unrelated ending", 59, { bottom: 5 });
+
+  expect(inputHolds(screen, line)).toBe("partial");
+  expect(inputHolds(unrelated, line)).toBe("none");
+  for (const wasEmpty of [true, false]) {
+    expect(holdForEnter(screen, line, wasEmpty)).toBe("partial");
+    expect(holdForEnter(unrelated, line, wasEmpty)).toBe("partial");
+  }
+});
+
+test("[REQ-1612] distinguishes a top-clipped box from an empty box or no box", () => {
+  expect(inputBoxEmpty(lowPaneScreen(clippedLine(40, 1), 40, { top: 1 }))).toBe(false);
+  expect(inputBoxEmpty(lowPaneScreen(clippedLine(59, 5), 59, { bottom: 5 }))).toBe(false);
+  expect(inputBoxEmpty(lowPaneScreen("", 40))).toBe(true);
+  expect(inputBoxEmpty("No input is visible")).toBeNull();
+});
+
+const startHint = 'Try "create a util logging.py that…"';
+const startHintBox = lowPaneScreen(startHint, 59);
+
+test("[REQ-1618] recognizes an empty input box as untyped", () => {
+  expect(inputBoxUntyped(lowPaneScreen("", 59))).toBe(true);
+});
+
+test("[REQ-1618] recognizes a one-row quoted start hint as untyped but not empty", () => {
+  expect(inputBoxUntyped(startHintBox)).toBe(true);
+  expect(inputBoxEmpty(startHintBox)).toBe(false);
+});
+
+for (const [description, screen] of [
+  ["the hint has a second input row", startHintBox.replace("\n" + "─".repeat(59), "\n  more text\n" + "─".repeat(59))],
+  ["draft text starts with Try but has no quotes", lowPaneScreen("Try a different approach", 59)],
+  ["draft text starts with Try and a quote but has no closing quote", lowPaneScreen('Try "a different approach', 59)],
+  ["the box contains other draft text", lowPaneScreen('Review "the logging changes"', 59)],
+  ["a hint-shaped row is clipped above", lowPaneScreen("x".repeat(55) + " " + startHint, 59, { top: 1 })],
+  ["a hint-shaped row is clipped below", lowPaneScreen(startHint + " " + "x".repeat(55), 59, { bottom: 1 })],
+  ["there is no input box", "Earlier answer\n" + startHint],
+] as const) {
+  test(`[REQ-1618] does not report untyped input when ${description}`, () => {
+    expect(inputBoxUntyped(screen)).toBe(false);
+  });
+}
+
+for (const [description, text, untyped] of [
+  ["accepts exactly one quoted hint", 'Try "npm test and then npm run lint"', true],
+  ["rejects two quoted parts", 'Try "npm test" and then "npm run lint"', false],
+  ["rejects a quote inside the quoted part", 'Try "npm "test""', false],
+  ["rejects text after the closing quote", 'Try "npm test" and report the result', false],
+] as const) {
+  test(`[REQ-1619] ${description} in a one-row input box`, () => {
+    const screen = lowPaneScreen(text, 59);
+
+    expect(inputBoxUntyped(screen)).toBe(untyped);
+  });
+}
+
+test("[REQ-1613] checks both the visible span and the hidden rows before it", () => {
+  const line = clippedLine(59, 5);
+  const screen = lowPaneScreen(line, 59, { top: 5 });
+  expect(inputIsPartOf(screen, line)).toBe(true);
+  expect(inputIsPartOf(screen.replace("↑ 5 more", "↑ 4 more"), line)).toBe(false);
+  expect(inputIsPartOf(screen.replace("↑ 5 more", "↑ 6 more"), line)).toBe(false);
+  expect(inputIsPartOf(lowPaneScreen(line + " unrelated draft", 59, { top: 5 }), line)).toBe(false);
+});
+
+test("[REQ-1614] aboveInput excludes the clipped box and the footer", () => {
+  const history = "Earlier request\nEarlier answer";
+  const screen = lowPaneScreen(clippedLine(59, 5), 59, { top: 5 });
+  expect(aboveInput(history + "\n" + screen + "\nIdle")).toBe(history);
+});
+
+test("[REQ-1615] whole boxes still distinguish empty input from an intact prompt", () => {
+  const line = clippedLine(59, 1);
+  const screen = lowPaneScreen(line, 59);
+  expect(inputBoxShown(screen)).toBe(true);
+  expect(inputBoxEmpty(screen)).toBe(false);
+  expect(inputHolds(screen, line)).toBe("whole");
+  expect(inputIsPartOf(screen, line)).toBe(true);
+  expect(inputBoxEmpty(lowPaneScreen("", 59))).toBe(true);
+});
+
+test("[REQ-1615] a dialog is not input and a borderless prompt still counts", () => {
+  expect(inputBoxEmpty("──────\nChoose an option\n❯ Continue\n──────")).toBeNull();
+  const line = "report the result";
+  expect(inputBoxShown("Earlier answer\n❯ " + line)).toBe(true);
+  expect(inputHolds("Earlier answer\n❯ " + line, line)).toBe("whole");
+  expect(aboveInput("Earlier answer\n❯ " + line)).toBe("Earlier answer");
+  expect(inputBoxShown("Earlier answer")).toBe(false);
+});
+
+for (const { height, screen } of measuredScreens) {
+  test(`[REQ-1610][REQ-1611][REQ-1612][REQ-1613] reads the measured 59-column layout at height ${height}`, () => {
+    expect(inputBoxShown(screen)).toBe(false);
+    expect(inputBoxEmpty(screen)).toBe(false);
+    expect(inputHolds(screen, measuredLine)).toBe("whole");
+    expect(inputIsPartOf(screen, measuredLine)).toBe(true);
+  });
+}
+
+const enterLine = clippedLine(59, 1);
+const shortEnterLine = "a".repeat(55) + "z".repeat(39);
+for (const [line, visibleLine, evidence] of [
+  [enterLine, enterLine, "whole"],
+  [shortEnterLine, shortEnterLine, "partial"],
+  [enterLine, "a".repeat(55) + "z".repeat(45), "none"],
+] as const) {
+  test(`[REQ-1617] gates Enter when clipped input evidence is ${evidence}`, () => {
+    const screen = lowPaneScreen(visibleLine, 59, { top: 1 });
+    expect(inputHolds(screen, line)).toBe(evidence);
+    expect(holdForEnter(screen, line, true)).toBe(evidence === "whole" ? "whole" : "partial");
+    expect(holdForEnter(screen, line, false)).toBe("partial");
+  });
+}
+
+test("[REQ-1617] preserves whole-box evidence whether or not prior input was empty", () => {
+  for (const [text, evidence] of [
+    [enterLine, "whole"],
+    [enterLine + " unrelated draft", "partial"],
+    ["", "none"],
+  ] as const) {
+    const screen = lowPaneScreen(text, 59);
+    expect(holdForEnter(screen, enterLine, true)).toBe(evidence);
+    expect(holdForEnter(screen, enterLine, false)).toBe(evidence);
+  }
 });
 
 test("[REQ-1061] only the stopped stage's own untyped record permits another attempt", () => {

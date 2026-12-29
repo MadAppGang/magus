@@ -108,7 +108,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
       terminator, all remaining tokens are literal text regardless of leading dashes.
 
       Save parsed config to ${SESSION_PATH}/config.json:
-      {"interactive": bool, "skip_review": bool, "unanimous": bool, "skip_monitor": bool, "models": "none" | "a,b", "scope": "production-grade"}
+      {"interactive": bool, "skip_review": bool, "unanimous": bool, "skip_monitor": bool, "models": "none" | "a,b", "scope": "production-grade", "role": null | "manager" | "child"}
     </flag_parsing>
 
     <consensus_rules>
@@ -153,6 +153,22 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
     <objective>Load skills, establish session, parse flags, isolate bug description</objective>
     <steps>
 
+      <step name="session-role">
+        Run this once, before any question:
+        ```bash
+        bun --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/managed-role.ts"
+        ```
+        It prints `{"role":"manager"|"child"|null}`. Keep the answer as ROLE; flag-parsing
+        saves it in config.json.
+        - `null`, or the program fails: nothing changes.
+        - `manager`: automation is autonomous. Step 5d is not asked; take its recommended
+          option. Every other question is still the user's, here in this session.
+        - `child`: automation is autonomous, and nobody reads this pane. Read
+          `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/child-route.md` now and follow it at
+          every step of this command that asks.
+        A flag in $ARGUMENTS wins over both: with `--interactive` the plan is confirmed.
+      </step>
+
       <step name="load-skills">
         Invoke the following skills via the Skill tool to load their patterns before
         any delegation or localization work:
@@ -180,7 +196,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         - Set corresponding variables (`--models` consumes the token after it)
         - Remove flag tokens to produce BUG_DESCRIPTION (clean description without flags)
         - Save to ${SESSION_PATH}/config.json:
-          {"interactive": false, "skip_review": false, "unanimous": false, "skip_monitor": false, "models": "none", "scope": "production-grade"}
+          {"interactive": false, "skip_review": false, "unanimous": false, "skip_monitor": false, "models": "none", "scope": "production-grade", "role": null}
       </step>
 
       <step name="resolve-models">
@@ -221,7 +237,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         ```bash
         cat > "${SESSION_PATH}/run.json" <<EOF
         {"command": "/dev:fix", "depth": "production-grade",
-         "automation": "$( [ "$INTERACTIVE" = true ] && echo interactive || echo guided )",
+         "automation": "$(jq -r 'if .interactive then "interactive" elif .role then "autonomous" else "guided" end' "${SESSION_PATH}/config.json")",
          "models": "${MODELS}", "skip_review": ${SKIP_REVIEW:-false},
          "unanimous": ${UNANIMOUS:-false}, "started_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
         EOF
@@ -538,7 +554,12 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         ```
       </step>
 
-      <step>Read ${SESSION_PATH}/root-cause.md and verify the structure is complete before the review gate</step>
+      <step>
+        Read ${SESSION_PATH}/root-cause.md and verify the structure is complete before the review gate.
+        When the fix approach makes a security decision, write it down as "Writing an entry" in
+        `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/security-sitting.md` says. The same holds
+        for one that a later phase makes.
+      </step>
 
       <review_gate name="Phase A — Root Cause Consensus" condition="unless SKIP_REVIEW=true">
         <step>
@@ -662,8 +683,17 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
           - Non-zero claudish exit code → treat that model as ABSTAIN
           - Count: APPROVE, REJECT, ABSTAIN totals
 
-          Tally per <consensus_rules> — the counts A-R-X against the resolved N —
-          then act on the word:
+          Tally per <consensus_rules> — the counts A-R-X against the resolved N.
+
+          **Before you act on the word**, also on STRONG, run the single-reviewer finding
+          step: `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md`, step 5b. Here
+          `--severe-from` is 0, because a root-cause vote grades no findings:
+          ```bash
+          bun --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/review-verdict.ts" single --approve <A> --reject <R> --abstain <X> --severe-from 0 [--unanimous]
+          ```
+          When that step ends in SETTLED_SINGLE, proceed to PATCH with the corrected
+          root-cause.md and skip the list below. Otherwise act on the word, for what is
+          still open:
           - STRONG → proceed to PATCH (under --unanimous only when A = N; any
             other STRONG is handled as DIVERGENT)
           - REJECT cycle: extract ALTERNATIVE_HYPOTHESES from rejectors →
@@ -681,7 +711,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
           - All vote file contents
           - Parsed verdicts table
           - The tally `A-R-X`, N, and the <consensus_rules> row it matched
-          - Action taken (PROCEED | REJECT_CYCLE | MANUAL_SELECTION)
+          - Action taken (PROCEED | SETTLED_SINGLE | REJECT_CYCLE | MANUAL_SELECTION)
         </step>
       </review_gate>
 
@@ -913,6 +943,8 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
 
         Do NOT offer downgrade if any test failed or any quality check failed.
         If SKIP_REVIEW was already set via --no-review flag, skip this question entirely.
+        When ROLE is `manager` or `child`, print the refresher, do not ask, and continue with
+        the full review and monitoring.
       </step>
 
     </steps>
@@ -1153,7 +1185,17 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
 
       <step>
         Tally per <consensus_rules> — the counts A-R-X against the resolved N; the
-        aggregator's `VERDICT:` line is that word when it ran — then act on it:
+        aggregator's `VERDICT:` line is that word when it ran.
+
+        **Before you act on the word**, also on STRONG, run the single-reviewer finding step:
+        `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md`, step 5b. Here
+        `--severe-from` is 1 when the internal report holds a CRITICAL or HIGH finding, else 0:
+        ```bash
+        bun --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/review-verdict.ts" single --approve <A> --reject <R> --abstain <X> --severe-from <0|1> [--unanimous]
+        ```
+        When that step ends in SETTLED_SINGLE, proceed to DOCUMENT and skip the list below.
+        Otherwise, a shared finding or HIGH regression risk included, act on the word for
+        what is still open:
         - STRONG → proceed to DOCUMENT (under --unanimous only when A = N; any
           other STRONG is handled as DIVERGENT)
         - REJECT + any REGRESSION_RISK:HIGH → block commit → AskUserQuestion:
@@ -1163,14 +1205,15 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
           re-vote once (max 1 re-vote)
         - Still REJECT after re-vote → AskUserQuestion with all verdicts; require user decision
         - DIVERGENT → AskUserQuestion with full evidence; require user decision
-        - A REJECT with no REGRESSION_RISK or PATCH_SCOPE_ASSESSMENT — the mapped
-          internal report — matches neither field rule: AskUserQuestion with the
-          report's CRITICAL and HIGH findings as the evidence; require user decision
+        - Any other REJECT that is left, the mapped internal report included →
+          AskUserQuestion with every open point as the evidence; require user decision, and
+          commit nothing before it
 
         With MODELS "none", N = 1 and the mapped vote is the result: APPROVE (PASS)
-        is STRONG and proceeds, REJECT (FAIL) is REJECT and goes to AskUserQuestion
-        with the report's findings, and ABSTAIN — CONDITIONAL, a missing file, or a
-        report with no `**Verdict**:` line — is DIVERGENT.
+        is STRONG, REJECT (FAIL) is REJECT, and ABSTAIN — CONDITIONAL, a missing file, or
+        a report with no `**Verdict**:` line — is DIVERGENT. A FAIL, and a CONDITIONAL with
+        a HIGH finding, are a single reviewer's: the step above comes first, and the list
+        gets only what it leaves open.
       </step>
 
       <step>
@@ -1180,7 +1223,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
           — taken from patch-consolidated.md when the aggregator ran; the internal
           row shows the mapped vote with the reviewer's verdict in parentheses
         - The tally `A-R-X`, N, the <consensus_rules> row it matched, and MODELS as resolved
-        - Action taken (PROCEED | BLOCK | NARROW_AND_REVOTE | MANUAL_DECISION)
+        - Action taken (PROCEED | SETTLED_SINGLE | BLOCK | NARROW_AND_REVOTE | MANUAL_DECISION)
       </step>
 
     </steps>
@@ -1294,6 +1337,15 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
     <objective>Git commit with review-informed message; produce full fix session report</objective>
     <steps>
 
+      <step name="security-sitting">
+        Before the commit, run
+        `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/security-sitting.md`, "The step", also when
+        a review was skipped. It asks nothing when no security decision is waiting. When it ends
+        in `Stop`, skip the commit step and write the report. While a child waits for its
+        manager, commit nothing. Once it has passed, commit right after its last `check`
+        (item 7 there), with nothing in between.
+      </step>
+
       <step name="git-commit">
         Git commit — include key findings from root-cause.md and patch-review.md:
         ```bash
@@ -1371,7 +1423,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         - Monitoring: {VERIFIED|TIMEOUT|SKIPPED|FAIL}
 
         ## Issues
-        {known issues, anything skipped or still failing, and every line of gates.log verbatim — or "None"}
+        {known issues, anything skipped or still failing, and every line of gates.log verbatim, the `single finding:` lines included — or "None"}
 
         ## Decisions That Changed
         {one line each, `{phase}: {was} → {now} — {why}` (a replaced hypothesis, a Phase A/B choice, a return to PLAN) — or "None"}
@@ -1406,6 +1458,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
   | Cannot reproduce bug | AskUserQuestion for more context (exact error message, reproduction steps, env) |
   | LOCALIZE finds 0 candidates | Widen keyword search in Strategy B; AskUserQuestion to ask user to point to suspect file |
   | Strategy A unavailable (no stack trace) | Fall back to Strategy B keyword grep; note reduced signal in localization.md |
+  | Phase A or B: `review-verdict.ts single` prints `true` | The single-reviewer finding step (`team-gate/SKILL.md`, step 5b) comes first, whatever the word; the Phase A and Phase B rows below are for what it leaves open |
   | Phase A DIVERGENT | Surface every diagnosis via AskUserQuestion; require manual hypothesis selection |
   | Phase A still REJECT after re-vote | AskUserQuestion with all vote outputs; require user to select or provide root cause |
   | RED test passes unexpectedly (Step 4b) | Return to Step 4a with: "Test passed unexpectedly — revise to correctly trigger the bug" |
@@ -1424,8 +1477,8 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
   | `--models` names an id no installed CLI carries (claudish absent) | Skip it and log `gate skipped: <gate> slot <id> — no installed CLI carries it`; it is not a panel member, so it is not in N |
   | `--models` names an id the catalog does not carry | Stop in Phase 0; show the id and the live alternatives from `list_models`; never substitute a near match or a lower version |
   | Internal Phase B slot FAILED, or its report without a `**Verdict**:` line | Re-run it once, alone; still no report → ABSTAIN with CONFIDENCE=0 — never counted as agreement; with MODELS "none" that is DIVERGENT → AskUserQuestion |
-  | Internal Phase B verdict CONDITIONAL | Maps to ABSTAIN; with MODELS "none" that is DIVERGENT → AskUserQuestion with the report's findings |
-  | Internal Phase B verdict FAIL | Maps to REJECT; it carries no REGRESSION_RISK or PATCH_SCOPE field, so it goes to AskUserQuestion with the report's CRITICAL and HIGH findings |
+  | Internal Phase B verdict CONDITIONAL | Maps to ABSTAIN; with a HIGH finding and MODELS "none", the single-reviewer finding step; what it leaves open, or no HIGH finding: DIVERGENT → AskUserQuestion with the report's findings |
+  | Internal Phase B verdict FAIL | Maps to REJECT; it carries no REGRESSION_RISK or PATCH_SCOPE field, so what the single-reviewer finding step leaves open goes to AskUserQuestion with the report's CRITICAL and HIGH findings |
   | Step 1a or Step 4e finds no repoPath/baselineCommit | STOP before any capture — the script would also exit 2 on the empty value; this stop names the step that did not run |
   | Tree already dirty at Step 1a | One line to the user, then continue; those paths are excluded from the commit, never stashed or committed |
   | `dirty-at-start.txt` missing at the commit step | STOP — Step 1a did not run; staging without the subtraction commits pre-session work |
@@ -1566,7 +1619,9 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
 - REGRESSION_RISK: {HIGH|MEDIUM|LOW | N/A}
 
 **Gates** (`${SESSION_PATH}/gates.log`, verbatim):
-{every line of gates.log — `gate skipped: …`, `gate not met: …`, `gate override: …` — or the one line `no gate skipped, no gate below minimum`}
+{every line of gates.log — `gate skipped: …`, `gate not met: …`, `gate override: …`, `single finding: …` — or the one line `no gate skipped, no gate below minimum`}
+
+**Security decisions**: {none | S1, S2 approved | not approved: S1 — nothing was committed}
 
 **Monitoring**: {VERIFIED (Sentry/CloudWatch) | SKIPPED (no env vars) | TIMEOUT | FAIL}
 

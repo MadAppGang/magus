@@ -158,7 +158,7 @@ export function isOwn(own: OwnTicket | null, target: GuardTarget): boolean {
 
 const R_LAUNCH =
   "Tickets and ticket sessions belong to triage. Send triage the request by SendMessage, with what you read or ran. " +
-  "A child for a part in another repo opens with child-pane.ts open; ticket-window.ts --dry-run checks a start and opens nothing.";
+  "A child opens with child-pane.ts open; ticket-window.ts --dry-run checks a start and opens nothing.";
 const R_CHILD_LAUNCH = "A child starts no sessions. Send the need to your manager by SendMessage.";
 const R_CHILD_PANES = "A child opens no panes and starts no sessions. Send the need to your manager by SendMessage.";
 const R_CHILD_PANE_FORM = `Run child-pane.ts as ${scriptCommand("${CLAUDE_PLUGIN_ROOT}", "scripts/child-pane.ts")} <command> …, with no assignment in front and no $(…) or backtick.`;

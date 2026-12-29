@@ -150,6 +150,8 @@ Track all progress in ${SESSION_PATH}/implementation-log.md:
 - `## Decisions changed` — one line per decision that changed, appended when it changes:
   `{phase}: {was} → {now} — {why}` (a plan deviation, an assumption the developer made, a
   retry with a different approach). Phase 8 reports this section to the user.
+- A security decision made while building is no log line: write it down as "Writing an entry" in
+  `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/security-sitting.md` says
 - `## Expected test failures` — one entry per existing test the spec intentionally breaks:
   the test, the requirement, and the observed failure. Phase 6 updates those tests.
 

@@ -6,8 +6,8 @@ window or herdr tab and git worktree:
 | Level | How many | What it does |
 |---|---|---|
 | **Triage** | One per product, at the main checkout | The only session that starts ticket sessions, files tickets or changes their scope. Places what managers find, keeps the plan, the status and the product's workbook, and checks overlaps between running work. Writes no code. |
-| **Manager** | One per ticket, in its own window or tab and worktree | Reads the ticket, starts the matching dev workflow (`/dev:fix` for a bug, `/dev:dev` for a feature or improvement), owns the work through release, and runs child sessions for parts in other repos. |
-| **Child** | As many as a ticket needs, beside its manager: a pane of the manager's tmux window or herdr tab | Does one named part, usually in another repo, and reports only to its manager. |
+| **Manager** | One per ticket, in its own window or tab and worktree | Reads the ticket, starts the matching dev workflow (`/dev:fix` for a bug, `/dev:dev` for a feature or improvement), owns the work through release, and runs a child session for each isolated task when the ticket holds two or more. |
+| **Child** | As many as a ticket needs, beside its manager: a pane of the manager's tmux window or herdr tab | Does one isolated task in its own worktree, in the same repo or another, and reports only to its manager. |
 
 Messages go child → manager → triage and back the same way. The shared rules all three
 levels follow are in `references/three-levels.md`.
@@ -29,7 +29,8 @@ instead of making you wait, and the session that clears a wait tells the waiter 
 - `bun`, `git` and the `claude` CLI on `PATH`.
 - Claude Code running inside **tmux** or **herdr**. herdr is looked for at `HERDR_BIN_PATH`,
   then on `PATH`, then at `~/.local/bin/herdr`.
-- The `dev` plugin, for the workflows a manager starts.
+- The `dev` plugin, 9.10.0 or later, for the workflows a manager starts and the security sitting
+  before a merge.
 - `gh`, signed in, for GitHub Issues; a Linear MCP server for Linear.
 - A bash or zsh shell in new panes. The launcher types a POSIX shell line into the new
   pane; with another shell (fish, for example) set `ORCHESTRATOR_LAUNCH` to a command that
@@ -52,9 +53,9 @@ is skipped.
    `/dev:dev <id> <url> — <title>. Automation: autonomous.` for a feature or an improvement. A
    ticket with no kind label is not started: triage asks you once which kind it is and sets the
    label first.
-3. When a ticket needs work in another repo, its manager opens a child beside itself, in a
-   pane of its tmux window or herdr tab, and gives it a workflow and its part as the first
-   prompt. You do not start children yourself.
+3. When a ticket holds two or more isolated tasks, in one repo or several, its manager opens a
+   child for each beside itself, in a pane of its tmux window or herdr tab, and gives it a workflow
+   and its part as the first prompt. You do not start children yourself.
 
 A started session is not told its role by a skill: the SessionStart hook puts the rules of its
 role into its first context, with the paths of the full skill and of the shared rules.
@@ -279,11 +280,18 @@ holds one is not laid out at all, because a layout moves every pane there is: `o
 child in another tab is not brought back into it. When a board's file cannot be read, any pane may
 be one: nothing is moved, and the reason is `board-unreadable`.
 
-A child closes only after it has reported and its work is proven merged (the PR is
-`MERGED`, or its branch is in the default branch). The manager then types `/quit`, chooses
-**Remove worktree**, which also deletes the branch, and closes the pane. Work that is not
-proven merged keeps its worktree; the manager's final report names it with its branch and
-last commit.
+**Children in one repo share the ticket's branch.** The manager pushes its branch first. Each child
+starts from it in its own worktree, rebases its commits onto what the others have delivered, and
+pushes them to that branch, never with force. The ticket keeps one pull request, which the manager
+opens, merges and releases. The commands are in `skills/child/SKILL.md`, under "Delivering into the
+ticket's branch".
+
+A child closes only after it has reported and its work is proven: delivered (its commits are in
+the ticket's branch on origin), or merged (the PR is `MERGED`, or its branch is in the default
+branch). Its worktree must hold no changed or new file. The manager then types `/quit`, chooses
+**Remove worktree**, which also deletes the branch, and closes the pane. Work that is not proven,
+or a file that is not committed, keeps its worktree; the manager's final report names it with its
+branch and last commit.
 
 A child's own terminal slots are isolated: a beside or window slot it opened would land in
 its manager's window or session, so it never opens one.
@@ -430,8 +438,10 @@ the prompt, the screen judges, and the line says `SENT (screen only)`: the promp
 characters show above the input box, under tmux and herdr alike. A changed screen, or herdr
 reporting the agent working, is not enough on its own. Enter is pressed only once the input box
 begins with the first 40 characters of the typed line, holds them no second time, and ends with its
-last 40. Both waits together can add up to 43 s to a start. Every typed prompt is at most
-600 characters: a longer one is written whole to `prompts/delivery-<pane key>.<epoch ms>.brief.txt`
+last 40. In a low pane Claude Code hides the box's first rows under a line that says "↑ N more".
+Enter then needs three things: nobody had typed in the box right before (it was empty, or showed
+only a fresh session's own `Try "…"` hint); at least 40 characters of the line's end show, with
+nothing after them; and the rest of the line takes exactly N rows. Both waits together can add up to 43 s to a start. Every typed prompt is at most 600 characters: a longer one is written whole to `prompts/delivery-<pane key>.<epoch ms>.brief.txt`
 and only its head (the text before the first " — ") is typed with the brief's path, logged as a
 `BRIEF:` line. The other prompt outcomes:
 
@@ -1037,7 +1047,8 @@ logged as `KEPT` with the reasons:
   nothing while the branch's own changes are not empty (a squash merge); the remote-tracking
   branch is read as it is on disk, with no fetch. The merge test runs in a scratch
   repository with no git configuration and no attributes, so a merge driver cannot make
-  unmerged work look merged;
+  unmerged work look merged. A child that delivered into its ticket's branch passes once that
+  branch is merged. After a squash merge it is kept when a later commit changed the same lines;
 - no lock naming a running Claude Code, and no lock a person set;
 - no running process has its working directory inside it;
 - every session recorded in it has ended, and none of them left an open question or notes that

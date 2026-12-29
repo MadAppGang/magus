@@ -23,31 +23,45 @@ Say, in one line: **Phase 8 — starting.**
 - ${SESSION_PATH}/validation/result-iteration-{latest}.md
 - ${SESSION_PATH}/validation/screenshot-*.png
 - ${SESSION_PATH}/gates.log
+- the branch's security decisions: `init`, then `list`, of the program that
+  `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/security-sitting.md`, "The program", describes;
+  exit 5: "With no git repo" there
 - Model performance statistics (if multi-model used)
 
 ### Step 8.4: Generate final report
-Generate final report at ${SESSION_PATH}/report.md:
+**Before you write the report**, mark the security sitting as pending. A complete report closes
+the run, and this mark keeps it open until Step 8.7b removes it:
+```bash
+META="${SESSION_PATH}/session-meta.json"
+jq '.securitySitting = "pending"' "$META" > "${META}.tmp" && mv "${META}.tmp" "$META"
+```
+
+Then generate the final report at ${SESSION_PATH}/report.md:
 
 Include:
 - Feature summary
 - Requirements fulfilled checklist
 - Architecture decisions
 - Implementation notes (files created, lines added)
-- Review feedback summary (consensus analysis if multi-model)
+- Review feedback summary (consensus analysis if multi-model): the last verdict, its CRITICAL and
+  HIGH counts without the settled findings, and how many were settled
 - Test coverage and results
 - **REAL VALIDATION RESULTS** (with screenshots)
 - Outer loop iterations used
 - Model performance statistics (if applicable)
-- Known issues (if any), including the skip and override lines in gates.log
+- Known issues (if any), including the skip and override lines in gates.log and every
+  `single finding:` line
+- Security decisions that are not approved yet, by id and title, or "None"; after exit 5 in
+  Step 8.3, as "With no git repo" says
 - Decisions that changed during the run, and why (the "Decisions changed" sections of architecture.md and implementation-log.md)
 - Recommendations for next steps
 
 ### Step 8.5: Update session-meta.json
 Update ${SESSION_PATH}/session-meta.json:
-- Set status: "completed"
-- Add completion timestamp
 - Record outer loop iterations used
 - Update checkpoint to final phase
+
+Leave `status` as it is: the run stays open until the security sitting is over (Step 8.7b).
 
 ### Step 8.6: Prepare model performance (if multi-model)
 If multi-model validation was used, prepare — do not print yet:
@@ -62,16 +76,34 @@ Present the summary to the user FIRST, using the `<completion_message>` template
 `commands/dev.md`: its four-part block opens it — **Done**, **How it was checked**,
 **Issues**, **Decisions that changed**. Fill the parts from the artifacts gathered in
 Step 8.3: the commands and results from `tests/test-results.md` and the validation result,
-the skip and override lines from `${SESSION_PATH}/gates.log`, and the "Decisions changed"
-sections of `architecture.md` (Phase 3) and `implementation-log.md` (Phase 4 onward).
+the skip and override lines and every `single finding:` line from
+`${SESSION_PATH}/gates.log`, the security decisions that are not approved yet, and the
+"Decisions changed" sections of `architecture.md` (Phase 3) and `implementation-log.md` (Phase 4 onward).
 The model performance from Step 8.6, if any, goes below the four-part block.
 
 Print it as text in this same turn, BEFORE any AskUserQuestion call. AskUserQuestion stops
 the turn, so the user must already be reading the report when the question appears under
 it. Any question comes after the report, through AskUserQuestion where a step names one.
 
+### Step 8.7b: Security sitting
+After the summary and before anything is merged:
+
+1. Run `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/security-sitting.md`, "The step". It asks
+   nothing when no security decision is waiting. When session-meta.json holds `securityReopened`,
+   start at item 7 there, not at 1.
+2. When its last `check` passed, or it ended in `Stop`, and only then, remove the mark of
+   Step 8.4 and close the run:
+   ```bash
+   META="${SESSION_PATH}/session-meta.json"
+   jq --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      'del(.securitySitting, .securityReopened) | .status = "completed" | .completedAt = $at' "$META" > "${META}.tmp" \
+     && mv "${META}.tmp" "$META"
+   ```
+
+After a `Stop`, leave out "Merge locally and clean up" below.
+
 ### Step 8.8: Worktree cleanup (if applicable)
-Right after the summary, in the same turn. If worktree was created (WORKTREE_PATH is set),
+Right after the summary and the security sitting. If worktree was created (WORKTREE_PATH is set),
 CALL the AskUserQuestion tool with the four options below. Never ask it as a question in
 the text instead: a question in prose gives the user no options to pick, and the cleanup
 below runs on the option chosen.
@@ -88,7 +120,15 @@ below runs on the option chosen.
       - label: "Discard everything"
         description: "Delete branch and worktree (requires confirmation)"
 
-  Execute chosen option following dev:worktree-lifecycle Phase 6.
+  Execute chosen option following dev:worktree-lifecycle Phase 6. A local merge first runs the
+  last `check` of the sitting (its item 7). When that is not 0, open the run again, do
+  Step 8.7b once more, and merge only when it passed:
+  ```bash
+  META="${SESSION_PATH}/session-meta.json"
+  jq 'del(.completedAt) | .securitySitting = "pending" | .securityReopened = true | .status = "in_progress"' "$META" > "${META}.tmp" \
+    && mv "${META}.tmp" "$META"
+  ```
+  A PR names each security decision that is not approved in its text.
 
 ### Step 8.9: Announce the phase complete
 Say in one line: **Phase 8 — complete**, naming `report.md`. There are no task-list tools;

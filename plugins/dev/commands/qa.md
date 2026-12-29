@@ -11,8 +11,8 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
     Produce tests that check the specification, written by someone who cannot see the
     code. The writer is the top-tier model of one non-Claude family, tried in order: GPT,
     then Gemini, then the first other non-Claude family in claudish's recommended set.
-    When none of them can write, ask the user; never drop to a Claude writer silently. The writer
-    receives the spec, the contract files, the test directory and the stack's testing
+    When none of them can write, the user picks the next step; never drop to a Claude
+    writer silently. The writer receives the spec, the contract files, the test directory and the stack's testing
     guidance — nothing else — because a writer with the implementation in context
     writes tests that restate it.
   </mission>
@@ -34,6 +34,12 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
 
 <workflow>
   <phase number="0" name="Session">
+    - Read the role of this session once, before any question:
+      `bun --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/managed-role.ts"`.
+      It prints `{"role":"manager"|"child"|null}`. On `child` nobody reads this pane: read
+      `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/child-route.md` now, and send both questions of
+      Phase 1 (no writer, failed analyst or fixer) to your manager as it says. With any other
+      answer nothing changes. This is not claudish's child mode, which Phase 1 checks.
     - `SESSION_PATH = ai-docs/sessions/qa-$(date +%Y%m%d-%H%M%S)`; create `${SESSION_PATH}/qa/`.
     - Resolve the stack: `--stack` if given; else `auto` — `go.mod` → `go`; `bunfig.toml`
       or `package.json` with `bun` → `bun`; any `*.stories.*` among the contract paths or

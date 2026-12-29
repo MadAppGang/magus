@@ -172,41 +172,125 @@ function isDrawnLine(line: string): boolean {
   return /^\s*[─-╿]{3,}(?:.*[─-╿])?\s*$/.test(line);
 }
 
+/** The columns of the input box that never hold text: two at the left for the glyph, two at the right. */
+const BOX_MARGIN = 4;
+
+/** How many rows a drawn line says are hidden beyond it, "↑" above or "↓" below; 0 when it says none. */
+function hiddenRows(line: string, arrow: "↑" | "↓"): number {
+  const said = isDrawnLine(line) ? new RegExp(`[─-╿]\\s*${arrow}\\s*(\\d+)\\s+more\\s*[─-╿]`).exec(line) : null;
+  return said === null ? 0 : Number(said[1]);
+}
+
+/**
+ * `closed`: the box's lower line is on screen. `top`: the index of the line
+ * over the box's first row. `above` and `below`: how many rows Claude Code hides
+ * at that end, which it does when the pane is too low for the whole box.
+ * `width`: how many columns of text a row holds.
+ */
+type InputBox = { lines: string[]; closed: boolean; top: number; above: number; below: number; width: number };
+
 /**
  * Claude Code's input box, without its glyph, or null when the screen shows
- * none. It is the `❯` line right under a drawn line, down to the next drawn
+ * none. A drawn line that says rows are hidden above it is the top of a box
+ * whose glyph is among them. Otherwise the box is the `❯` line right under a drawn line, down to the next drawn
  * line. A submitted prompt in the scrollback and the options of a dialog start
  * with `❯` too, but do not stand there. Only a screen with no drawn line at
  * all is read from its last `❯` line to its end; `closed` is false then,
  * because more than the box may follow.
  */
-function inputBox(screen: string): { lines: string[]; closed: boolean } | null {
+function inputBox(screen: string): InputBox | null {
   const lines = screen.split("\n");
-  const boxOf = (from: number, to: number | undefined, closed: boolean) => {
+  const boxOf = (from: number, to: number | undefined, above = 0): InputBox => {
     const [first = "", ...rest] = lines.slice(from, to);
-    return { lines: [first.trimStart().slice(INPUT_GLYPH.length), ...rest], closed };
+    return {
+      lines: [above > 0 ? first : first.trimStart().slice(INPUT_GLYPH.length), ...rest],
+      closed: to !== undefined,
+      top: from - 1,
+      above,
+      below: to === undefined ? 0 : hiddenRows(lines[to]!, "↓"),
+      width: Bun.stringWidth((lines[from - 1] ?? "").trim()) - BOX_MARGIN,
+    };
   };
   const drawn = lines.flatMap((line, i) => (isDrawnLine(line) ? [i] : []));
   if (drawn.length === 0) {
     const at = lastInputLine(lines);
-    return at < 0 ? null : boxOf(at, undefined, false);
+    return at < 0 ? null : boxOf(at, undefined);
   }
   for (let i = drawn.length - 2; i >= 0; i--) {
     const from = drawn[i]! + 1;
-    if (lines[from]!.trimStart().startsWith(INPUT_GLYPH)) return boxOf(from, drawn[i + 1], true);
+    const above = hiddenRows(lines[from - 1]!, "↑");
+    if (above > 0 || lines[from]!.trimStart().startsWith(INPUT_GLYPH)) return boxOf(from, drawn[i + 1], above);
   }
   return null;
 }
 
+/** Whether Claude Code shows only a part of its input box. */
+export function inputBoxClipped(screen: string): boolean {
+  const box = inputBox(screen);
+  return box !== null && (box.above > 0 || box.below > 0);
+}
+
 /**
- * Whether Claude Code's input box is empty; a hint in it counts as text. Null
+ * How many rows of `width` columns `text` takes, wrapped at its spaces. A word
+ * longer than a row is broken; `fillRow` says whether it starts in what is left
+ * of the row before it or on a row of its own.
+ */
+function rowsTaken(text: string, width: number, fillRow: boolean): number {
+  let rows = 1;
+  let used = 0;
+  for (const word of text.trim().split(/\s+/)) {
+    const size = Bun.stringWidth(word);
+    const start = used === 0 ? 0 : used + 1;
+    if (start + size <= width) {
+      used = start + size;
+      continue;
+    }
+    const here = used === 0 || (fillRow && size > width) ? Math.max(0, width - start) : 0;
+    const more = Math.ceil((size - here) / width);
+    rows += more;
+    used = size - here - (more - 1) * width;
+  }
+  return rows;
+}
+
+/**
+ * Whether the rows hidden above the box can be the part of `line` in front of
+ * its character number `at`, layout characters not counted. That part must take
+ * exactly as many rows as are hidden: more rows hide something else too, and
+ * fewer cannot hold it. A few characters more in a row that wrapped early do
+ * not show in the count.
+ */
+function hiddenIsLineBefore(box: InputBox, line: string, at: number): boolean {
+  if (at <= 0 || box.width <= 0) return false;
+  let end = 0;
+  for (let seen = 0; seen < at; end++) if (bare(line[end]!) !== "") seen++;
+  const hidden = line.slice(0, end);
+  return rowsTaken(hidden, box.width, true) <= box.above && box.above <= rowsTaken(hidden, box.width, false);
+}
+
+/**
+ * Whether Claude Code's input box is empty; a hint in it counts as text, and so
+ * do hidden rows. Null
  * when the screen shows no input box, which on a screen with no drawn lines
  * means no `❯` line among the last INPUT_TAIL_LINES.
  */
 export function inputBoxEmpty(screen: string): boolean | null {
   const box = inputBox(screen);
   if (box === null || (!box.closed && !inputBoxShown(screen))) return null;
+  if (box.above > 0 || box.below > 0) return false;
   return bare(box.closed ? box.lines.join("") : box.lines[0]!) === "";
+}
+
+/**
+ * Whether nobody has typed in Claude Code's input box: it is empty, or its one
+ * row is the example a fresh session shows there (`Try "…"`, one quoted part and
+ * nothing after it), which goes away with the first character typed. False when the whole box is not on screen.
+ */
+export function inputBoxUntyped(screen: string): boolean {
+  if (inputBoxEmpty(screen) === true) return true;
+  const box = inputBox(screen);
+  if (box === null || !box.closed || box.above > 0 || box.below > 0 || box.lines.length !== 1) return false;
+  return /^Try\s"[^"]+"$/.test(box.lines[0]!.trim());
 }
 
 export type InputHold = "whole" | "partial" | "none" | "unseen";
@@ -215,9 +299,13 @@ export type InputHold = "whole" | "partial" | "none" | "unseen";
  * How much of `line` Claude Code's input box shows. "whole": the box begins
  * with the line's first EVIDENCE_CHARS characters, holds them no more often
  * than the line does, and ends with its last EVIDENCE_CHARS; in a box whose end
- * is not drawn, the last ones only have to be there. Only then may Enter go:
+ * is not drawn, the last ones only have to be there. In a box whose first rows
+ * are hidden, what shows is the line's end, at least EVIDENCE_CHARS characters
+ * of it, and the hidden rows are as many as the rest of the line takes; with
+ * rows hidden below, the box is never "whole". Only then may Enter go:
  * text in front of the line or after it, or a second copy, would be submitted
- * with it. "partial": either end is there. "none": a box is there and holds
+ * with it. "partial": either end is there, or as much of the line's last
+ * characters as the hidden rows leave on screen. "none": a box is there and holds
  * neither. "unseen": the screen shows no input box, so where the line went is
  * not known. A long line wraps in the box, so both sides are compared with
  * whitespace and box-drawing characters removed.
@@ -231,8 +319,27 @@ export function inputHolds(screen: string, line: string): InputHold {
   const text = bare(box.lines.join(""));
   const copies = (where: string): number => where.split(head).length - 1;
   const ends = box.closed ? text.endsWith(tail) : text.includes(tail);
-  if (text.startsWith(head) && copies(text) === copies(bare(line)) && ends) return "whole";
-  return text.includes(head) || text.includes(tail) ? "partial" : "none";
+  const full = bare(line);
+  const isLineEnd = box.above > 0 && text !== "" && full.endsWith(text);
+  const whole =
+    box.above > 0
+      ? isLineEnd && text.length >= EVIDENCE_CHARS && hiddenIsLineBefore(box, line, full.length - text.length)
+      : text.startsWith(head) && copies(text) === copies(full) && ends;
+  if (whole && box.below === 0) return "whole";
+  return isLineEnd || text.includes(head) || text.includes(tail) ? "partial" : "none";
+}
+
+/**
+ * `inputHolds` for a caller that typed `line` and is about to press Enter.
+ * `wasEmpty`: `inputBoxUntyped` was true right before the line was typed. Hidden rows
+ * can hold a short text in front of the line that their number does not give
+ * away, so in a clipped box "whole" needs that too. Anything else there is
+ * "partial", never "none", because the hidden rows may hold the line.
+ */
+export function holdForEnter(screen: string, line: string, wasEmpty: boolean): InputHold {
+  const hold = inputHolds(screen, line);
+  if (!inputBoxClipped(screen)) return hold;
+  return hold === "whole" && wasEmpty ? "whole" : "partial";
 }
 
 /**
@@ -240,19 +347,33 @@ export function inputHolds(screen: string, line: string): InputHold {
  * least EVIDENCE_CHARS characters, or all of it, and nothing else, so that
  * clearing the box takes no other text. False for a shorter piece, which a
  * person may have typed, and for the line's end alone, which may stand behind
- * something.
+ * something. With the box's first rows hidden, at least EVIDENCE_CHARS characters
+ * of the line must show, and the hidden rows must be as many as the line takes
+ * in front of them; a few characters more in those rows do not show, so only a
+ * box seen empty before the line was typed is safe to clear then. With rows hidden below, what they hold is not known: false.
  */
 export function inputIsPartOf(screen: string, line: string): boolean {
   const box = inputBox(screen);
-  if (box === null || line.length < EVIDENCE_CHARS) return false;
+  if (box === null || box.below > 0 || line.length < EVIDENCE_CHARS) return false;
   const text = bare(box.lines.join(""));
+  if (box.above > 0) {
+    if (text.length < EVIDENCE_CHARS) return false;
+    const full = bare(line);
+    for (let at = full.indexOf(text); at >= 0; at = full.indexOf(text, at + 1)) if (hiddenIsLineBefore(box, line, at)) return true;
+    return false;
+  }
   return text.startsWith(bare(line.slice(0, EVIDENCE_CHARS))) && bare(line).startsWith(text);
 }
 
-/** The screen above Claude Code's input box: every line before the last `❯` line; the whole screen when it has none. */
+/**
+ * The screen above Claude Code's input box: every line before the last `❯` line,
+ * or before the upper line of a box whose first rows are hidden; the whole
+ * screen when it has neither.
+ */
 export function aboveInput(screen: string): string {
   const lines = screen.split("\n");
-  const at = lastInputLine(lines);
+  const box = inputBox(screen);
+  const at = box !== null && box.above > 0 ? box.top : lastInputLine(lines);
   return at < 0 ? screen : lines.slice(0, at).join("\n");
 }
 

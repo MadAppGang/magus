@@ -32,13 +32,16 @@
  * Never throws, never blocks: exit 0 with nothing on stdout is "not a dev run".
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { consumeDevRunMarker, peekDevRunMarker, writeDevRunMarker } from "./lib/dev-run-marker.ts";
 import {
+  askedIn,
   deriveRunState,
   inProgressSessions,
   type RunState,
 } from "./lib/dev-session-state.ts";
+import { childRules, managedRole, type ManagedRole } from "./lib/managed-role.ts";
 import type { Deps } from "./phase-completion-validator.ts";
 
 export type ClearSource = "clear" | "compact";
@@ -47,6 +50,7 @@ interface HookInput {
   cwd?: string;
   source?: string;
   agent_type?: string;
+  session_id?: string;
 }
 
 const RESUME_SKILL = 'Skill(skill: "dev:dev", args: "--resume <session-id>")';
@@ -57,10 +61,10 @@ const RESUME_SKILL = 'Skill(skill: "dev:dev", args: "--resume <session-id>")';
  * value with newlines or angle brackets could forge a line of this block. Flatten, cap,
  * and never let a missing field read as a real one.
  */
-function clean(value: unknown, fallback = "unknown"): string {
+function clean(value: unknown, fallback = "unknown", max = 200): string {
   if (typeof value !== "string" && typeof value !== "number") return fallback;
   const s = String(value).replace(/[\r\n<>]/g, " ").trim();
-  return s.length === 0 ? fallback : s.slice(0, 200);
+  return s.length === 0 ? fallback : s.slice(0, max);
 }
 
 function describePhases(state: RunState): string[] {
@@ -68,6 +72,29 @@ function describePhases(state: RunState): string[] {
     const detail = p.errors.length > 0 ? ` — ${p.errors.join("; ")}` : "";
     return `  - ${p.phase} ${p.name}: ${p.state}${detail}`;
   });
+}
+
+/** What waits for an answer in this run; nothing when nothing does. */
+function describeWaits(state: RunState): string[] {
+  const lines: string[] = [];
+  if (state.waiting === "damaged") {
+    lines.push(
+      `Waiting:    a question of this run has no answer yet, but ${join(state.sessionPath, "waiting.json")} is damaged. Say so and name the file.`,
+    );
+  } else if (state.waiting) {
+    const { step, question, options, to } = state.waiting;
+    lines.push(
+      `Waiting:    at ${clean(step)}, for the answer of ${clean(to, "the manager session")}. Do not go past that step, whatever the artifacts say.`,
+      `  Question: ${clean(question, "unknown", 2000)}`,
+    );
+    if (options.length > 0) lines.push(`  Options:  ${options.map((o) => clean(o)).join(" | ")}`);
+  }
+  if (state.sittingPending) {
+    lines.push(
+      "Waiting:    the security sitting of Phase 8 has not ended. If report.md is missing or incomplete, run Phase 8 from Step 8.2. If it is complete, do not write it again: print the summary of Step 8.7, then go to Step 8.7b.",
+    );
+  }
+  return lines;
 }
 
 function describeSession(state: RunState): string[] {
@@ -84,12 +111,22 @@ function describeSession(state: RunState): string[] {
       `Checkpoint: lastCompletedPhase=${clean(checkpoint.lastCompletedPhase, "?")} nextPhase=${clean(checkpoint.nextPhase, "?")}   (as recorded — may be stale)`,
     );
   }
+  lines.push(...describeWaits(state));
+  if (state.unprovenIteration) {
+    lines.push(
+      `Iteration:  ${state.unprovenIteration}, with no passing validation on record. The artifacts on disk may be of the iteration before.`,
+    );
+  }
   lines.push("Artifacts on disk — the evidence; trust these over the checkpoint:");
   lines.push(...describePhases(state));
+  // A step outside the phase files, or a damaged file, cannot be placed in the phase list.
+  const questionDecides = state.waiting && askedIn(state.waiting) === null;
   lines.push(
-    state.nextPhase
-      ? `Derived next phase: ${state.nextPhase}`
-      : "Derived next phase: none — every gated phase has its artifacts; only Phase 8 reporting may remain",
+    questionDecides
+      ? `Derived next phase: ${state.nextPhase ?? "none"} from the artifacts — but the question above decides, not the phase`
+      : state.nextPhase
+        ? `Derived next phase: ${state.nextPhase}`
+        : "Derived next phase: none — every gated phase has its artifacts; only Phase 8 reporting may remain",
   );
   return lines;
 }
@@ -115,10 +152,16 @@ export interface ComposeInput {
    * false on every /clear for six hours (review finding, 2026-09-08).
    */
   anySessionDirs: boolean;
+  /** This session's orchestrator role. A child is also told how it asks. */
+  role?: ManagedRole | null;
 }
 
 export function composeResumeContext(input: ComposeInput): string | null {
   const { source, states, markerRecent, anySessionDirs } = input;
+  const isChild = input.role === "child";
+  // The question on disk decides too: after /clear the role may not be bound to the new
+  // session id yet when this hook runs.
+  const hasQuestion = states.some((s) => s.waiting);
   const verb = source === "clear" ? "CLEARED" : "COMPACTED";
 
   if (states.length === 0) {
@@ -133,6 +176,7 @@ export function composeResumeContext(input: ComposeInput): string | null {
     `The context was just ${verb} while a /dev:dev run was in progress. Everything the`,
     "orchestrator knew is gone from context. It is all on disk, and this is it:",
     "",
+    ...(isChild ? [childRules(), ""] : []),
   ];
 
   /**
@@ -146,6 +190,7 @@ export function composeResumeContext(input: ComposeInput): string | null {
     "Decide from the NEXT MESSAGE, and only then:",
     "",
     '  (a) It is "Implement the following plan:" and the plan ends with a <dev-flow> footer,',
+    ...(isChild || hasQuestion ? ["      or it is your manager's reply to a question of this run,"] : []),
     "      or it asks to continue or resume, or it is /dev:dev --resume. Then your first",
     "      action, before implementing anything, is to re-invoke the orchestrator:",
     `        ${RESUME_SKILL}`,
@@ -180,7 +225,8 @@ export function composeResumeContext(input: ComposeInput): string | null {
     return [
       ...head,
       `${states.length} sessions are open. Pick the one named on the \`session:\` line of the`,
-      "plan's <dev-flow> footer; if there is no plan in context, ask the user which one.",
+      `plan's <dev-flow> footer; if there is no plan in context, ask ${isChild ? "your manager" : "the user"} which one.`,
+      ...(hasQuestion ? ["A manager's reply belongs to the session whose question waits."] : []),
       "",
       ...states.flatMap((s) => [...describeSession(s), ""]),
       ...tail,
@@ -254,12 +300,14 @@ async function main(): Promise<void> {
     // planning leaves plan mode running, so only look.
     const markerRecent =
       source === "clear" ? consumeDevRunMarker(cwd, now) : peekDevRunMarker(cwd, now);
-    text = composeResumeContext({ source, states, markerRecent, anySessionDirs });
+    const role = managedRole(input.session_id, process.env, process.env.HOME || homedir());
+    text = composeResumeContext({ source, states, markerRecent, anySessionDirs, role });
     // The resumed run is re-invoked through the Skill tool, which never passes
     // UserPromptSubmit, so nothing else re-arms the marker. If planning is still ahead —
     // Phase 3 not done, or no session yet — the resumed run WILL call ExitPlanMode again
-    // and needs resume-after-plan.ts to speak. Re-arm it for exactly that case.
-    if (text !== null && source === "clear") {
+    // and needs resume-after-plan.ts to speak. Re-arm it for exactly that case. A child
+    // has no plan mode to leave.
+    if (text !== null && source === "clear" && role !== "child") {
       const planningAhead = states.length === 0 || states.some((s) => s.nextPhase === "phase3");
       if (planningAhead) writeDevRunMarker(cwd, now);
     }

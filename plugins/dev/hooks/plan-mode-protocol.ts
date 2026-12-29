@@ -24,12 +24,20 @@
  * sessions its language appeared ZERO times and the fixed tree was indistinguishable from
  * the unfixed one. Moved to this hook, the same words appeared in 5 of 5 (p=0.004).
  * **Do not move it back.**
+ *
+ * It speaks only for a /dev:dev that was typed. The Skill tool starts the command without
+ * a UserPromptSubmit event, so nothing is said on that path; the command text and Phase 3
+ * name the role and plan mode themselves.
  */
+import { homedir } from "node:os";
+import { typedDevCommand } from "./lib/dev-command.ts";
 import { writeDevRunMarker } from "./lib/dev-run-marker.ts";
+import { childRules, managedRole } from "./lib/managed-role.ts";
 
 interface HookInput {
   prompt?: string;
   cwd?: string;
+  session_id?: string;
 }
 
 const chunks: Uint8Array[] = [];
@@ -42,11 +50,32 @@ try {
   process.exit(0); // malformed payload: stay silent rather than inject noise
 }
 
-const prompt = String(input.prompt ?? "");
-// Word-boundaried: `/dev:dever`, or the string inside prose, must not trigger this.
-if (!/(^|\s)\/dev:dev(\s|$)/.test(prompt)) process.exit(0);
+const command = typedDevCommand(String(input.prompt ?? ""));
+if (command === null) process.exit(0);
 
-writeDevRunMarker(input.cwd ?? process.cwd(), Date.now());
+const isChild = managedRole(input.session_id, process.env, process.env.HOME || homedir()) === "child";
+
+// The marker announces a plan approval still to come. A child never has one.
+if (!isChild) writeDevRunMarker(input.cwd ?? process.cwd(), Date.now());
+
+const CHILD_START = `<dev-child-protocol>
+/dev:dev was just invoked. ${childRules()}
+
+Say in one line: "Child session — running the pipeline from Phase 0, without plan mode."
+Depth is Standard and automation is Autonomous, unless your prompt names others. Phase 3
+writes its files directly, and your manager approves the plan. That approval ends the
+planning, it does not end the run: continue at Phase 4.
+</dev-child-protocol>`;
+
+const CHILD_RESUME = `<dev-resume-invocation>
+/dev:dev was invoked with --resume. This is a RESUME, not a new run. Follow the command's
+<resume_protocol> BEFORE Step 0: restore depth and automation from session-meta.json,
+derive the next phase from the artifacts on disk, and continue there. Say in one line
+which session and phase you are resuming.
+
+${childRules()}
+A plan whose approval says pending is sent again, never planned again.
+</dev-resume-invocation>`;
 
 const RESUME_INVOCATION = `<dev-resume-invocation>
 /dev:dev was invoked with --resume. This is a RESUME, not a new run. Follow the command's
@@ -150,13 +179,14 @@ directory yet, or when the hook is disabled.
  * plan-mode protocol from firing over it. The marker above is still written: a resumed
  * run whose next phase is 3 enters plan mode and needs the ExitPlanMode hint.
  */
-const isResume = /(^|\s)\/dev:dev\s+--resume(\s|$)/.test(prompt);
+const fresh = isChild ? CHILD_START : PROTOCOL;
+const resumed = isChild ? CHILD_RESUME : RESUME_INVOCATION;
 
 process.stdout.write(
   JSON.stringify({
     hookSpecificOutput: {
       hookEventName: "UserPromptSubmit",
-      additionalContext: isResume ? RESUME_INVOCATION : PROTOCOL,
+      additionalContext: command.resume ? resumed : fresh,
     },
   }),
 );

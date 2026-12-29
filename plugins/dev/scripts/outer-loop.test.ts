@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { inScratch, initGit, programTestLimit, runBun, scratchGit } from "../gate-program-test-support.ts";
 import {
   canComplete,
   emptyMeta,
+  reopenPlan,
   recordResult,
   startIteration,
   type SessionMeta,
@@ -72,6 +76,78 @@ describe("startIteration", () => {
     expect(out.meta.outerLoop.mode).toBe("limited");
   });
 });
+
+const outerLoopProgram = join(import.meta.dir, "outer-loop.ts");
+const planRecord = (state: string) => JSON.stringify({ schema: 1, state, at: 42 });
+
+function withIterationRepo(run: (cwd: string, sessionPath: string, planPath: string) => void) {
+  inScratch((root) => {
+    const cwd = scratchGit(root);
+    initGit(cwd);
+    const sessionPath = join(cwd, "ai-docs", "sessions", "dev-feature-x");
+    mkdirSync(sessionPath, { recursive: true });
+    run(cwd, sessionPath, join(sessionPath, "plan-approval.json"));
+  });
+}
+
+test.each(["planning", "pending", "approved", "absent"] as const)(
+  "[REQ-1517] start-iteration resets %s only if a plan file exists and leaves it alone at the limit",
+  (state) => withIterationRepo((cwd, sessionPath, planPath) => {
+    const metaPath = join(sessionPath, "session-meta.json");
+    const initial = meta();
+    initial.outerLoop.currentIteration = initial.outerLoop.maxIterations;
+    writeFileSync(metaPath, JSON.stringify(initial));
+    if (state !== "absent") writeFileSync(planPath, planRecord(state));
+    const run = () => runBun(outerLoopProgram, cwd, { args: ["start-iteration", sessionPath] });
+
+    const exhausted = run();
+    expect(exhausted.status, exhausted.stderr).toBe(2);
+    if (state === "absent") expect(existsSync(planPath)).toBe(false);
+    else expect(readFileSync(planPath, "utf8")).toBe(planRecord(state));
+
+    initial.outerLoop.currentIteration = 0;
+    writeFileSync(metaPath, JSON.stringify(initial));
+    const started = run();
+    expect(started.status, started.stderr).toBe(0);
+    const saved = JSON.parse(readFileSync(metaPath, "utf8")) as SessionMeta;
+    expect(saved.outerLoop.currentIteration).toBe(1);
+    expect(saved.checkpoint.nextPhase).toBe("phase3");
+    if (state === "absent") expect(existsSync(planPath)).toBe(false);
+    else {
+      const plan = JSON.parse(readFileSync(planPath, "utf8"));
+      expect(plan.schema).toBe(1);
+      expect(plan.state).toBe("planning");
+      expect(Number.isFinite(plan.at)).toBe(true);
+    }
+  }),
+  programTestLimit,
+);
+
+test("[REQ-1536] start-iteration removes the previous iteration's validation override from disk", () =>
+  withIterationRepo((cwd, sessionPath) => {
+    const metaPath = join(sessionPath, "session-meta.json");
+    const initial = withResults([["FAIL", 40], ["FAIL", 60]]);
+    writeFileSync(metaPath, JSON.stringify({ ...initial, validation_override: true }));
+
+    const started = runBun(outerLoopProgram, cwd, { args: ["start-iteration", sessionPath] });
+    expect(started.status, started.stderr).toBe(0);
+    const saved = JSON.parse(readFileSync(metaPath, "utf8"));
+    expect(saved.outerLoop.currentIteration).toBe(3);
+    expect(saved.checkpoint.nextPhase).toBe("phase3");
+    expect(saved).not.toHaveProperty("validation_override");
+  }), programTestLimit);
+
+test("[REQ-1517] reopenPlan records the supplied time and never creates a missing record", () =>
+  withIterationRepo((_cwd, sessionPath, planPath) => {
+    reopenPlan(sessionPath, 1234);
+    expect(existsSync(planPath)).toBe(false);
+
+    writeFileSync(planPath, planRecord("approved"));
+    reopenPlan(sessionPath, 1234);
+    expect(JSON.parse(readFileSync(planPath, "utf8"))).toEqual({
+      schema: 1, state: "planning", at: 1234,
+    });
+  }), programTestLimit);
 
 describe("recordResult", () => {
   test("PASS advances the checkpoint to phase8", () => {

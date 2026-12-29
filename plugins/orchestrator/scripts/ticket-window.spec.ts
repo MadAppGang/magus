@@ -7,6 +7,7 @@ import { collect, pluginRoot, runBun, script, spawnBun } from "./lib/process-tes
 import { lockPathFor, NO_KIND_LABEL } from "./lib/window";
 import { panesOf, simAgentScreen, simRunner } from "./lib/testdata/herdr-sim";
 import { deliveryPaths, type DeliveryState } from "./lib/deliver-core.ts";
+import { lowPaneScreen } from "./lib/testdata/low-pane-screen";
 import { identity, MANAGER } from "../tests/testdata";
 const contexts: ManagerSpace[] = [];
 const space = async () => { const c = await managerSpace(); contexts.push(c); return c; };
@@ -135,6 +136,114 @@ test("[REQ-1061] direct delivery without a claim logs screen-only success", asyn
   expect(c.s.calls().filter(a => a[1] === "send-text")).toEqual([["pane", "send-text", e.pane, "report the result"]]);
   expect(enters(c, e.pane)).toHaveLength(1);
 }, 30_000);
+const deliveryWidth = 59;
+const fullInputRow = "p".repeat(55);
+const deliverySuffix = "source-record-check and report the measured result";
+const normalPrompt = "sample/" + "p".repeat(39) + " " + deliverySuffix;
+const shortClippedPrompt = fullInputRow + "z".repeat(39);
+const rowFilledPrompt = fullInputRow + " " + deliverySuffix;
+
+for (const [description, scenario] of [
+  ["submits the clipped prompt after seeing an empty box", "empty"],
+  ["submits the clipped prompt after seeing a fresh start hint", "hint"],
+  ["refuses Enter when a person’s draft preceded the clipped prompt", "draft"],
+  ["refuses Enter when foreign text adds a hidden row", "extra-row"],
+  ["does not retype a clipped prompt with only 39 visible characters", "short"],
+  ["does not retype when a clipped capture shows neither end", "unrelated"],
+] as const) {
+  test(`[REQ-1616][REQ-1617] ${description}`, async () => {
+    const c = await space();
+    const session = "sample-session";
+    const transcript = join(c.s.ctx.claudeConfigDir, "projects", "example", session + ".jsonl");
+    mkdirSync(join(c.s.ctx.claudeConfigDir, "projects", "example"), { recursive: true });
+    writeFileSync(transcript, "");
+
+    const draft = scenario === "draft" ? "draft " : "";
+    const prompt = scenario === "short" ? shortClippedPrompt :
+      scenario === "extra-row" ? rowFilledPrompt : normalPrompt;
+    const beforeTyping = lowPaneScreen(draft.trimEnd() || (scenario === "hint"
+      ? 'Try "create a util logging.py that…"'
+      : ""), deliveryWidth);
+    const expected = lowPaneScreen(prompt, deliveryWidth, { top: 1 });
+    const clipped = scenario === "extra-row"
+      ? lowPaneScreen("q".repeat(55) + prompt, deliveryWidth, { top: 2 })
+      : scenario === "unrelated"
+        ? lowPaneScreen(fullInputRow + " " + "z".repeat(45), deliveryWidth, { top: 1 })
+        : lowPaneScreen(draft + prompt, deliveryWidth, { top: 1 });
+    // A small draft keeps the same suffix and count. A full row changes only the count.
+    if (draft) expect(clipped).toBe(expected);
+    if (scenario === "extra-row") expect(clipped.replace("↑ 2 more", "↑ 1 more")).toBe(expected);
+    const e = c.seed({
+      agentSession: session,
+      screens: [beforeTyping],
+      input: draft,
+      transcriptOnEnter: transcript,
+      afterInput: { text: { screens: [clipped] } },
+    });
+
+    const result = await collect(spawnBun(c.s, "scripts/ticket-window.ts", [
+      "--deliver-to", e.pane, "--mux", "herdr", "--expect-witness", e.terminal,
+      "--claim", e.claim, "--past-start", "--prompt", prompt,
+    ], c.s.env), "", 120_000);
+    const turns = readFileSync(transcript, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
+
+    expect(c.s.calls().filter(a => a[0] === "pane" && a[1] === "send-text" && a[2] === e.pane))
+      .toEqual([["pane", "send-text", e.pane, prompt]]);
+    if (scenario === "empty" || scenario === "hint") {
+      expect(result.code).toBe(0);
+      expect(enters(c, e.pane)).toHaveLength(1);
+      expect(turns).toEqual([{ type: "user", message: { role: "user", content: prompt } }]);
+      expect(windowLog(c)).toContain(e.pane + " SENT: " + prompt);
+    } else {
+      expect(enters(c, e.pane)).toEqual([]);
+      expect(turns).toEqual([]);
+      expect(result.code).toBe(8);
+      expect(windowLog(c)).toContain(e.pane + " NOT_SENT");
+    }
+  }, 130_000);
+}
+
+for (const sender of ["ticket-window", "child-pane send"] as const) {
+  for (const redraw of ["first", "later"] as const) {
+    test(`[REQ-1620] ${sender} sends no key when a draft is clipped on the ${redraw} redraw`, async () => {
+      const c = await space();
+      const draft = 'Try "npm test" and then "npm run lint" ';
+      const prompt = ["Review", ...Array(4).fill(fullInputRow),
+        "reports/" + "r".repeat(120), "and report the result"].join(" ");
+      const combined = draft + prompt;
+      const beforeTyping = lowPaneScreen(draft.trimEnd(), deliveryWidth);
+      const box = lowPaneScreen(combined, deliveryWidth, { top: 5 });
+      const history = Array.from({ length: 19 - box.split("\n").length }, (_, i) => `Earlier output ${i + 1}`);
+      const clipped = [...history, box, "  -- INSERT --"].join("\n");
+      // The hidden rows and visible suffix alone cannot distinguish the draft from an empty start.
+      expect(box).toBe(lowPaneScreen(prompt, deliveryWidth, { top: 5 }));
+      const screens = redraw === "first" ? [clipped] : [lowPaneScreen(combined, deliveryWidth), clipped];
+      const e = c.seed({ screens: [beforeTyping], input: draft, takesBackspace: true,
+        afterInput: { text: { screens } } });
+
+      const result = sender === "ticket-window"
+        ? await collect(spawnBun(c.s, "scripts/ticket-window.ts", [
+          "--deliver-to", e.pane, "--mux", "herdr", "--expect-witness", e.terminal,
+          "--claim", e.claim, "--past-start", "--prompt", prompt,
+        ], c.s.env), "", 120_000)
+        : await c.run(["send", "--pane", e.pane, "--text", prompt, "--key", "enter"]);
+
+      const calls = c.s.calls();
+      const send = ["pane", "send-text", e.pane, prompt];
+      expect(calls.filter(a => a[0] === "pane" && a[1] === "send-text" && a[2] === e.pane)).toEqual([send]);
+      const sentAt = calls.findIndex(a => a[0] === "pane" && a[1] === "send-text" && a[2] === e.pane);
+      expect(calls.slice(sentAt + 1).filter(a => a[1] === "send-keys")).toEqual([]);
+      expect(c.s.sim().tabs.flatMap(t => panesOf(t.tree)).find(p => p.id === e.pane)?.input).toBe(combined);
+      expect(result.code).toBe(8);
+      if (sender === "ticket-window") {
+        expect(windowLog(c)).toContain(`${e.pane} NOT_SENT`);
+      } else {
+        expect(json(result)).toMatchObject({ key: null, inInput: true });
+      }
+    }, 130_000);
+  }
+}
+
 test("deliver types nothing into a session that started working after it was ready, and stops as TIMEOUT", async () => {
   // The screen shows the turn running, so it cannot override the busy state.
   const c = await space(), e = c.seed({ agentStatus: 'working', screens: [simAgentScreen('esc to interrupt')] });

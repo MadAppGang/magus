@@ -206,12 +206,103 @@ test("[REQ-1409] the manager checks missing access in one question and gives chi
     /ask the user for all that is missing in one question\. then write the child tasks, each with its contract and (?:its place in the order|its order)/i);
 });
 
-test("[REQ-1157] only a same-repo child targets the manager's branch", () => {
-  const prep = section(skill("manager"), "Step 1: read the ticket and the workbook").split("**Before work starts**")[1] ?? "";
-  rule(prep, "Use the manager's branch for same-repo children shipping together, and a named base for another repo",
-    /a child in this repo targets this session's branch when the (?:pull requests|PRs) ship together\. for a child in another repo, the task names the base branch and the order of the releases/i);
-  rule(firstTurn(skill("child")), "The child follows the base named in the prompt",
-    /when it names a base branch, your pull request targets that branch/i);
+test("[REQ-1157] same-repo children start from and deliver to the published manager branch", () => {
+  const prep = section(skill("manager"), "Step 1: read the ticket and the workbook");
+  const sameRepo = prep.split(/\n\s*\n/).find(p =>
+    /\b(?:child(?:ren)? (?:in|working in|for) (?:this|the same|the manager's) repo(?:sitory)?|same[- ]repo(?:sitory)? child(?:ren)?|(?:in|for) (?:this|the same) repo(?:sitory)?[^.!?]*\bchild(?:ren)?)\b/i.test(plain(p))) ?? "";
+  rule(sameRepo, "Base the child on the manager's branch on origin",
+    /\b(?:starts? (?:from|on)|bases? (?:its|their) (?:work|worktree) on|checks? out)\s+(?:the\s+)?(?:(?:this session|the manager|your session)'s branch (?:on|at) origin|origin\/[^.\n]*?(?:manager|session|ticket)[^.\n]*?branch|(?:manager|ticket) branch (?:on|at) origin)\b/i);
+  rule(sameRepo, "Send the completed work into that same branch",
+    /\b(?:delivers?|push(?:es)?|contributes?)\s+(?:(?:its|their) (?:commits?|changes?|work)\s+)?(?:into|to)\s+(?:it\b|(?:that|the same|the (?:manager|ticket)'s|this session's) branch\b)/i);
+  rule(sameRepo, "Publish the branch before opening the first child",
+    /(?:\b(?:push|publish) (?:that|the|your|this session's) (?:remote |ticket )?branch\b[^.!?]*\bbefore\b[^.!?]*\b(?:open|start|launch)(?:s|ing)?\b[^.!?]*\bfirst\b|\bbefore\b[^.!?]*\b(?:open|start|launch)(?:s|ing)?\b[^.!?]*\bfirst\b[^.!?]*,\s*(?:push|publish)\b[^.!?]*\bbranch\b|\bbranch (?:must be|is) (?:pushed|published)\b[^.!?]*\bbefore\b[^.!?]*\bfirst child\b[^.!?]*\b(?:opens?|starts?|launch(?:es|ed)|opened|started)\b)/i);
+
+  const crossRepo = /(?:^|[.!?]\s+)((?:for\s+)?(?:a child (?:in|working in|for) (?:another|a different|an external) repo(?:sitory)?|cross[- ]repo(?:sitory)? child(?:ren)?)[^.!?]*)/i.exec(plain(prep))?.[1] ?? "";
+  rule(crossRepo, "The cross-repo prompt names both the base branch and release order",
+    /\b(?:task|prompt|brief)\s+(?:(?:must|has to)\s+)?(?:names?|specif(?:y|ies)|states?|includes?)\b/i);
+  rule(crossRepo, "Name the base branch", /\bbase branch\b/i);
+  rule(crossRepo, "Name the release order", /\b(?:release (?:order|sequence)|(?:order|sequence) (?:of|for) (?:the )?releases)\b/i);
+  const child = firstTurn(skill("child"));
+  rule(child, "A named shared branch means no child PR and Start once before the first change",
+    /when it names a ticket branch, you open no pull request: before your first change do "Start"[^.!?]*\bonce, and deliver as it says/i);
+  rule(child, "The child's PR targets the base named in its prompt",
+    /(?:\bwhen (?:it|the prompt|your prompt) (?:names|specifies|gives) a base branch, (?:your|the) (?:pull request|PR) (?:targets|uses|must target) (?:that|the named) branch\b|\b(?:target|use|base (?:your|the) (?:pull request|PR) on) (?:the )?base branch (?:named|specified|given) in (?:the|your) prompt\b)/i);
+});
+
+test("[REQ-1601] isolated tasks get separate worktrees regardless of repository; a single task stays with the manager", () => {
+  const manager = skill("manager");
+  const first = /<!-- role-rules -->([\s\S]*?)<!-- \/role-rules -->/.exec(firstTurn(manager))?.[1] ?? "";
+  const allocation = first.split(/^\d+[.)]\s+/m).find(p => /\bisolated tasks?\b/i.test(plain(p))) ?? first;
+  rule(allocation, "Assign each isolated task to a child",
+    /\b(?:(?:each|every) isolated task (?:goes to|gets|has|must have|is assigned to) (?:a|its own) child|(?:start|open|assign|run) (?:a|one) child(?: session)? for (?:each|every) isolated task|one child(?: session)? per isolated task)\b/i);
+  rule(allocation, "Each child works in its own worktree",
+    /\b(?:with|in)\s+(?:its|their|a)\s+(?:own|separate|dedicated)\s+worktree\b/i);
+  rule(allocation, "The rule includes the manager's repo and others",
+    /\b(?:in any repo(?:sitory)?|(?:this|the same|your) repo(?:sitory)? or (?:another|a different one)|(?:regardless|irrespective) of (?:the |which )?repo(?:sitory)?|whether[^.!?]*(?:same|this)[^.!?]*repo[^.!?]*(?:another|different|other))\b/i);
+  rule(allocation, "A task must be independently describable, checkable and committable",
+    /\b(?:described|specified), checked and committed (?:alone|independently|on its own)\b/i);
+  rule(allocation, "Two or more such tasks go to children, with none implemented by the manager",
+    /\b(?:two or more|at least two|more than one)\b[^.!?]*\b(?:do none of them yourself|(?:do|implement|take) none\b|(?:do not|don't|must not|never) (?:do|implement|take) (?:them|any|those tasks)\b|the manager (?:does|implements) none\b)/i);
+  rule(allocation, "Parts that only work in one commit stay with the manager",
+    /\bstays with you, as do parts that only work together in one commit\b/i);
+  rule(section(manager, "Step 1: read the ticket and the workbook"), "Layers, tests and docs of one change are one task",
+    /\bthe layers, tests and docs of one change are one task\b/i);
+  rule(allocation, "Keep a single-task job with the manager",
+    /\b(?:(?:a ticket that is one task(?: here)?|(?:a )?single[- ]task ticket|a ticket with (?:only )?one task) (?:stays with|belongs to|is done by) (?:you|the manager)|(?:do|keep|handle) (?:a |the )?(?:single[- ]task ticket|one[- ]task ticket) (?:yourself|with the manager))\b/i);
+  const limit = first.split(/^\d+[.)]\s+/m).find(p => /\bremote branch\b/i.test(plain(p))) ?? "";
+  rule(limit, "Use one remote branch and one PR per ticket",
+    /\b(?:one|a single) ticket\b[^.!?]*\b(?:one|a single) remote branch\b[^.!?]*\b(?:one|a single) (?:pull request|PR)\b|\b(?:one|a single) remote branch\b[^.!?]*\b(?:one|a single) (?:pull request|PR)\b[^.!?]*\b(?:per|for each|for the) ticket\b/i);
+  rule(limit, "The manager owns the shared branch",
+    /\b(?:(?:this session|the manager|your session)'s (?:remote )?branch|the manager owns (?:this|that|the) branch|your (?:own )?(?:remote )?branch)\b/i);
+
+  for (const [name, doc] of [["manager", manager], ["child", skill("child")], ["shared rules", levels()]] as const) {
+    const text = plain(doc);
+    expect(text, name + " must not describe children as normally cross-repo").not.toMatch(
+      /\b(?:usually|normally|typically) in (?:another|a different) repo(?:sitory)?\b/i);
+    expect(text, name + " must not restrict children to other repos").not.toMatch(
+      /\b(?:child(?:ren)?(?: sessions?)? (?:\w+ ){0,3}(?:only|usually|normally|exclusively) (?:for (?:work )?)?(?:in |from )?(?:another|other|different|external) repos?(?:itor(?:y|ies))?\b|(?:only|usually|exclusively) (?:work |tasks? )?in (?:another|other|different) repos?(?:itor(?:y|ies))?[^.!?]*\b(?:gets?|needs?|use|uses|requires?) (?:a )?child\b|every other repo(?:sitory)?'s[^.!?]*\bthrough (?:a |its )?child\b|(?:this|the current|the manager's) repo(?:sitory)?'s (?:part|work|tasks?) (?:is|are) (?:always )?(?:done|kept|handled) (?:here|by the manager)\b)/i);
+  }
+});
+
+test("[REQ-1605] closing checks the child's worktree before quit and keeps it if status is nonempty or fails", () => {
+  const close = section(skill("manager"), "Children").split("**7. Close**")[1]?.split("**8. Terminal slots.**")[0] ?? "";
+  const status = close.search(/\x60git -C <checkout>\/\.claude\/worktrees\/<name> status --porcelain\x60/);
+  const quit = close.search(/^\d+\.\s+\x60send --text \/quit --key enter\x60/m);
+  const remove = close.search(/2\. Remove worktree/);
+  expect(status, "Inspect the child's worktree, not the manager's").toBeGreaterThanOrEqual(0);
+  expect(quit, "Check status before sending /quit").toBeGreaterThan(status);
+  expect(remove, "Check status before reaching the Remove option").toBeGreaterThan(quit);
+
+  const guard = close.slice(status, quit);
+  rule(guard, "Nonempty status delays quit", /when it prints a line, do not type \/quit yet/i);
+  rule(guard, "Recheck after the child accounts for the file", /then run it again/i);
+  rule(guard, "Nonempty status or a failed command requires Keep rather than Remove",
+    /while it still prints a line, or fails, never choose Remove: at the menu choose Keep/i);
+  rule(close.slice(remove), "A clean, proven delivery has a removal path",
+    /send --key down, read, send --key enter[^]*?wait --pattern 'Worktree removed'/i);
+});
+
+test("[REQ-1602] file overlap sets child order, and only the manager owns integration controls", () => {
+  const manager = skill("manager");
+  const ordering = manager.split(/\n\s*\n/).find(p =>
+    /\b(?:same|shared|overlapping) files\b/i.test(plain(p)) && /\b(?:order|sequence|serially|sequentially)\b/i.test(plain(p))) ?? "";
+  rule(ordering, "Tasks that share files run in sequence, after the earlier child delivers",
+    /\b(?:same|shared|overlapping) files\b[^.!?]*\b(?:one after (?:the )?another|in (?:order|sequence)|serially|sequentially)\b[^.!?]*\b(?:later|next) child\b[^.!?]*\b(?:once|after)\b[^.!?]*\b(?:earlier|prior|previous|first)\b[^.!?]*\b(?:delivered|pushed)\b/i);
+  rule(ordering, "A file overlap is not a reason to do the tasks in the manager session",
+    /\b(?:shared|overlapping|same) files\b[^.!?]*\b(?:never|not|rather than)\b[^.!?]*\b(?:doing|do|implement(?:ing)?|taking|keep(?:ing)?) (?:the|these|those) tasks (?:here|yourself|in the manager's session)\b/i);
+  rule(ordering, "Different files proceed together",
+    /\b(?:different|separate|disjoint) files\b[^.!?]*\b(?:at the same time|in parallel|concurrently|alongside each other)\b|\b(?:parallel|concurrently)\b[^.!?]*\b(?:different|separate|disjoint) files\b/i);
+  rule(ordering, "Show the order in the work table",
+    /\b(?:order|sequence)\b[^.!?]*\btable\b|\btable\b[^.!?]*\b(?:order|sequence)\b/i);
+
+  const ownership = manager.split(/\n\s*\n|(?=^-\s+)/m).find(p =>
+    /\b(?:only you|only the manager|the manager alone|you alone)\b/i.test(plain(p)) && /\bCHANGELOG\b/.test(p)) ?? "";
+  const changes = /\b(?:only (?:you|the manager)|(?:you|the manager) alone)\s+(?:can |may |must )?(?:changes?|updates?|edits?)\s+(?<objects>[^.!?]+)/i.exec(plain(ownership))?.groups?.objects ?? "";
+  rule(changes, "The manager alone updates versions", /\bversions?(?: numbers?)?\b/i);
+  rule(changes, "The manager alone updates the changelog", /\bCHANGELOG\b/i);
+  rule(changes, "The manager alone updates generated files", /\b(?:generated files|generated artifacts)\b/i);
+  rule(ownership, "Only the manager opens and merges the PR and releases",
+    /\b(?:only (?:you|the manager)|(?:you|the manager) alone)\s+(?:can |may |must )?open(?:s)? and merge(?:s)?\b[^.!?]*\b(?:pull request|PR)\b[^.!?]*\band (?:cuts? (?:the|a) release|releases?|ships? (?:the|a) release)\b/i);
 });
 
 test("[REQ-1409] the manager records questions before grouping them at milestones", () => {

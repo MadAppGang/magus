@@ -47,8 +47,24 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skil
   DO NOT use code-search:analyze (READ-ONLY agent, not for fixing)
 </critical_override>
 
+<session_role>
+  Run this once, before any question:
+  ```bash
+  bun --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/managed-role.ts"
+  ```
+  It prints `{"role":"manager"|"child"|null}`. With `null`, with `manager`, or when the program
+  fails, nothing changes.
+
+  `child`: another session, the manager, started this one, and nobody reads this pane. Read
+  `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/child-route.md` now, and follow it at every step
+  of this command and of systematic-debugging that asks.
+</session_role>
+
 <scope_selection>
   **MANDATORY: Determine debugging scope before starting.**
+
+  In a child session the scope is Standard debug, unless the prompt names another one. Skip the
+  rules below.
 
   Auto-inference rules (skip the question when any of these match):
   - Stack trace present + single file mentioned → Quick patch
@@ -66,7 +82,9 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skil
   Decision:
   - "Quick patch" → execute the Quick-Patch Workflow below
   - "Standard debug" → load dev:systematic-debugging and follow workflow.md exactly
-  - "Production-grade fix" → output: "Scope: Production-grade fix. Run `/dev:fix {bug description}` for the full TDD + review workflow." then STOP
+  - "Production-grade fix" → output: "Scope: Production-grade fix. Run `/dev:fix {bug description}` for the full TDD + review workflow." then STOP.
+    In a child session nobody can type that command: start it yourself with
+    `Skill(skill: "dev:fix", args: "{bug description}")`.
 </scope_selection>
 
 <quick_patch_workflow>

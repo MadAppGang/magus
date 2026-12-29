@@ -174,6 +174,10 @@ After the agent completes, read `${SESSION_PATH}/root-cause.md`.
 
 ### Step 2c — User Confirmation Gate
 
+Run `bun --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/managed-role.ts"` if nothing in this run has. On
+`{"role":"child"}` nobody reads this pane: follow
+`${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/child-route.md` here and in every later step that asks.
+
 Present the root cause summary to the user. Then invoke `AskUserQuestion`:
 
 ```yaml

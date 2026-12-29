@@ -1,6 +1,6 @@
 ---
 name: child
-description: Holds the rules of a child session, the bottom of three levels. It does one named part of a ticket, usually in another repo, and asks and reports only to its manager. Use when a pane opens with /orchestrator:child, or a start brief names this file.
+description: Holds the rules of a child session, the bottom of three levels. It does one isolated task of a ticket in its own worktree, and asks and reports only to its manager. Use when a pane opens with /orchestrator:child, or a start brief names this file.
 disable-model-invocation: true
 argument-hint: "<ticket-id> <ticket-url> — <this child's part, or the path of its brief>"
 allowed-tools: Bash(bun:*)
@@ -50,7 +50,9 @@ full, and wait. **Before you plan**, read the whole child skill and `three-level
 
 1. **Only your part.** Do exactly what the prompt names, and leave alone what it says to leave
    alone. No tag, release or deploy unless the prompt allows it. When it names a base
-   branch, your pull request targets that branch. With no workflow named, you read and report, and
+   branch, your pull request targets that branch. When it names a **ticket branch**, you open no
+   pull request: before your first change do "Start" of "Delivering into the ticket's branch" in
+   the child skill, once, and deliver as it says. With no workflow named, you read and report, and
    change no code.
 2. **Your manager is your only contact, and only for what is not yours to settle.** Settle
    technical choices yourself, from the design, the security file, `CLAUDE.md` and recorded
@@ -83,9 +85,9 @@ full, and wait. **Before you plan**, read the whole child skill and `three-level
    `pr:<full URL>`. With `tasks` you may record a progress table, `| # | Step | Who | State |` on
    stdin; your manager sees the step in progress.
 8. **Report to the manager when you are done**, by SendMessage, the outcome first: PR by its full
-   URL, merge commit, version or tag, what changed, what you checked and how, what is left. Say
-   only what you ran or read. Then run the same script with `done`. Do not quit, and do not remove
-   your worktree or branch: the manager closes this pane.
+   URL and merge commit, or the commits you delivered, version or tag, what changed, what you
+   checked and how, what is left. Say only what you ran or read. Then run the same script with
+   `done`. Do not quit, and do not remove your worktree or branch: the manager closes this pane.
 <!-- /role-rules -->
 
 ## Step 1: start the workflow
@@ -96,13 +98,65 @@ questions from the prompt. If the prompt names none, you do management only: rea
 answer. When the part needs a code change, ask the manager once which workflow to run, and wait
 for it before you change anything.
 
+## Delivering into the ticket's branch
+
+Only when your prompt names a ticket branch. Your manager owns that branch and its one pull
+request, and other children deliver into it too. You work in this worktree, on its own branch.
+`<ticket branch>` is the name from the prompt, `<default>` the repo's default branch. Run each line
+as one plain command.
+
+**Start**, once, before the workflow writes a file. After a resume, a clear or a compaction, skip it
+when you have already changed or committed something here, or your workflow has made its session
+folder. The new worktree stands on the default branch, which can be ahead of the ticket's branch or
+behind it:
+
+1. `git status --porcelain`
+2. `git fetch origin <ticket branch>`
+3. `git log --oneline origin/<default>..HEAD`
+4. `git rebase --no-autostash --onto origin/<ticket branch> origin/<default>`
+5. `git rev-parse HEAD origin/<ticket branch>`
+
+Lines 1 and 3 must print nothing: a changed or new file, or a commit already here, is not yours to
+move. When they print something, or a line fails, stop and send your manager the output. Line 5
+prints one commit twice. From then on your own work is `origin/<ticket branch>..HEAD`, in reviews too.
+
+**Commit** one commit per sub-ticket, with its id in the message. Change one that is not pushed yet
+with `git commit --amend`; a fix to a pushed one is a new commit. Leave version numbers, the
+CHANGELOG and generated files alone: your manager changes them.
+
+**Deliver**, with everything committed:
+
+1. `git status --porcelain`
+2. `git fetch origin <ticket branch>`
+3. `git rebase --no-autostash origin/<ticket branch>`
+4. Your checks again, on the result.
+5. `git push origin HEAD:refs/heads/<ticket branch>`
+
+Go to the next line only when this one worked. For what is not named here, stop and send your
+manager the output.
+
+- **Line 1 prints something:** commit what belongs to your part, a new file too, because your checks
+  pass here only while it is here. Name any other file to your manager and wait. Then start at 1.
+- **The fetch fails:** never push, because that could create a branch that was merged and deleted.
+- **Your checks fail:** fix your part, commit it, and start again at 1.
+- **The push is rejected** as non-fast-forward: another child was faster. Start again at 1. Never
+  force.
+- **The rebase stops on a conflict:** settle it when your own task tells you how, then
+  `git rebase --continue`. Otherwise `git rebase --abort`, which brings your commits back, and ask
+  your manager. Never push while a rebase is stopped.
+- **The push is blocked** by a permission check: rule 4. No standing permission covers it, because
+  the branch has another name than yours. Your manager sends you the result of the push. When it was
+  rejected, start again at 1 and send the push again.
+- **Your manager says that the pull request is in review:** deliver only what it asks for. Once it is
+  merged, deliver nothing more into that branch.
+
 ## While working
 
 - **Messages lead with the outcome** in a self-contained first line, then what you checked
   and how, then what is left and who owns it.
-- **A small finding inside your part** you fix; once your PR is in review, it goes into the
-  next PR unless it blocks the release. One outside it goes to the manager with your report, or
-  at once when it blocks work now. Your manager places it.
+- **A small finding inside your part** you fix; once the pull request your work is in is in review,
+  it goes into the next one unless it blocks the release. One outside it goes to the manager with
+  your report, or at once when it blocks work now. Your manager places it.
 - **A security entry** is a choice about sign-in, permissions, secrets, exposed data or a trust
   boundary. Write down where it is, what you chose, what it exposes and the alternative, and send
   your manager the whole text. The security file of a branch, when there is one, is
@@ -126,17 +180,19 @@ for it before you change anything.
 ## Closing
 
 Do not quit this session, and do not remove your worktree or branch: your manager closes
-your pane. Once it has proven your work merged it types `/quit` and removes the worktree;
+your pane. Once it has proven your work delivered or merged it types `/quit` and removes the worktree;
 otherwise it keeps it.
 
 Free every shared environment you hold (`orch-state release "<what>"`) first.
 
-**Final report** to the manager by SendMessage, outcome first: PR URL, merge commit, version
-or tag, what changed, what you checked and how, what is left and who owns it. If your merge
-is unsafe in production until another change ships, say so in the first line, with the last
-commit a production release may be cut from: your manager sends the message and adds the release block. Name your
-worktree, its branch and last commit, and say whether `git log origin/<default>..HEAD` is
-empty (every commit is on the default branch). Then run `orch-state done`: a worktree your
-manager kept is removed by the cleanup 24 hours later if it is clean and its work is proven
-merged, and is otherwise kept and logged. Removing a kept worktree by hand needs the user's
-yes, asked through your manager.
+**Final report** to the manager by SendMessage, only when `git status --porcelain` prints nothing or
+you name each file it prints and why it is not part of the work. Outcome first: PR URL and merge
+commit, or the commits you delivered, version or tag, what changed, what you checked and how, what
+is left and who owns it. If your merge is unsafe in production until another change ships, say so in
+the first line, with the last commit a production release may be cut from: your manager sends the
+message and adds the release block. Name your worktree, its branch and last commit, and say whether
+`git log origin/<default>..HEAD` is empty (every commit is on the default branch), or
+`git log origin/<ticket branch>..HEAD` when you deliver into one. Then run `orch-state done`: a
+worktree your manager kept is removed by the cleanup 24 hours later if it is clean and its work is
+proven merged into the default branch, and is otherwise kept and logged. Removing a kept worktree by
+hand needs the user's yes, asked through your manager.

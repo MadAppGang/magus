@@ -220,9 +220,13 @@ Either way `consolidated.md` ends in `VERDICT: PASS|CONDITIONAL|FAIL`.
 
 ### Step 5.7: Read the verdict
 
-Read the `VERDICT:` line from `${SESSION_PATH}/reviews/code-review/consolidated.md`.
+First run the single-reviewer finding step:
+`${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md`, step 5b.
+
+Then read the last `VERDICT:` line from `${SESSION_PATH}/reviews/code-review/consolidated.md`.
+Once step 5b has ended, it alone is the verdict; what stands under `### Settled after review` is closed, a CRITICAL included.
 It is PASS, CONDITIONAL or FAIL, computed against the reviewer's thresholds. This phase
-applies the verdict; it does not recompute it.
+applies the verdict; only step 5b recomputes it.
 
 ### Step 5.8: Review loop
 Review Loop (max code_review_limit iterations):
@@ -244,7 +248,7 @@ If max iterations reached and still FAIL:
   a. Escalate to user (AskUserQuestion):
      "Code review has reached maximum iterations ({limit}).
 
-      Remaining Issues:
+      Remaining Issues (without the settled ones):
       - CRITICAL: {count}
       - HIGH: {count}
 
@@ -253,6 +257,8 @@ If max iterations reached and still FAIL:
       2. Allow {limit} more iterations
       3. Cancel feature development
       4. Take manual control"
+  b. Before you act on the answer, write it to `${SESSION_PATH}/gates.log` as
+     `answer: phase5-review.md, Step 5.8 — <answer>`
 
 ### Step 5.9: Announce the phase complete
 Say, in one line: **Phase 5 — complete**, naming the artifacts you wrote.

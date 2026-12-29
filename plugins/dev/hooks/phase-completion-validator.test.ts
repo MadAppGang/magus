@@ -1,16 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { inScratch, initGit, programTestLimit, runBun, scratchGit } from "../gate-program-test-support.ts";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   detectPhase,
   evaluate,
   evaluateStop,
+  planApproval,
   PHASE_ARTIFACTS,
   resolveSession,
   stopEmission,
   type Deps,
+  type PlanState,
 } from "./phase-completion-validator.ts";
 
 const SESSION = "ai-docs/sessions/dev-feature-x";
@@ -289,51 +290,44 @@ describe("evaluate — phase ordering on in_progress", () => {
  * input arrives on stdin, and blocking is exit 2.
  */
 describe("process contract", () => {
-  function run(payload: unknown, cwd = "/nonexistent-path-for-test") {
-    return spawnSync("bun", [HOOK], {
-      input: JSON.stringify(payload),
-      encoding: "utf-8",
-      timeout: 20_000,
-      env: { ...process.env, CLAUDE_SESSION_PATH: "" },
+  function run(input: string | ((cwd: string) => object), explicit = false) {
+    return inScratch((root) => {
+      const cwd = scratchGit(root);
+      initGit(cwd);
+      return runBun(HOOK, cwd, {
+        input: typeof input === "string" ? input : JSON.stringify(input(cwd)),
+        env: { CLAUDE_SESSION_PATH: explicit ? join(root, "missing-session") : "" },
+      });
     });
   }
 
   test("reads the payload from stdin and exits 0 for an ordinary task", () => {
-    const r = run({
+    const r = run((cwd) => ({
       hook_event_name: "PreToolUse",
       tool_name: "TaskUpdate",
       tool_input: { subject: "Fix a typo", status: "completed" },
-      cwd: "/tmp",
-    });
+      cwd,
+    }));
     expect(r.status).toBe(0);
   });
 
   test("empty stdin allows rather than crashing", () => {
-    const r = spawnSync("bun", [HOOK], { input: "", encoding: "utf-8", timeout: 20_000 });
+    const r = run("");
     expect(r.status).toBe(0);
   });
 
   test("malformed stdin allows rather than crashing", () => {
-    const r = spawnSync("bun", [HOOK], {
-      input: "{not json",
-      encoding: "utf-8",
-      timeout: 20_000,
-    });
+    const r = run("{not json");
     expect(r.status).toBe(0);
   });
 
   test("blocks with exit 2 and prints the reason to stdout", () => {
-    const r = spawnSync("bun", [HOOK], {
-      input: JSON.stringify({
-        hook_event_name: "PreToolUse",
-        tool_name: "TaskUpdate",
-        tool_input: { subject: "Phase 3 planning", status: "completed" },
-        cwd: "/tmp",
-      }),
-      encoding: "utf-8",
-      timeout: 20_000,
-      env: { ...process.env, CLAUDE_SESSION_PATH: "/tmp/definitely-not-a-session" },
-    });
+    const r = run((cwd) => ({
+      hook_event_name: "PreToolUse",
+      tool_name: "TaskUpdate",
+      tool_input: { subject: "Phase 3 planning", status: "completed" },
+      cwd,
+    }), true);
     expect(r.status).toBe(2);
     expect(r.stdout).toContain("BLOCKED");
     expect(r.stdout).toContain("architecture.md");
@@ -347,6 +341,58 @@ describe("process contract", () => {
 // so this is the one that actually fires. These tests exist to prove it CAN fail —
 // a gate that cannot fail is not a gate, and the one it replaced spent months in that
 // state without anyone noticing.
+
+test("[REQ-1507] pending approval suppresses only the Phase 3 Stop warning", () => {
+  const phase3 = `${SESSION}/context.json`;
+  const phase5 = `${SESSION}/reviews/code-review/consolidated.md`;
+  const approval = `${SESSION}/plan-approval.json`;
+  const base = {
+    [phase3]: "context ".repeat(100),
+    [phase5]: "## Verdict\n\nPASS " + "summary ".repeat(100),
+  };
+  const task = { subject: "Phase 3 planning", status: "completed" };
+  const absent = fakeDeps(base);
+  expect(planApproval(SESSION, absent)).toBeNull();
+  expect(evaluateStop(absent)).toContain("architecture.md");
+
+  const pending = fakeDeps({ ...base, [approval]: JSON.stringify({ schema: 1, state: "pending", at: 42 }) });
+  expect(planApproval(SESSION, pending)).toBe("pending");
+  const warning = evaluateStop(pending);
+  expect(warning).not.toBeNull();
+  expect(warning).toContain("code-changes.diff");
+  expect(warning).not.toContain("architecture.md");
+  expect(warning).not.toContain(PHASE_ARTIFACTS.phase3.name);
+  expect(evaluate(task, pending)).toEqual(evaluate(task, absent));
+  expect(evaluate(task, pending)).toContain("architecture.md");
+
+  const approved = fakeDeps({ ...base, [approval]: JSON.stringify({ schema: 1, state: "approved", at: 43 }) });
+  expect(planApproval(SESSION, approved)).toBe("approved");
+  expect(evaluateStop(approved)).toContain("architecture.md");
+  expect(evaluateStop(approved)).toContain("code-changes.diff");
+});
+
+test.each([
+  ["planning", JSON.stringify({ schema: 1, state: "planning", at: 42 })],
+  ["malformed JSON", "{broken"],
+  ["another schema", JSON.stringify({ schema: 2, state: "pending", at: 42 })],
+  ["an unknown state", JSON.stringify({ schema: 1, state: "paused", at: 42 })],
+])("[REQ-1516] %s is unfinished planning and does not silence Stop", (_label, body) => {
+  const files = {
+    [`${SESSION}/context.json`]: "context ".repeat(100),
+    [`${SESSION}/plan-approval.json`]: body,
+  };
+  const deps = fakeDeps(files);
+  const state: PlanState | null = planApproval(SESSION, deps);
+  expect(state).toBe("planning");
+  expect(evaluateStop(deps)).toContain("architecture.md");
+
+  const pending = fakeDeps({
+    ...files,
+    [`${SESSION}/plan-approval.json`]: JSON.stringify({ schema: 1, state: "pending", at: 42 }),
+  });
+  expect(planApproval(SESSION, pending)).toBe("pending");
+  expect(evaluateStop(pending)).toBeNull();
+});
 
 describe("evaluateStop", () => {
   const STOP_SESSION = "/tmp/dev-feature-stop";
@@ -558,8 +604,9 @@ describe("Stop emission: no loop", () => {
     expect(stopEmission(MSG, { stopHookActive: false, sessionId: "t" }, store)).toBe(MSG);
   });
 
-  test("end to end: the live hook emits once, then stays silent on the continuation", () => {
-    const cwd = mkdtempSync(join(tmpdir(), "pcv-loop-"));
+  test("end to end: the live hook emits once, then stays silent on the continuation", () => inScratch((root) => {
+    const cwd = scratchGit(root);
+    initGit(cwd);
     const session = join(cwd, "ai-docs/sessions/dev-feature-loop");
     mkdirSync(join(session, "reviews/code-review"), { recursive: true });
     // Phase 5 with one of its required artifacts: unambiguously partial.
@@ -569,11 +616,10 @@ describe("Stop emission: no loop", () => {
     );
     const sid = `loop-${process.pid}-${Date.now()}`;
     const stop = (active: boolean, id = sid) =>
-      spawnSync("bun", [HOOK, "--stop"], {
+      runBun(HOOK, cwd, {
+        args: ["--stop"],
         input: JSON.stringify({ hook_event_name: "Stop", session_id: id, cwd, stop_hook_active: active }),
-        encoding: "utf-8",
-        timeout: 20_000,
-        env: { ...process.env, CLAUDE_SESSION_PATH: "" },
+        env: { CLAUDE_SESSION_PATH: "", TMPDIR: root },
       });
 
     const first = stop(false);
@@ -587,5 +633,5 @@ describe("Stop emission: no loop", () => {
     const continuing = stop(true, `${sid}-fresh`);
     expect(continuing.status).toBe(0);
     expect(continuing.stdout).toBe("");
-  });
+  }), programTestLimit);
 });

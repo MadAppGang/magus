@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { type Multiplexer, ancestry, parseProcessInfo, parsePsTable, resolveHerdrBin } from "../../../hooks/lib/mux-core.ts";
 import { type SendKey, alternationRegex, parseAgentInfo, parseSlotRegistry, shellInForeground } from "../child-pane-core.ts";
-import { EVIDENCE_CHARS, headCountAboveInput, inputBoxEmpty, inputIsPartOf } from "../deliver-core.ts";
+import { EVIDENCE_CHARS, headCountAboveInput, inputBoxClipped, inputBoxEmpty, inputIsPartOf } from "../deliver-core.ts";
 import { type HerdrResult, type HerdrRunner, type LayoutCommand, type LayoutOutcome, HERDR_TIMEOUT_MS, applyLayout, failureDetail, herdrRunner, readLivePanes, readTabLayout, spawnEnv } from "../herdr-cli.ts";
 import { type LivePanes, roundRatio } from "../pane-layout.ts";
 import { claudeConfigDirOf, incarnationLive } from "../record-store.ts";
@@ -218,8 +218,11 @@ function headsShown(screen: string, prompt: string): number {
  * null when no box could be read. A beginning of this line, alone in the box,
  * is cleared, up to CLEAR_TRIES times, each time after `mayClear` says the pane
  * is still the one typed into. Any other text may be a person's, so it stays.
+ * `wasEmpty`: nothing was typed in the box right before `line` went. Without it a
+ * box that hides rows is not cleared: a person's short text may stand in them,
+ * in front of the line.
  */
-export function leftInInput(io: PaneIO, pane: string, line: string, mayClear: () => boolean): { left: boolean | null } | { gone: string } {
+export function leftInInput(io: PaneIO, pane: string, line: string, mayClear: () => boolean, wasEmpty = false): { left: boolean | null } | { gone: string } {
   for (let clears = 0; ; clears++) {
     const r = io.read(pane, { lines: RECENT_LINES, source: "recent" });
     if (!r.ok) return r.gone ? { gone: r.error } : { left: null };
@@ -227,6 +230,7 @@ export function leftInInput(io: PaneIO, pane: string, line: string, mayClear: ()
       const empty = inputBoxEmpty(r.text);
       return { left: empty === null ? null : !empty };
     }
+    if (!wasEmpty && inputBoxClipped(r.text)) return { left: true };
     if (clears === CLEAR_TRIES || !mayClear()) return { left: true };
     io.clearInput(pane, line.length);
     Bun.sleepSync(CLEAR_SETTLE_MS);
@@ -844,7 +848,7 @@ function tmuxIO(
     // transcript echoes a submitted prompt) in more copies than before typing,
     // or when they show there, the screen differs from the one before typing and
     // the prompt is not in the input box (Claude Code cleared the box and is
-    // working). A screen that merely changed is not enough, and a dropped prompt
+    // working; one that hides rows is not cleared). A screen that merely changed is not enough, and a dropped prompt
     // leaves the screen as it was. Only a screen that was read counts: a pane
     // that is gone never took it, and a read that failed proves nothing either way.
     landed: (pane, prompt, before, _wasDone, opts) => {
@@ -857,7 +861,7 @@ function tmuxIO(
           const screen = r.out;
           const shown = headsShown(screen, prompt);
           if (shown > earlier) return true;
-          if (shown > 0 && opts?.screenOnly !== true && screen !== before && !promptStillInInput(screen, prompt)) return true;
+          if (shown > 0 && opts?.screenOnly !== true && screen !== before && !promptStillInInput(screen, prompt) && !inputBoxClipped(screen)) return true;
         }
         if (Date.now() > by) return false;
         Bun.sleepSync(500);

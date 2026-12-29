@@ -336,6 +336,30 @@ export function checkArtifacts(
 }
 
 /**
+ * planning: this iteration's plan is not finished, and a plan on disk may be an older one.
+ * pending: plan and review are done, and the request for approval was sent.
+ */
+export type PlanState = "planning" | "pending" | "approved";
+
+/**
+ * What `plan-approval.json` says about the plan: `{"schema":1,"state":<PlanState>,"at":<ms>}`.
+ * A child session writes it, because its plan waits for another session's answer. Null:
+ * there is no such file. A damaged one reads as "planning", so it neither starts the
+ * implementation of a plan that nobody approved nor sends an old plan for approval.
+ */
+export function planApproval(sessionPath: string, deps: Deps): PlanState | null {
+  const path = join(sessionPath, "plan-approval.json");
+  if (deps.sizeOf(path) === null) return null;
+  try {
+    const file = JSON.parse(deps.read(path) ?? "") as { schema?: unknown; state?: unknown } | null;
+    const known = file?.schema === 1 && (file.state === "pending" || file.state === "approved");
+    return known ? (file.state as PlanState) : "planning";
+  } catch {
+    return "planning";
+  }
+}
+
+/**
  * Pure decision function — returns the block message, or null to allow.
  *
  * Every uncertain path returns null. This hook exists to catch a phase marked
@@ -448,6 +472,8 @@ export function evaluateStop(deps: Deps, sessionOverride?: string): string | nul
 
   for (const [phase, spec] of Object.entries(PHASE_ARTIFACTS)) {
     if (spec.required.length === 0) continue;
+    // A plan that waits for its approval is waiting, not abandoned.
+    if (phase === "phase3" && planApproval(sessionPath, deps) === "pending") continue;
 
     // Presence is counted from the FILES, never from the error list. One artifact can
     // produce several errors — missing, too small, and a content pattern that did not

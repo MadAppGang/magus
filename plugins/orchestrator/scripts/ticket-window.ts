@@ -184,6 +184,8 @@ import {
   cancelAnswer,
   deliveryKey,
   deliveryPaths,
+  holdForEnter,
+  inputBoxUntyped,
   inputHolds,
   lockInfoPid,
   notRunningAnswer,
@@ -366,7 +368,9 @@ switch (parsed.args.mode) {
 // Waits for the Claude Code that the typed line starts in the pane, then types
 // the prompt and submits it. Text and Enter in one send reads as an
 // unsubmitted paste, so Enter goes alone after 2 s, and only once the input box
-// begins with the first and ends with the last 40 characters of the typed line. A pane is
+// begins with the first and ends with the last 40 characters of the typed line,
+// or, when a low pane hides its first rows, was empty before and holds the
+// line's end under as many hidden rows as the rest of the line takes. A pane is
 // ready by deliver-core's rule: the multiplexer has seen Claude Code at rest in
 // it for 2 s without a break and the screen shows its input box (herdr's
 // detector says idle or done; under tmux, a session file tied to the pane says
@@ -579,6 +583,8 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness, claim, pa
 
     // The readiness evidence, kept from one wait to the next where a wait continues the last.
     let ready: ReadyState = { restSince: null };
+    /** Whether the input box was seen with nothing typed in it right before the last text went. */
+    let boxWasEmpty = false;
 
     /**
      * Waits until the agent is ready by deliver-core's rule, or until `until`:
@@ -675,7 +681,7 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness, claim, pa
 
     /** Whether text is left in the input box; what is left of this line alone is cleared first. */
     const leftNow = (): boolean | null => {
-      const r = leftInInput(io, pane, line, () => paneCheck(true) === null);
+      const r = leftInInput(io, pane, line, () => paneCheck(true) === null, boxWasEmpty);
       return "gone" in r ? gone(r.gone) : r.left;
     };
 
@@ -695,8 +701,11 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness, claim, pa
         return finish(EXIT_NOT_SENT, "NOT_SENT", `${why}; not submitted, not typed again: ${line}`, leftNow());
       }
       if (via === null) return finish(EXIT_TIMEOUT, "TIMEOUT", `the session was not at rest when the prompt was due (${lastWaiting}); not typed: ${line}`);
-      const baseline = { wasDone: io.finishedTurn(pane), before: recentScreen(io, pane), via };
+      const wasDone = io.finishedTurn(pane);
       requireWitness();
+      // Read after the pane check, which can retry for a while: a person may type meanwhile.
+      const before = recentScreen(io, pane);
+      boxWasEmpty = inputBoxUntyped(before);
       // Without this note a stage stopped at its caller's time limit reads as one that typed nothing.
       if (!record("typing")) return finish(EXIT_FAILED, "FAILED", `could not note that typing begins; ${typed ? "nothing more typed" : "nothing typed"}: ${line}`);
       checkCancel();
@@ -706,12 +715,12 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness, claim, pa
       record("typed");
       sent(r);
       Bun.sleepSync(2000);
-      return { ...baseline, mark };
+      return { wasDone, before, via, mark };
     };
     /** How much of the line the input box shows now; null when the screen could not be read. */
     const holdNow = (): InputHold | null => {
       const s = screenRetrying();
-      return s.screen === null ? null : inputHolds(s.screen, line);
+      return s.screen === null ? null : holdForEnter(s.screen, line, boxWasEmpty);
     };
     /** The same right after typing, looked at again for a moment while the screen shows no input box. */
     const holdAfterTyping = (): InputHold | null => {

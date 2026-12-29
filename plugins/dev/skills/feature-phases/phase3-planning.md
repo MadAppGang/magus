@@ -9,7 +9,7 @@
 Design happens under **plan mode**, so nothing can be written to the repo while the
 architecture is still being argued about. Plan mode permits exactly one write target —
 the session's plan file — so during design the agents **return** their work and the
-orchestrator stages it there. `ExitPlanMode` is the first gate: you approve a design
+orchestrator stages it there. Step 3.8 is the first gate: you approve a design
 before a single file exists.
 
 Everything file-bound runs *after* that gate, because it cannot run before it:
@@ -23,7 +23,7 @@ Everything file-bound runs *after* that gate, because it cannot run before it:
   `architecture.md`, `reviews/plan-review/consolidated.md` and
   `reviews/plan-review/claude-internal.md` all exist at their required sizes.
 
-The second gate (Step 3.12) is the existing consensus gate, unchanged.
+The second gate (Step 3.11) is the existing consensus gate, unchanged.
 
 ## Steps
 
@@ -41,6 +41,12 @@ If outer_iteration > 1:
   Include in architect prompt: "Previous validation failed: {feedback}"
 
 ### Step 3.4: Enter plan mode
+
+**In a child session** (the role `child`, read once when `/dev:dev` started) there is no plan
+mode and no approval dialog. Follow the sequence in
+`${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/child-route.md`, "Plan approval in a child". It
+names the steps below that a child runs, and replaces Steps 3.4, 3.7b, 3.8, 3.11 and 3.12.
+Every other session goes on here.
 
 Call **EnterPlanMode**.
 
@@ -65,8 +71,13 @@ Prompt: "SESSION_PATH: ${SESSION_PATH}
          3. Resolve the task from ${SESSION_PATH}/requirements.md and build a
             per-agent loadout for the agents this feature will dispatch.
 
+         {If in a child session}
+         Write the complete context.json v2 document to ${SESSION_PATH}/context.json and
+         return it as your final message.
+         {Else}
          **Plan mode is active — do NOT write context.json.**
-         Return the complete context.json v2 document as your final message instead."
+         Return the complete context.json v2 document as your final message instead.
+         {/If}"
 Output: returned JSON, held in orchestrator context
 
 ### Step 3.6: Display discovered skills
@@ -117,10 +128,23 @@ Prompt: "SESSION_PATH: ${SESSION_PATH}
          Include: component structure, data flow, API contracts,
          database schema (if applicable), testing strategy, implementation phases.
 
-         **Plan mode is active — no output path is given, so do NOT call Write.**
-         Return the complete architecture document as your final message."
+         {If the session role is manager}
+         End with a `## Child tasks` table, | Part | Repo | Depends on | Contract |: one row
+         per part that a child session will build, in the order they start. The contract is
+         what the other parts rely on: names, types, messages, versions. With no such part,
+         write `None` under the heading.
+         {/If}
 
-Write the returned document into the plan file, under a `## Architecture` heading.
+         {If in a child session}
+         Write the complete architecture document to ${SESSION_PATH}/architecture.md and
+         return a brief summary.
+         {Else}
+         **Plan mode is active — no output path is given, so do NOT call Write.**
+         Return the complete architecture document as your final message.
+         {/If}"
+
+Except in a child session, write the returned document into the plan file, under a
+`## Architecture` heading.
 
 ### Step 3.7b: End the plan file with the `<dev-flow>` footer
 
@@ -164,7 +188,8 @@ Nothing below this line runs until the design is approved.
 
 ### Step 3.9: Materialise the approved design
 
-Now that writes are permitted again, persist what was approved:
+Now that writes are permitted again, persist what was approved (a child has both files already
+and runs only the paragraph about security decisions):
 
 - `${SESSION_PATH}/context.json` ← the JSON returned in Step 3.5
 - `${SESSION_PATH}/architecture.md` ← the `## Architecture` section of the plan file
@@ -172,6 +197,12 @@ Now that writes are permitted again, persist what was approved:
 These are the same files, with the same content, that this phase has always produced.
 Everything downstream — Phase 4, `dev:qa-engineer`, the completion validator — is
 unchanged and does not know planning happened under plan mode.
+
+Write down every security decision the design makes that the file does not hold yet, as "Writing an entry" in
+`${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/security-sitting.md` says.
+
+At Standard depth Phase 3 ends here: when `${SESSION_PATH}/plan-approval.json` exists, set its
+`state` to `approved` now. At Full, Step 3.13 does it, after the review of this plan.
 
 ### Step 3.10: Multi-model plan review (P1b — READ FROM CONFIG, NO RE-ASKING)
 
@@ -302,7 +333,12 @@ a code-review scale that no plan reviewer was asked to use.
      Either way `consolidated.md` ends in `VERDICT: PASS|CONDITIONAL|FAIL` — the words
      this phase's rule names. Step e reads it.
 
-  e. Read the `VERDICT:` line. If FAIL (any CRITICAL):
+     Before step e, run the single-reviewer finding step:
+     `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md`, step 5b. When its fix changes a
+     decision of the plan, record it under `## Decisions changed` as step e says.
+
+  e. Read the last `VERDICT:` line. Once step 5b has ended, it alone is the verdict; what stands under
+     `### Settled after review` is closed, a CRITICAL included. If FAIL:
      - Launch the architect to revise the plan, telling it to keep the `## Decisions changed`
        section of architecture.md as it is and only append to it, never rewrite it
      - Append each decision the revision changed to a `## Decisions changed` section at the
@@ -310,14 +346,16 @@ a code-review scale that no plan reviewer was asked to use.
        `Phase 3: {was} → {now} — {why}`. Phase 8 reports this section to the user. Not
        implementation-log.md: that file existing is what marks Phase 4 as started.
      - Re-run steps a-d (max plan_revision_limit iterations total)
-     - If still FAIL after the limit: escalate to the user
+     - If still FAIL after the limit: escalate to the user, and write the answer to
+       `${SESSION_PATH}/gates.log` as `answer: phase3-planning.md, Step 3.10 — <answer>`
 
 ### Step 3.11: GATE 2 — consensus approval
 
-**PRESET CHECK:** If `./dev-preset.json` exists in cwd and has `automation: "autonomous"` AND the consolidated verdict is not FAIL (no CRITICAL issues in `consolidated.md`), skip this widget and auto-approve. Read the preset now if you haven't already this session. If the verdict is FAIL, still escalate to user (autonomous mode doesn't override a critical finding).
+**PRESET CHECK:** If `./dev-preset.json` exists in cwd and has `automation: "autonomous"` AND the last `VERDICT:` line of `consolidated.md` is not FAIL, skip this widget and auto-approve. Read the preset now if you haven't already this session. If the verdict is FAIL, still escalate to user (autonomous mode doesn't override a critical finding).
 
-Use AskUserQuestion to present the consolidated review — its verdict and counts, with
-consensus levels when externals ran.
+Use AskUserQuestion to present the consolidated review — its last verdict, the
+counts without the settled findings and how many were settled, with consensus levels when
+externals ran.
 Options:
 1. Approve plan and proceed
 2. Request specific changes
@@ -339,12 +377,16 @@ cannot see. The shift+tab cycle from `default` is `acceptEdits → plan → bypa
 keeps the decision.
 
 ### Step 3.13: Announce the phase complete
+First compare the security entries with the final architecture.md: a decision that the review changed
+gets its entry changed, and a new one gets an entry. Then, when `${SESSION_PATH}/plan-approval.json`
+exists, set its `state` to `approved` (a child did both on its manager's yes).
 Say, in one line: **Phase 3 — complete**, naming the artifacts you wrote.
 Do this only once those files exist; the Stop hook verifies them and reports
 if a phase was started and left half done.
 
 ## Quality Gate
-Design approved via ExitPlanMode AND plan approved by consensus AND user.
+Design approved at Step 3.8 AND plan approved by consensus AND user. In a child session,
+`plan-approval.json` says `approved` instead.
 Required artifacts:
 - ${SESSION_PATH}/architecture.md
 - ${SESSION_PATH}/reviews/plan-review/consolidated.md

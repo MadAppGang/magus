@@ -100,13 +100,13 @@ top level. `knowledge/` mirrors the same categories.
 | `SessionStart` | Surfaces workflow coaching from previous sessions |
 | `SessionStart` (`startup`) | When the installed magus CLI is behind npm's `magus-cli` release, names the command that updates it; silent otherwise |
 | `Stop` | Analyses the session and queues learnings |
-| `Stop` | Blocks the turn when a `/dev:dev` phase was started and left without its artifacts |
-| `UserPromptSubmit` | Injects the plan-mode protocol when `/dev:dev` is invoked; on `--resume`, the resume block instead |
+| `Stop` | Reports a `/dev:dev` phase that was started and left without its artifacts. A plan that waits for approval is not reported |
+| `UserPromptSubmit` | Injects the plan-mode protocol when the prompt itself starts with `/dev:dev`; on `--resume`, the resume block instead. In a child session, the child rules without plan mode |
 | `PostToolUse:ExitPlanMode` | Tells a `/dev:dev` run to continue at Phase 4 once the plan is approved |
-| `SessionStart` (`clear|compact`) | After a cleared or compacted context, reads the run state from disk and orders `/dev:dev --resume` — this is what makes the approval dialog's "Yes, clear context" option safe mid-run |
+| `SessionStart` (`clear|compact`) | After a cleared or compacted context, reads the run state from disk, with a question that still waits for the manager's answer, and orders `/dev:dev --resume` — this is what makes the approval dialog's "Yes, clear context" option safe mid-run |
 
-The phase gate exits **2** to block, with the reason on stdout. It allows
-whenever it is unsure — no session directory, several open at once, unparseable
+The phase gate reports and never blocks, and it says one thing once per session. It stays
+silent whenever it is unsure — no session directory, several open at once, unparseable
 input — because a gate that misfires is worse than one that misses.
 
 Coaching writes to two channels. `[human]` suggestions are printed to you
@@ -121,6 +121,36 @@ standing directive without your approval through `/dev:learn --apply`.
 | `WORKFLOW_LEARNING=off` | Disable the background learner |
 | `DEV_COACHING_MODEL` | Override the classifier model |
 
+## Under a manager session
+
+The `orchestrator` plugin starts sessions as a *manager* or as its *child*. `/dev:dev`,
+`/dev:fix`, `/dev:debug`, `/dev:release` and `/dev:qa` read that role once, with
+`scripts/managed-role.ts`, from the record in the orchestrator's state folder. Without a record
+nothing changes.
+
+| Role | What differs |
+|---|---|
+| manager | runs autonomously unless the prompt names another level; plan mode as usual |
+| child | nobody reads its pane: no plan mode and no questions. Every question goes to the manager, as `skills/core/team-gate/child-route.md` says |
+
+## Review findings and security decisions
+
+**One reviewer's finding is checked, not outvoted.** When exactly one reviewer rejects, or nobody
+rejects and exactly one holds CRITICAL or HIGH findings, the run checks those points in the code
+and either fixes them or shows why they are not real. When nobody rejects and two reviewers have
+one HIGH finding each, the gate's own rule stands. The final report lists each checked finding.
+
+**Security decisions are approved word for word.** A run writes each choice about sign-in,
+permissions, secrets, exposed data or a trust boundary to
+`<common git folder>/magus/security/<branch>.md`, outside the work tree. You approve them in one
+question before a merge. A later change to an entry's text ends its approval. In a folder with no
+git repo nothing is merged, so nothing is asked: the decisions stand in the run's report.
+
+| Script | What it does |
+|---|---|
+| `scripts/review-verdict.ts` | `single` says whether a finding is one reviewer's alone; `settle` records it in the review and computes the verdict again |
+| `scripts/security-entries.ts` | `path`, `init`, `list`, `check` and `approve` for the branch's security decisions; `check` exits 3 while one is not approved, and every verb exits 5 in a folder with no git repo |
+
 ## Requirements
 
 Depends on `claudish`; the version is in `.claude-plugin/plugin.json`.
@@ -132,7 +162,7 @@ Hooks and scripts run on `bun`.
 
 ```bash
 bun test plugins/dev/hooks/                      # hook + coaching suites
-bun test plugins/dev/scripts/outer-loop.test.ts  # outer-loop transitions
+bun test plugins/dev/scripts/                    # outer loop, status, review and security programs
 bash autotest/dev-plugin-ux/test-phase-loading.sh
 bun scripts/skill-budget-check.ts               # listing budget
 ```

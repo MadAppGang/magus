@@ -4,6 +4,70 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [orchestrator 0.16.0] - 2026-12-30
+
+### Added
+
+- **A child for each isolated task, in the same repo too.** When a ticket holds two or more tasks
+  that can each be described, checked and committed alone, the manager opens one child for each and
+  does none of them itself. Before, only work in another repo got a child. A ticket that is one task
+  stays with its manager.
+- **The children of a ticket share one remote branch.** Each works in its own worktree, starts from
+  the ticket's branch, puts its commits on top of what the others delivered, and pushes them there,
+  never with force. The ticket keeps one pull request, which the manager opens, merges and releases.
+- **A bench** measures the new rule: a ticket with three sub-tickets, two of them on one file, and a
+  ticket that is one small change.
+
+### Changed
+
+- **Tasks that touch the same file run one after another.** Shared files decide the order, and are
+  no longer a reason to do everything in one session.
+- **The manager looks for uncommitted files before it closes a child,** so that removing the
+  worktree cannot delete work that nobody delivered.
+- **The security decisions of a ticket, its children's included, come to you in one sitting** before
+  the merge. This needs dev 9.10.0, which the plugin now requires.
+
+### Fixed
+
+- **A long prompt reaches a child in a low pane.** In a pane of about 24 rows or fewer, Claude Code
+  hides the first rows of its input box. The launcher took that for no input box, so the prompt of a
+  second child stayed there unsent, with `NOT_SENT`. It now reads the hidden rows too, and presses
+  Enter only when it saw the box empty before it typed and the hidden rows fit the prompt.
+
+---
+
+## [dev 9.10.0] - 2026-12-30
+
+### Added
+
+- **One sitting for the security decisions of a branch.** A run writes each decision about
+  permissions, secrets, sign-in, exposed data or a trust boundary to one file as it makes it.
+  Before the merge you see all of them together, in full, with one question. A merge stops while
+  one of them is not approved, changed after you approved it, or cannot be read. A branch with no
+  such decision asks nothing. A folder with no git repository has nothing to merge, so there the
+  decisions stand in the report instead.
+- **A child session asks its manager, not you.** Under the orchestrator plugin, `/dev:dev`,
+  `/dev:fix`, `/dev:debug`, `/dev:release` and `/dev:qa` read the session's role. A child
+  opens no dialog and no plan mode, and sends its questions and its plan to its manager.
+
+### Changed
+
+- **One reviewer alone no longer stops a run.** When exactly one reviewer has serious findings,
+  each is checked in the code, fixed or logged as not real, and the run goes on. Findings that two
+  reviewers share keep their rules, and you are asked when a fix would change a decision of yours.
+- **Under a manager, automation is autonomous by default.** What your prompt names still wins.
+- **A run that waits for an answer survives a cleared context.** It comes back to the question it
+  asked, and to a plan or a security sitting that was not finished.
+
+### Fixed
+
+- **The plan-mode text appears only when you type `/dev:dev`.** Before, any message that
+  mentioned the command, such as one from another session, brought it up.
+- **A review whose verdict was settled is not read as failing** because its text still lists the
+  closed findings.
+
+---
+
 ## [meroku 2.5.0] - 2026-12-29
 
 ### Added

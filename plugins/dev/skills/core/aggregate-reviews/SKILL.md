@@ -132,7 +132,8 @@ wrong.
    tie, the higher. Say when reviewers disagreed.
 3. Never drop a finding because one reviewer raised it and the others did not. A
    security finding one model saw and four missed is the usual shape of a real one. It
-   is kept, marked divergent, and counted.
+   is kept, marked divergent, and counted. Whether it is real is not yours to check: the
+   dispatcher does that after your report, by `team-gate/SKILL.md`, step 5b.
 4. Positive observations merge the same way.
 
 **Phase 3: consensus** (N ≥ 2 only). A finding raised by:

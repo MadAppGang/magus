@@ -127,7 +127,7 @@ import { callerPlace, placeDeps } from "./lib/mux/place.ts";
 import { waitForShell } from "./lib/mux/shell.ts";
 import type { LivePanes } from "./lib/pane-layout.ts";
 import { followMove } from "./lib/place-record.ts";
-import { type ReadyState, type RestSample, deliveryPaths, inputHolds, parseDeliveryState, readinessStep, stoppedStage } from "./lib/deliver-core.ts";
+import { type ReadyState, type RestSample, deliveryPaths, holdForEnter, inputBoxUntyped, parseDeliveryState, readinessStep, stoppedStage } from "./lib/deliver-core.ts";
 import {
   type StoreContext,
   aliasKey,
@@ -1143,15 +1143,18 @@ function prompt(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "prompt" }>): 
 
 // --- send, trust, retype, read, list ------------------------------------------------------
 
-/** Before Enter: the input box holds `text` and nothing beside it, which Enter would submit too. */
-function requireAlone(s: Session, entry: PaneEntry, text: string): void {
+/**
+ * Before Enter: the input box holds `text` and nothing beside it, which Enter
+ * would submit too. `wasEmpty`: nothing was typed in the box right before the text went.
+ */
+function requireAlone(s: Session, entry: PaneEntry, text: string, wasEmpty: boolean): void {
   const { pane } = entry;
   requireWitness(s, entry, true);
   const shown = s.io.read(pane, { lines: SCREEN_LINES, source: "recent" });
   if (!shown.ok && shown.gone) throw witnessLost(pane);
-  const hold = shown.ok ? inputHolds(shown.text, text) : null;
+  const hold = shown.ok ? holdForEnter(shown.text, text, wasEmpty) : null;
   if (hold === "whole") return;
-  const rest = hold === "unseen" ? { left: null } : leftInInput(s.io, pane, text, () => s.io.checkInput(pane, entry.terminal, { needAgent: true }).ok);
+  const rest = hold === "unseen" ? { left: null } : leftInInput(s.io, pane, text, () => s.io.checkInput(pane, entry.terminal, { needAgent: true }).ok, wasEmpty);
   if ("gone" in rest) throw witnessLost(pane);
   const held = hold === "unseen" ? "the screen shows no input box" : "the input box does not hold the text alone";
   const why = shown.ok ? held : `the screen could not be read (${shown.error})`;
@@ -1184,15 +1187,20 @@ function send(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "send" }>): Outc
     if (sent.gone) throw witnessLost(pane);
     throw new CliExit(EXIT_ERROR, `${what}: ${sent.error}`, { pane });
   };
-  if (text !== undefined) deliver("text", () => s.io.sendText(pane, text));
   const key = cmd.key;
+  let wasEmpty = false;
+  if (text !== undefined && key === "enter") {
+    const before = s.io.read(pane, { lines: SCREEN_LINES, source: "recent" });
+    wasEmpty = before.ok && inputBoxUntyped(before.text);
+  }
+  if (text !== undefined) deliver("text", () => s.io.sendText(pane, text));
   if (key !== undefined) {
     if (text !== undefined) Bun.sleepSync(SEND_PAUSE_MS);
     if (text !== undefined && key === "enter") {
       // A dialog takes its answer without an input box, and one may have opened or closed during the pause.
       const now = s.io.agent(pane);
       const dialog = now.kind === "agent" && (now.status === "blocked" || now.status === "starting");
-      if (!dialog) requireAlone(s, entry, text);
+      if (!dialog) requireAlone(s, entry, text, wasEmpty);
     }
     deliver("key", () => s.io.sendKeys(pane, [key]));
   }

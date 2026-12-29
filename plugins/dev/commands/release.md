@@ -28,8 +28,9 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
   3. ONE HUMAN DECISION, MADE UP FRONT. Authorization is settled BEFORE the pipeline
      starts (see <authorization>), never mid-run. If the user said "release yourself",
      run to completion without stopping; if they did not, ask once, right away, before
-     doing anything. A release that blocks in the middle waiting for a click is the
-     failure mode this rule exists to prevent. The PR stays as the durable, reviewable
+     doing anything. The one decision includes the branch's security entries: they are
+     checked and approved then, never later. A release that blocks in the middle waiting for
+     a click is the failure mode this rule exists to prevent. The PR stays as the durable, reviewable
      record — it is not a second approval step.
   4. EVERY SIDE EFFECT IS A PREDICATE + ACTION. Before acting, check whether the effect
      already exists: absent → do it; present and matching → skip and say so; present but
@@ -58,6 +59,21 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
     BEFORE the merge, or it never will.
 </worktree_context>
 
+<session_role>
+  Run `bun --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/managed-role.ts"` once, before any question. It prints
+  `{"role":"manager"|"child"|null}`.
+
+  - `null`, or the program fails: nothing changes.
+  - `manager`: AUTONOMOUS MODE below, without the release-mode question. A production deploy
+    still needs a yes that the user typed, and the request that started this run is not one. Ask
+    for it in the one question of <authorization>, which then names the production target.
+  - `child`: nobody reads this pane. Read
+    `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/child-route.md` and follow it at every step that
+    asks. Without your prompt's word that you may release, stop here and tell your manager.
+    That word is no yes for a production deploy: route that question too.
+    Security entries that are not approved go to the manager before any phase runs.
+</session_role>
+
 <authorization>
   FIRST THING, BEFORE ANY PHASE RUNS — settle who decides, once:
 
@@ -67,9 +83,16 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
   - It does not → ask ONE question now, before starting: "Run this release end to end
     myself (merge + tag + publish without stopping), or stop before the irreversible
     steps for your go-ahead?" Their answer sets the mode for the run. Then start.
+    In both modes the security check comes first: run
+    `bun --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/security-entries.ts" check` on this branch, then
+    act on the exit code and write `release-security.json` as
+    `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/security-sitting.md`, "In a release", says.
+    Its question joins this one in one AskUserQuestion call, or stands alone in autonomous
+    mode. "Release yourself" does not approve a security decision.
   - Never introduce a new approval question in the middle of the pipeline. The only
     legitimate mid-run stops are NOT approvals: a preflight gate that failed, or a
-    consistency incident (golden rule 4: something exists but differs). Those stop the
+    consistency incident (golden rule 4: something exists but differs). A security entry
+    that is new or changed since this moment is such an incident. Those stop the
     run because proceeding would be wrong, not because permission is missing.
   - Authorization covers this run only. It does not carry over to the next invocation.
 
@@ -239,9 +262,11 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
     if it documents different locations; docs/ + ai-docs/ is the default split.
     The promoted files ride in this release branch, so they merge before the
     worktree is reaped.
-  - Commit on a release branch (release/vX.Y.Z), push the branch, open a PR with the
-    changelog entry as the body. Never commit release metadata straight to the default
-    branch unless the project's documented process says to.
+  - Commit on a release branch (release/vX.Y.Z), push the branch, add it to
+    `release-security.json` as `security-sitting.md`, "In a release", says, and open a PR with the
+    changelog entry as the body. Under it, name each security entry of the branches in that
+    file that is not approved, by id and title. Never commit release metadata straight to the
+    default branch unless the project's documented process says to.
 
   GATE: PR CI green. Not a second approval — the human decided up front. The PR is the
   durable record of what shipped, and CI is the mechanical gate.
@@ -253,7 +278,11 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
 </phase_2_prepare>
 
 <phase_3_merge_and_tag>
-  - Merge as soon as CI is green. In autonomous mode this is automatic; in gated mode
+  - Merge as soon as CI is green **and**
+    `bun --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/security-entries.ts" check --branch <branch>`
+    passes for every branch in `release-security.json`. Which exits pass, and when that file is
+    deleted, is in `security-sitting.md`, "In a release". When one does not pass, stop as a
+    consistency incident and name the entries. In autonomous mode this is automatic; in gated mode
     the go-ahead was collected up front, so it is still not a question asked here.
   - Resolve the MERGE COMMIT SHA on the default branch. All tags point there — never at
     the branch head that CI did not validate.
@@ -389,7 +418,9 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
   everything still listed here dies with the worktree, and that should be a decision
   the user made, not a surprise.
 
-  RESUME after a partial failure: do not keep local state; recompute from the remotes.
+  RESUME after a partial failure: do not keep local state; recompute from the remotes. The one
+  exception is `release-security.json` (<authorization>), one record per branch. It stays
+  until a merge passed, or until this walk finds the merge already done: then delete it.
   Re-walk phases 3–5 applying golden rule 4 — each already-completed effect verifies and
   skips; the first missing effect is where work resumes. The canonical case "tag pushed
   but publish failed" resolves mechanically: tag predicate true → skip; registry

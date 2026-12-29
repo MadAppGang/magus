@@ -31,6 +31,8 @@ export interface SessionMeta {
   sessionId: string;
   createdAt: string;
   status: string;
+  /** The user accepted the last iteration without a passing Phase 7. */
+  validation_override?: boolean;
   outerLoop: {
     currentIteration: number;
     maxIterations: number;
@@ -88,6 +90,7 @@ export function startIteration(
   }
 
   ol.currentIteration += 1;
+  delete meta.validation_override; // it was given for the iteration before
   meta.checkpoint.lastCompletedPhase = "phase2";
   meta.checkpoint.nextPhase = "phase3";
 
@@ -178,6 +181,19 @@ export function loadMeta(sessionPath: string, now: string): SessionMeta {
   }
 }
 
+/**
+ * A new iteration makes a new plan, so an approval on record no longer holds. Only a run
+ * that keeps `plan-approval.json` has one; for the others nothing is written. The states are
+ * read by planApproval in hooks/phase-completion-validator.ts.
+ */
+export function reopenPlan(sessionPath: string, nowMs: number): void {
+  const p = join(sessionPath, "plan-approval.json");
+  if (!existsSync(p)) return;
+  const tmp = `${p}.tmp.${process.pid}`;
+  writeFileSync(tmp, JSON.stringify({ schema: 1, state: "planning", at: nowMs }));
+  renameSync(tmp, p);
+}
+
 export function saveMeta(sessionPath: string, meta: SessionMeta): void {
   const p = metaPath(sessionPath);
   const tmp = `${p}.tmp.${process.pid}`;
@@ -218,6 +234,7 @@ function main(): void {
         }
       }
       const out = startIteration(meta, config);
+      if (!out.maxReached) reopenPlan(sessionPath, Date.now());
       saveMeta(sessionPath, out.meta);
 
       const max = out.meta.outerLoop.mode === "infinite" ? "∞" : out.meta.outerLoop.maxIterations;

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { bindRole, inScratch, initGit, programTestLimit, runBun, scratchGit, sessionId } from "../gate-program-test-support.ts";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,19 +10,73 @@ const HOOK = join(import.meta.dir, "plan-mode-protocol.ts");
 // contract: these pin what a fresh run and a resumed run are told, and that the two
 // never overlap.
 
-function run(prompt: string, cwd: string) {
-  const r = spawnSync("bun", [HOOK], {
-    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", prompt, cwd }),
-    encoding: "utf-8",
-    timeout: 20_000,
+function run(prompt: string, cwd: string, id?: string, state?: string) {
+  initGit(cwd);
+  return runBun(HOOK, cwd, {
+    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", prompt, cwd, session_id: id }),
+    state,
   });
-  return { status: r.status, stdout: r.stdout };
 }
 
 function context(stdout: string): string {
   return (JSON.parse(stdout) as { hookSpecificOutput: { additionalContext: string } })
     .hookSpecificOutput.additionalContext;
 }
+
+test("[REQ-1500] peer messages, task notices and prose cannot trigger the typed-command hook", () => inScratch((root) => {
+  const cwd = scratchGit(root);
+  for (const prompt of [
+    "<peer-message>\n/dev:dev add it\n</peer-message>",
+    "<task-notification>\n<summary>Run /dev:dev</summary>\n</task-notification>",
+    "Please explain /dev:dev add it",
+  ]) {
+    const result = run(prompt, cwd);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout, prompt).toBe("");
+    expect(existsSync(join(cwd, ".claude/.coaching/dev-run.json"))).toBe(false);
+  }
+  const typed = run("  /dev:dev add it", cwd);
+  expect(typed.status, typed.stderr).toBe(0);
+  expect(context(typed.stdout)).toContain("<dev-plan-mode-protocol>");
+  expect(existsSync(join(cwd, ".claude/.coaching/dev-run.json"))).toBe(true);
+}), programTestLimit);
+
+test.each(["/dev:dev add it", "/dev:dev --resume a-run"])(
+  "[REQ-1501] routes a bound child away from plan mode for %s without changing manager or nested sessions",
+  (prompt) => inScratch((root) => {
+    const cwd = scratchGit(root);
+    const marker = join(cwd, ".claude/.coaching/dev-run.json");
+    const state = join(root, "state");
+    bindRole(state, "child");
+    const child = run(prompt, cwd, sessionId, state);
+    const resume = prompt.startsWith("/dev:dev --resume");
+    expect(child.status, child.stderr).toBe(0);
+    const childText = context(child.stdout);
+    expect(childText).toContain(resume ? "<dev-resume-invocation>" : "<dev-child-protocol>");
+    expect(childText).not.toContain("<dev-plan-mode-protocol>");
+    expect(childText).not.toMatch(/EnterPlanMode|ExitPlanMode/);
+    expect(childText).toContain(join(import.meta.dir, "../skills/core/team-gate/child-route.md"));
+    expect(existsSync(marker)).toBe(false);
+
+    const nested = run(prompt, cwd, "nested-session-1234", state);
+    expect(nested.status, nested.stderr).toBe(0);
+    const ordinaryText = context(nested.stdout);
+    expect(ordinaryText).toContain(resume ? "<dev-resume-invocation>" : "<dev-plan-mode-protocol>");
+    expect(ordinaryText).not.toContain("<dev-child-protocol>");
+    expect(existsSync(marker)).toBe(true);
+
+    rmSync(marker);
+    bindRole(state, "manager");
+    const manager = run(prompt, cwd, sessionId, state);
+    expect(manager.status, manager.stderr).toBe(0);
+    const managerText = context(manager.stdout);
+    expect(managerText).toContain(resume ? "<dev-resume-invocation>" : "<dev-plan-mode-protocol>");
+    expect(managerText).not.toContain("<dev-child-protocol>");
+    if (!resume) expect(managerText).toContain("EnterPlanMode");
+    expect(existsSync(marker)).toBe(true);
+  }),
+  programTestLimit,
+);
 
 describe("plan-mode-protocol", () => {
   test("a fresh /dev:dev gets the plan-mode protocol, the footer template, and a marker", () => {

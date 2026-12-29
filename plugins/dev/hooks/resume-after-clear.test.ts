@@ -1,13 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { bindRole, inScratch, initGit, programTestLimit, runBun, scratchGit, sessionId } from "../gate-program-test-support.ts";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { composeResumeContext } from "./resume-after-clear.ts";
 import {
   DEPTH_PHASES,
+  askedIn,
   deriveRunState,
   inProgressSessions,
+  waitingQuestion,
 } from "./lib/dev-session-state.ts";
 import type { Deps } from "./phase-completion-validator.ts";
 
@@ -265,6 +267,18 @@ describe("composeResumeContext", () => {
     expect(text).toContain("Do not start the pipeline");
   });
 
+  test("[REQ-1505] adds manager-reply guidance only for a child", () => {
+    const states = [oneRun()];
+    const ordinary = compose({ states });
+    const child = compose({ states, role: "child" });
+    expect(ordinary).toContain("Derived next phase: phase3");
+    expect(ordinary).not.toContain("This is a child session");
+    expect(child).toContain("This is a child session");
+    expect(child).toContain("child-route.md");
+    expect(child).toContain("your manager's reply to a question of this run");
+    expect(child).not.toContain("EnterPlanMode");
+  });
+
   test("compact reads COMPACTED", () => {
     expect(compose({ source: "compact", states: [oneRun()], markerRecent: true }) ?? "").toContain("COMPACTED");
   });
@@ -317,6 +331,325 @@ describe("composeResumeContext", () => {
   });
 });
 
+describe("resume records", () => {
+  const waitingPath = `${SESSION}/waiting.json`;
+  const planPath = `${SESSION}/plan-approval.json`;
+  const approval = (state: string) => JSON.stringify({ schema: 1, state, at: 42 });
+  const planFile = (body: string | undefined): Record<string, string> =>
+    body === undefined ? {} : { [planPath]: body };
+  const metaPath = `${SESSION}/session-meta.json`;
+  const reportPath = `${SESSION}/report.md`;
+  const question = {
+    step: "phase5-review.md, Step 5.8",
+    question: "Which parser should handle imported rows?",
+    options: ["Keep the current parser", "Use the streaming parser"],
+    to: "data-migration-manager",
+  };
+  const waitingBody = (step: string) => JSON.stringify({ ...question, step });
+  const finished: Record<string, string> = {
+    ...PHASE3_DONE,
+    [metaPath]: meta({ status: "completed" }),
+    [`${SESSION}/implementation-log.md`]: "Completed implementation. ".repeat(40),
+    [`${SESSION}/tests/test-plan.md`]: "Test coverage and scenarios. ".repeat(40),
+    [reportPath]: "Summary of validation results and checks. ".repeat(40),
+  };
+  const readRun = (files: Record<string, string>) =>
+    deriveRunState(SESSION, fakeDeps(files, [SESSION]));
+  const context = (state: ReturnType<typeof readRun>, role?: "manager" | "child") =>
+    composeResumeContext({
+      source: "clear",
+      states: [state],
+      markerRecent: false,
+      anySessionDirs: true,
+      ...(role === undefined ? {} : { role }),
+    }) ?? "";
+
+  test("[REQ-1518] reads a complete waiting record, defaults omitted fields, and distinguishes absence", () => {
+    expect(waitingQuestion(SESSION, fakeDeps({}))).toBeNull();
+    expect(waitingQuestion(SESSION, fakeDeps({ [waitingPath]: JSON.stringify(question) }))).toEqual(question);
+    const { step, question: prompt } = question;
+    expect(waitingQuestion(SESSION, fakeDeps({
+      [waitingPath]: JSON.stringify({ step, question: prompt }),
+    }))).toEqual({ step, question: prompt, options: [], to: "" });
+  });
+
+  test.each(["{broken", "null", "[]", '"plain text"', '{"question":"What next?"}', '{"step":"Step 5.8"}'])(
+    "[REQ-1518] treats %s as a damaged waiting record, not an absent one",
+    (body) => {
+      expect(waitingQuestion(SESSION, fakeDeps({ [waitingPath]: body }))).toBe("damaged");
+      expect(waitingQuestion(SESSION, fakeDeps({}))).toBeNull();
+    },
+  );
+
+  const planStates = [
+    ["no file", undefined, true, "phase4"],
+    ["pending", approval("pending"), true, "phase3"],
+    ["planning", approval("planning"), false, "phase3"],
+    ["damaged", "{broken", false, "phase3"],
+    ["approved", approval("approved"), false, "phase4"],
+  ] as const;
+
+  const phase3Steps = [
+    ["Step 3.4", true],
+    ["Step 3.7b", true],
+    ["Step 3.8", true],
+    ["Step 3.9", true],
+    ["Step 3.11", true],
+    ["Steps 3.4 and 3.11", true],
+    ["Step 3.10", false],
+    ["Steps 3.4 and 3.10", false],
+    ["Steps 3.10 and 3.11", false],
+    ["Plan question", false],
+  ] as const;
+
+  test.each(planStates.flatMap(([label, body, approvalQuestionLive, nextWithoutQuestion]) =>
+    phase3Steps.map(([steps, approvalOnly]) => [
+      label,
+      steps,
+      body,
+      label !== "approved" && (!approvalOnly || approvalQuestionLive),
+      nextWithoutQuestion,
+    ] as const),
+  ))(
+    "[REQ-1519][REQ-1522][REQ-1535] Phase 3 question precedence with %s at %s",
+    (_label, steps, body, live, nextWithoutQuestion) => {
+      const plan = planFile(body);
+      const files = { ...PHASE3_DONE, [metaPath]: meta(), ...plan };
+      const step = `phase3-planning.md, ${steps}`;
+      const record = { ...question, step };
+      const waiting = { [waitingPath]: waitingBody(step) };
+      const baseline = readRun(files);
+      const state = readRun({ ...files, ...waiting });
+
+      expect(waitingQuestion(SESSION, fakeDeps({ ...files, ...waiting }))).toEqual(record);
+      expect(baseline.nextPhase).toBe(nextWithoutQuestion);
+      expect(state.waiting).toEqual(live ? record : null);
+      expect(state.nextPhase).toBe(live ? "phase3" : nextWithoutQuestion);
+      const errors = state.phases.find((phase) => phase.phase === "phase3")?.errors;
+      const questionError = "a question waits for its answer";
+      if (live) {
+        expect(errors).toContain(questionError);
+        expect(context(state)).toContain(record.question);
+      } else {
+        expect(state.phases).toEqual(baseline.phases);
+        expect(context(state)).not.toContain(record.question);
+      }
+
+      const closed = { ...finished, ...plan };
+      const without = inProgressSessions(fakeDeps(closed));
+      if (live) {
+        if (body === undefined) expect(without).toEqual([]);
+        expect(inProgressSessions(fakeDeps({ ...closed, ...waiting }))).toEqual([SESSION]);
+      } else {
+        expect(inProgressSessions(fakeDeps({ ...closed, ...waiting }))).toEqual(without);
+      }
+    },
+  );
+
+  test.each(planStates)(
+    "[REQ-1523] %s does not discard a Phase 5 question or a damaged waiting record",
+    (_label, body) => {
+      const closed = { ...finished, ...planFile(body) };
+      const named = { ...closed, [waitingPath]: JSON.stringify(question) };
+      const damaged = { ...closed, [waitingPath]: "{broken" };
+
+      const state = readRun(named);
+      expect(state.waiting).toEqual(question);
+      expect(state.phases.find((phase) => phase.phase === "phase5")?.errors)
+        .toContain("a question waits for its answer");
+      expect(context(state)).toContain(question.question);
+      expect(inProgressSessions(fakeDeps(named))).toEqual([SESSION]);
+      expect(readRun(damaged).waiting).toBe("damaged");
+      expect(context(readRun(damaged))).toContain("waiting.json");
+      expect(inProgressSessions(fakeDeps(damaged))).toEqual([SESSION]);
+    },
+  );
+
+  test("[REQ-1525] askedIn identifies only a phase named in a waiting step", () => {
+    expect(askedIn({ ...question, step: "phase3-planning.md, Step 3.11" })).toBe("phase3");
+    expect(askedIn(question)).toBe("phase5");
+    expect(askedIn({ ...question, step: "dev.md, outer_loop_escalation" })).toBeNull();
+    expect(askedIn("damaged")).toBeNull();
+    expect(askedIn(null)).toBeNull();
+  });
+
+  test("[REQ-1519][REQ-1524] a question adds an otherwise absent phase without skipping an earlier incomplete phase", () => {
+    const files = { [metaPath]: meta({ depth: "quick" }) };
+    const complete = { ...files, [`${SESSION}/implementation-log.md`]: pad(200) };
+    const waiting = { [waitingPath]: JSON.stringify(question) };
+    expect(readRun(complete).nextPhase).toBeNull();
+    expect(readRun(complete).phases.some((phase) => phase.phase === "phase5")).toBe(false);
+
+    const held = readRun({ ...complete, ...waiting });
+    const added = held.phases.find((phase) => phase.phase === "phase5");
+    expect(added?.state).toBe("partial");
+    expect(added?.errors).toContain("a question waits for its answer");
+    expect(held.nextPhase).toBe("phase5");
+    expect(readRun({ ...files, ...waiting }).nextPhase).toBe("phase4");
+  });
+
+  const precedenceLine = (phase: string) =>
+    `Derived next phase: ${phase} from the artifacts — but the question above decides, not the phase`;
+
+  test("[REQ-1519][REQ-1520][REQ-1526] a question at a command tag controls resume without changing the next phase", () => {
+    const files = { ...PHASE3_DONE, [metaPath]: meta() };
+    const step = "dev.md, outer_loop_escalation";
+    const ordinary = readRun(files);
+    const waiting = readRun({ ...files, [waitingPath]: waitingBody(step) });
+    expect(ordinary.nextPhase).toBe("phase4");
+    expect(waiting.nextPhase).toBe("phase4");
+    expect(waiting.waiting).toEqual({ ...question, step });
+    expect(context(ordinary)).not.toContain("your manager's reply to a question of this run");
+
+    for (const role of [undefined, "manager", "child"] as const) {
+      const text = context(waiting, role);
+      for (const detail of [step, question.question, question.to, ...question.options]) {
+        expect(text).toContain(detail);
+      }
+      expect(text).toContain("your manager's reply to a question of this run");
+      expect(text).toContain(precedenceLine("phase4"));
+    }
+  });
+
+  test("[REQ-1519][REQ-1520][REQ-1526] a finished run stays open with a valid or damaged waiting record", () => {
+    expect(inProgressSessions(fakeDeps(finished))).toEqual([]);
+    const tag = waitingBody("dev.md, recovery");
+    const withQuestion = { ...finished, [waitingPath]: tag };
+    const damaged = { ...finished, [waitingPath]: "{broken" };
+    expect(inProgressSessions(fakeDeps(withQuestion))).toEqual([SESSION]);
+    expect(inProgressSessions(fakeDeps(damaged))).toEqual([SESSION]);
+    expect(context(readRun(withQuestion))).toContain(precedenceLine("none"));
+
+    const state = readRun(damaged);
+    expect(state.waiting).toBe("damaged");
+    const text = context(state);
+    expect(text).toContain("waiting.json");
+    expect(text).toMatch(/damaged|unreadable/i);
+    expect(text).toContain(precedenceLine("none"));
+    expect(text).toContain("your manager's reply to a question of this run");
+  });
+
+  test("[REQ-1526] a damaged waiting record takes precedence even with a next phase", () => {
+    const files = { ...PHASE3_DONE, [metaPath]: meta() };
+    const ordinary = readRun(files);
+    const damaged = readRun({ ...files, [waitingPath]: "{broken" });
+
+    expect(ordinary.nextPhase).toBe("phase4");
+    expect(damaged.nextPhase).toBe("phase4");
+    expect(context(ordinary)).not.toContain(precedenceLine("phase4"));
+    expect(context(damaged)).toContain(precedenceLine("phase4"));
+  });
+
+  test("[REQ-1521] only a pending sitting keeps a finished run open and returns it to Phase 8", () => {
+    const files = (securitySitting?: string) => ({
+      ...finished,
+      [metaPath]: meta({ status: "completed", securitySitting }),
+    });
+    for (const other of [undefined, "approved"]) {
+      const closed = files(other);
+      expect(inProgressSessions(fakeDeps(closed))).toEqual([]);
+      expect(readRun(closed).sittingPending).toBe(false);
+    }
+
+    const pending = files("pending");
+    const deps = { ...fakeDeps(pending), dirtyPaths: () => ["src/parser.test.ts"] };
+    const state = deriveRunState(SESSION, deps);
+    expect(inProgressSessions(deps)).toEqual([SESSION]);
+    expect(state.sittingPending).toBe(true);
+    expect(state.phases.find((phase) => phase.phase === "phase8")?.errors)
+      .toContain("security sitting pending");
+    expect(state.nextPhase).toBe("phase8");
+
+    const earlier = { ...pending };
+    delete earlier[`${SESSION}/implementation-log.md`];
+    expect(readRun(earlier).nextPhase).toBe("phase4");
+  });
+
+  const priorPass = { iteration: 1, status: "PASS" };
+  const currentPass = { iteration: 2, status: "PASS" };
+  const currentFail = { iteration: 2, status: "FAIL" };
+  const iteration = (currentIteration: number, phase7Results: Array<{ iteration: number; status: string }> = []) =>
+    ({ outerLoop: { currentIteration, phase7Results } });
+
+  test.each([
+    ["no loop", {}, null],
+    ["iteration 1", iteration(1), null],
+    ["iteration 2 without results", iteration(2), 2],
+    ["iteration 2 with FAIL", iteration(2, [currentFail]), 2],
+    ["iteration 2 with only an earlier PASS", iteration(2, [priorPass]), 2],
+    ["iteration 2 with a current PASS", iteration(2, [priorPass, currentPass]), null],
+    ["iteration 2 with an override", { ...iteration(2, [currentFail]), validation_override: true }, null],
+    ["iteration 2 with a false override", { ...iteration(2), validation_override: false }, 2],
+    ["iteration 2 with a string override", { ...iteration(2), validation_override: "true" }, 2],
+    ["iteration 3 with only an earlier PASS", iteration(3, [currentPass]), 3],
+  ] as const)("[REQ-1532] %s gates Phase 8 without displacing Phase 6", (_name, extra, unproven) => {
+    const all = { ...finished, [metaPath]: meta(extra) };
+    const beforeReport = { ...all };
+    delete beforeReport[reportPath];
+    const beforeTests = { ...beforeReport };
+    delete beforeTests[`${SESSION}/tests/test-plan.md`];
+
+    for (const [files, next] of [
+      [all, unproven === null ? null : "phase3"],
+      [beforeReport, unproven === null ? "phase8" : "phase3"],
+      [beforeTests, "phase6"],
+    ] as const) {
+      const state = readRun(files);
+      expect(state.unprovenIteration).toBe(unproven);
+      expect(state.nextPhase).toBe(next);
+    }
+  });
+
+  test("[REQ-1533] a pending sitting or a Phase 8 question preserves Phase 8 without a current PASS", () => {
+    const files = { ...finished, [metaPath]: meta(iteration(2)) };
+    expect(readRun(files).nextPhase).toBe("phase3");
+
+    const sitting = readRun({
+      ...files,
+      [metaPath]: meta({ ...iteration(2), securitySitting: "pending" }),
+    });
+    const step = "phase8-completion.md, Step 8.8";
+    const waiting = readRun({ ...files, [waitingPath]: waitingBody(step) });
+    expect(sitting.sittingPending).toBe(true);
+    expect(waiting.waiting).toEqual({ ...question, step });
+    for (const state of [sitting, waiting]) {
+      expect(state.unprovenIteration).toBe(2);
+      expect(state.nextPhase).toBe("phase8");
+    }
+  });
+
+  test("[REQ-1534] the resume context warns about stale artifacts only without a current PASS or override", () => {
+    const files = { ...finished };
+    delete files[reportPath];
+    const resumeFor = (extra: Record<string, unknown>) =>
+      context(readRun({ ...files, [metaPath]: meta(extra) }));
+    const warning = "Iteration:  2, with no passing validation on record. The artifacts on disk may be of the iteration before.";
+    const unproven = resumeFor(iteration(2, [priorPass]));
+    expect(unproven.split("\n")).toContain(warning);
+    expect(unproven).toContain("Derived next phase: phase3");
+    for (const extra of [iteration(2, [currentPass]), { ...iteration(2), validation_override: true }]) {
+      const allowed = resumeFor(extra);
+      expect(allowed).not.toContain("with no passing validation on record");
+      expect(allowed).toContain("Derived next phase: phase8");
+    }
+  });
+
+  test("[REQ-1521] a pending sitting resumes from Step 8.2 only until the report is complete", () => {
+    const pending = {
+      ...finished,
+      [metaPath]: meta({ status: "completed", securitySitting: "pending" }),
+    };
+    const withoutReport = { ...pending };
+    delete withoutReport[reportPath];
+    for (const files of [withoutReport, { ...pending, [reportPath]: "partial report" }]) {
+      expect(context(readRun(files))).toMatch(/\b8\.2\b/);
+    }
+    const ready = context(readRun(pending));
+    expect(ready).toMatch(/\b8\.7\b[^\n]*\bsummary\b|\bsummary\b[^\n]*\b8\.7\b/i);
+    expect(ready).toContain("8.7b");
+  });
+});
+
 // ── Process contract: the hook as Claude Code runs it ─────────────────────────
 //
 // stdin JSON in, exit 0 always, hookSpecificOutput JSON out only when there is a run to
@@ -324,12 +657,9 @@ describe("composeResumeContext", () => {
 // filesystem path is exercised, not just the pure functions.
 
 describe("process contract", () => {
-  function run(payload: unknown) {
-    return spawnSync("bun", [HOOK], {
-      input: JSON.stringify(payload),
-      encoding: "utf-8",
-      timeout: 20_000,
-    });
+  function run(payload: { cwd: string; [key: string]: unknown }, state?: string) {
+    initGit(payload.cwd);
+    return runBun(HOOK, payload.cwd, { input: JSON.stringify(payload), state });
   }
 
   function scratch(): string {
@@ -353,11 +683,45 @@ describe("process contract", () => {
 
   test("empty and malformed stdin exit 0 with no output", () => {
     for (const input of ["", "{not json"]) {
-      const r = spawnSync("bun", [HOOK], { input, encoding: "utf-8", timeout: 20_000 });
-      expect(r.status).toBe(0);
-      expect(r.stdout).toBe("");
+      inScratch((root) => {
+        const cwd = scratchGit(root);
+        initGit(cwd);
+        const r = runBun(HOOK, cwd, { input });
+        expect(r.status).toBe(0);
+        expect(r.stdout).toBe("");
+      });
     }
   });
+
+  test.each(["clear", "compact"] as const)(
+    "[REQ-1505] %s resolves the child's role from stdin and keeps pending planning open",
+    (source) => inScratch((root) => {
+      const cwd = scratchGit(root);
+      seedSession(cwd, {
+        "context.json": pad(400),
+        "architecture.md": pad(600),
+        "plan-approval.json": JSON.stringify({ schema: 1, state: "pending", at: 42 }),
+      });
+      const state = join(root, "state");
+      bindRole(state, "child");
+      const payload = { hook_event_name: "SessionStart", source, cwd };
+      const output = (id: string) => {
+        const r = run({ ...payload, session_id: id }, state);
+        expect(r.status, r.stderr).toBe(0);
+        return JSON.parse(r.stdout).hookSpecificOutput.additionalContext as string;
+      };
+      const child = output(sessionId);
+      expect(child).toContain("Derived next phase: phase3");
+      expect(child).toContain("This is a child session");
+      expect(child).toContain("child-route.md");
+      expect(child).toContain("your manager's reply to a question of this run");
+      expect(child).not.toContain("EnterPlanMode");
+      const nested = output("nested-session-1234");
+      expect(nested).toContain("Derived next phase: phase3");
+      expect(nested).not.toContain("This is a child session");
+    }),
+    programTestLimit,
+  );
 
   test("startup and resume sources are ignored even with a run on disk", () => {
     const cwd = scratch();

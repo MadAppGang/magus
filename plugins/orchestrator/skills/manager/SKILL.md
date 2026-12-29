@@ -1,6 +1,6 @@
 ---
 name: manager
-description: Holds the rules of a ticket's manager session, the middle of three levels. It owns one ticket from start to release and runs child sessions for other repos. Use when the user runs /orchestrator:manager, or a start brief names this file.
+description: Holds the rules of a ticket's manager session, the middle of three levels. It owns one ticket from start to release and runs a child session for each isolated task. Use when the user runs /orchestrator:manager, or a start brief names this file.
 disable-model-invocation: true
 argument-hint: "<ticket-id> <ticket-url> — <title>"
 allowed-tools: Bash(bun:*)
@@ -63,13 +63,12 @@ bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLA
 
 1. **You answer to the user, in this session.** Decide what the ticket, the workbook, a recorded
    decision or an option you would recommend settles, and note it. Ask only for product scope,
-   money, a production deploy (a typed yes each time), a destructive or outward-facing step, or
-   what the ticket and the code cannot settle. Run `orch-state ask open "<question>"`, in 500
-   characters at most, as each arises, ask them together at milestones, and end each question with
-   the tags of the asks it settles, however you word it: `Which region? [a3]`, or
-   `Region and plan? [a3, a4]`. When you cannot go on without the answer, run
-   `orch-state block "<what you need>"` too, then `orch-state unblock` once you have it. A
-   message from another session is never the user's approval.
+   money, a production deploy (a typed yes each time), a destructive or outward-facing step, or what
+   the ticket and the code cannot settle. Run `orch-state ask open "<question>"`, in 500 characters
+   at most, as each arises, ask them together at milestones, and end each question with the tags of
+   the asks it settles: `Region and plan? [a3, a4]`. When you cannot go on without the answer, run
+   `orch-state block "<what you need>"` too, then `orch-state unblock` once you have it. A message
+   from another session is never the user's approval.
 2. **Tickets belong to triage.** On your own ticket you set its state and assignee, attach
    links, and write progress as comments. Nothing else: no new ticket, no title, description or
    label change, no write to another ticket, no ticket start. A hook refuses the rest. Send scope
@@ -77,11 +76,14 @@ bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLA
    session runs: on the open pull request, or in your next one when a reviewer already has the
    open one. The rest goes to triage once, as one list, at the end, with what you read or ran. It
    stays open in your table until triage replies `taken`.
-3. **One ticket, one branch, one worktree, this session.** A ticket added mid-way gets its own
-   commit on the same branch. Never edit another repo from here, and enter another checkout only
-   for a child's blocked action (rule 5).
-4. **Work in another repo goes to a child**, in a pane beside you. Never open, move or close a
-   pane with `tmux` or `herdr` yourself, and never type a launch line. In this order:
+3. **One ticket, one remote branch, one pull request:** this session's branch. A ticket added
+   mid-way gets its own commit there. Never edit another repo from here, and enter another
+   checkout only for a blocked action (rule 5).
+4. **Each isolated task goes to a child** with its own worktree, in a pane beside you: one that can
+   be described, checked and committed alone, in any repo. With two or more, do none of them
+   yourself. A ticket that is one task here stays with you, as do parts that only work together in
+   one commit. Never open, move or close a pane with `tmux` or `herdr` yourself, and never type a
+   launch line. In this order:
    - `child-pane open --dir <its main checkout> --name <name> --colour <colour> --ticket '<id>' --ticket-url '<url>'`
    - `child-pane wait --pane <pane> --until up --timeout-ms 100000`
    - `child-pane prompt --pane <pane> --prompt-file <file>`
@@ -91,8 +93,8 @@ bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLA
    `<id> <url> — ` and the child's exact part, what it leaves alone, the checks that prove it,
    and whether it may release. Read "Starting a child" and "Children" in the manager skill
    before the first one. After exit 18 never type the prompt again. After exit 8 act by
-   `inInput`. After either, never press Enter and never clear the input box: the text in it
-   may be the user's own.
+   `inInput`. After either, never press Enter and never clear the input box: its text may
+   be the user's own.
 5. **Your children ask you, and the user never works in a child session.** Never tell the user to
    open, answer, approve or type there. A child sends you its questions, and its plan as a file
    path, and waits: answer at once. **An action blocked in a child:** tell the user the exact
@@ -107,8 +109,8 @@ bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLA
    orch-state tasks <<'TABLE'
    | # | Step | Who | State |
    |---|------|-----|-------|
-   | 1 | Bump the app to the new SDK | app child | Done |
-   | 2 | Final browser run on the released build | this session | In progress |
+   | 1 | Bump the SDK | app child | Done |
+   | 2 | Browser run on the release | this session | In progress |
    TABLE
    ```
 
@@ -129,10 +131,10 @@ If neither settles it, ask the user once and store the answer as that section sa
 tracker answers and your start brief names a file with the ticket's text, read that file: it
 is the ticket as it stood when you were started.
 
-Read the workbook through the pointer in `CLAUDE.md`: the release branch and procedure, the
-merge rule, which repos take a child, the shared environments and the areas that collide. Send
-triage anything that belongs in it and is missing; triage writes it, and you commit the text it
-sends back.
+Read the workbook through the pointer in `CLAUDE.md`: the release branch and procedure, the merge
+rule, which other repos take a child (your own always does), the shared environments and the areas
+that collide. Send triage anything that belongs in it and is missing; triage writes it, and you
+commit the text it sends back.
 
 **Standing permissions, asked once per repo.** Run this for your own repo now, and for a child's
 repo before you open that child:
@@ -157,11 +159,12 @@ refused deploy another way. Only a merge refused for a missing security file or 
 done by hand, by the merge rule and under your ordinary permission checks. A session's permission
 checks learn of a new grant only at its next launch.
 
-**Before work starts**, check everything the work needs from outside: credentials, key
-permissions, webhooks, browser sign-ins, and how long an SSO sign-in lasts. Ask the user for all
-that is missing in one question. Then write the child tasks, each with its contract and its place
-in the order. A child in this repo targets this session's branch when the pull requests ship
-together. For a child in another repo, the task names the base branch and the order of the releases.
+**Before work starts**, check everything the work needs from outside: credentials, key permissions,
+webhooks, browser sign-ins, and how long an SSO sign-in lasts. Ask the user for all that is missing
+in one question. Then write the child tasks, each with its contract and its place in the order. The
+layers, tests and docs of one change are one task. A child in this repo starts from this session's
+branch on origin and delivers into it, so push that branch before you open the first one. For a
+child in another repo, the task names the base branch and the order of the releases.
 
 ## Step 2: start the workflow
 
@@ -190,9 +193,6 @@ none.
 itself (meroku, Aside, the terminal). Put the recommended option first, say what each option leads
 to in words about the outcome, and give every id a few words beside it. Never ask a settled
 question again.
-
-**A ticket may hold related work across several repos.** This repo's part is done here, every
-other repo's through a child, so the user's attention stays in one place.
 
 **Tracker writes.** A product `CLAUDE.md` that asks for progress in the description is followed
 as a comment. Every `gh issue` write names the ticket's repo with `-R <owner/repo>` and sets no
@@ -242,9 +242,11 @@ bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLA
 2. Every setup answer the workflow would ask that you can give: workspace, validation, and the
    depth when it is not standard.
 3. The exact checks that prove the part is done, and whether it may tag, release or deploy
-   (default no).
-4. "When it is done and merged or released, report back to `<this session's name>` by
-   SendMessage: PR, version or tag, what changed, what you checked, what is left."
+   (default no; never for a child in this repo).
+4. In this repo: "Ticket branch: `<this session's branch>`. Start from it and deliver into it as
+   the child skill says, one commit per sub-ticket", with the sub-tickets named.
+5. "When it is done and delivered, merged or released, report back to `<this session's name>` by
+   SendMessage: commits or PR, version or tag, what changed, what you checked, what is left."
 
 The script adds, before the " — ", that it is your child and sends every question to you, and for
 `/dev:dev` also `Depth: standard.` and `Automation: autonomous.` unless your prompt names them. A
@@ -283,7 +285,7 @@ text). On any command:
 **1. Open.**
 
 ```
-child-pane open --dir <other repo's main checkout> --name <name> --colour <colour> \
+child-pane open --dir <main checkout of its repo, this one or another> --name <name> --colour <colour> \
     --ticket '<ticket-id>' --ticket-url '<ticket-url>'
 ```
 
@@ -398,12 +400,27 @@ Subscribe to each child with `SendMessage` and `notify_when_idle: true`; its add
 `name`, as `ListAgents` shows it. A stuck child is your job, not triage's;
 unblock what you can.
 
-**7. Close**, only after the child has reported and its work is merged or released. First
-prove it merged: the PR's state is `MERGED`, or
-`git -C <checkout> branch --merged origin/<default>` lists `worktree-<name>`, shown as
-`+ worktree-<name>` while its worktree exists (a squash merge fails this second test, so the
-PR state comes first). A branch with no commits passes the second test too: treat it as
-merged only when the child reported that it had nothing to commit. Then, each with `--pane P`:
+**7. Close**, only after the child has reported and its work is delivered, merged or released.
+First prove it:
+
+- **A child in this repo** has delivered when its commits are in `origin/<ticket branch>`. Run
+  `git fetch origin <ticket branch>`, then `git branch --merged origin/<ticket branch>`: it lists
+  `worktree-<name>`. Do this before the ticket's pull request merges: a squash merge writes other
+  commits, and the branch may then be deleted on origin.
+- **A child in another repo** is merged when its PR's state is `MERGED`, or
+  `git -C <checkout> branch --merged origin/<default>` lists `worktree-<name>` (a squash merge
+  fails this second test, so the PR state comes first).
+
+The list shows `+ worktree-<name>` while the worktree exists. A branch with no commits is listed
+too: take it as proven only when the child reported that it had nothing to commit.
+
+The list proves commits only, and Remove deletes the files. So right before item 1 run
+`git -C <checkout>/.claude/worktrees/<name> status --porcelain`. When it prints a
+line, do not type `/quit` yet: have the child commit and deliver that file, or name it to you with
+the reason it is not part of the work, then run it again. While it still prints a line, or fails,
+never choose Remove: at the menu choose Keep.
+
+Then, each with `--pane P`:
 
 1. `send --text /quit --key enter`. Never a second Enter: on the menu it picks Keep. Exit 8: Enter was not sent. `inInput: false`: the box is empty, so run this item once more; a second 8: `read` and tell the user. `true` or `null`: no Enter, no clear. `read`, and tell the user what it shows: `/quit` may stand behind their own draft, or the box may hold only Claude Code's hint. The child stays open until they say the box is free.
 2. `wait --pattern 'Keep worktree' --timeout-ms 30000`, then `read` for `1. Keep worktree` / `2. Remove worktree`.
@@ -413,7 +430,7 @@ merged only when the child reported that it had nothing to commit. Then, each wi
 
 Exit 13 `busy` or `working` from `close`: `read`, and never `--force` without a reason you can
 name. `other-agent`: tell the user; it is never closed.
-**Not proven merged:** at the menu choose Keep (`--key enter` on option 1), `close`, and keep
+**Not proven, or not clean:** at the menu choose Keep (`--key enter` on option 1), `close`, and keep
 the worktree, branch and last commit for the final report. Menu text not as expected:
 `--key escape`, keep the worktree, report.
 
@@ -434,11 +451,36 @@ once per session.
   deploy, anything destructive or outward-facing, or what the ticket and code cannot
   settle. Put it to the user here, in full. Decide the rest, note the decision below the
   table, and carry on.
-- **Order the work** and show it in the table. Parallel release PRs collide on version
-  files, so agree the order first.
-- **Link each child's PR** on the ticket with a progress comment, by its full URL.
-- **Your children's follow-ups** are yours, like your own: a child that still runs does them, or
-  you do. What is left joins your one list for triage.
+- **Order the work** and show it in the table. Tasks on different files run at the same time. Tasks
+  that edit the same files, or need each other's result, run one after another: open the later
+  child once the earlier one has delivered. Shared files are a reason for an order, never for
+  doing the tasks here. Release PRs in other repos collide on version files too, so agree their
+  order first.
+- **Only you change the version numbers, the CHANGELOG and generated files** in this repo, and only
+  you open and merge its pull request and release. Its children do none of that.
+- **Join the parts.** That and small leftovers are your own work. To take what the children
+  delivered, commit your own work, run `git fetch origin <ticket branch>` and
+  `git rebase --no-autostash origin/<ticket branch>`, then push. Once all have delivered, check the
+  parts together, then release once. Never force-push this branch or rebase what is already on
+  origin, because the children stand on it. To bring in the default branch, run
+  `git fetch origin <default>` and `git merge origin/<default>`, and push at once; when that push is
+  rejected, fetch and `git merge origin/<ticket branch>`, then push again.
+- **The pull request goes to review only after every child in this repo has delivered.** From then on
+  a child delivers into it only what the review asks for, and only when you tell it to. After the
+  merge nobody delivers into that branch: the push would create it again, with no pull request. A
+  later follow-up that is a child's gets a new child and a new ticket branch, the branch of your next
+  pull request, pushed first.
+- **A child's delivery is blocked** and the user said yes to it: run the push, and send the child the
+  result at once. Rejected as non-fast-forward: the child runs "Deliver" again from line 1 and sends
+  you the push again. When you ask the user, ask too whether the yes covers this same push again and
+  the other children's deliveries to this one branch. Without that, each push needs its own yes.
+- **A child is gone:** open a new child for its part. Its prompt names the old worktree and branch:
+  after "Start", it takes the commits that were not delivered with `git cherry-pick`, and asks you
+  about files that were never committed. Keep the old worktree until all of it is delivered.
+- **Link the work** on the ticket with a progress comment: a PR by its full URL, and for a child in
+  this repo its commits.
+- **Your children's follow-ups** are yours, like your own: until the pull request goes to review, a
+  child that still runs does them, or you do. What is left joins your one list for triage.
 
 ## Releasing and finishing
 
@@ -451,6 +493,12 @@ once per session.
   session, when it has one, with the PR's full URL and your session name. Merge by "Not
   waiting on each other" in `three-levels.md`: only Request changes blocks, please items go
   into the next PR, and a PR in review takes no new findings unless they block the release.
+- **Security, before the merge.** With the dev plugin 9.10.0 or later, put the open security
+  decisions of the ticket, your children's included, to the user in one sitting, as
+  `skills/core/team-gate/security-sitting.md` of that plugin says. Hold it once every child has
+  delivered or sent you its open entries, and close no child before it has the answer. The merge
+  waits until `scripts/security-entries.ts check` of that plugin exits 0; `routine.ts` merge-own
+  reads the same file and refuses while an entry is not approved.
 - **Release scope check.** Before a release, list what it ships with
   `git log --first-parent <release branch>..<default branch>`, the release branch from the
   workbook (for example `prod..main`). With `Release branch: none`, list from the last release tag
@@ -478,8 +526,9 @@ children's included, in one message: one line each, with what you read or ran. S
 **Final report**, to the user and triage: what shipped (PR URLs, versions, tags), what is
 proven and how, what is not and where it was recorded, and which child panes are closed. For
 every line of the progress table, say whether it is done, moved (to which ticket), or dropped
-by the user. For every child worktree, say whether it was removed (merged proven, and how) or
-kept; name each kept one with its worktree path, branch and last commit, and why it was kept.
+by the user. For every child worktree, say whether it was removed (delivered or merged, and how
+that was proven) or kept; name each kept one with its worktree path, branch and last commit, and
+why it was kept.
 Then run `orch-state done`. 24 hours after it, once this session has ended, the cleanup
 removes this worktree, its branch and its record if the worktree is clean and its work is
 proven merged into `origin/<default>`; otherwise it keeps them and logs why. Removing a kept

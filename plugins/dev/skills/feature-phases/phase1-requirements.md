@@ -4,7 +4,7 @@
 
 **Iteration limit:** 3 rounds of questions
 
-**PRESET MODE:** Before each AskUserQuestion widget below, check whether `./dev-preset.json` exists. If you haven't already loaded it this session, Read it now. If the preset has the relevant key set, use that value and SKIP the widget. This lets automated runners (autotest, CI) bypass interactive gates so `claude -p` can complete Full depth end-to-end.
+**PRESET MODE:** Before each question widget below, check whether `./dev-preset.json` exists. If you haven't already loaded it this session, Read it now. If the preset has the relevant key set, use that value and SKIP the widget. This lets automated runners (autotest, CI) bypass interactive gates so `claude -p` can complete Full depth end-to-end.
 
 **SELF-SUFFICIENCY:** Each PRESET CHECK below must be able to proceed whether or not the preset was loaded earlier. If in doubt, Read `./dev-preset.json` at the top of the relevant step — the file is small and the cost is negligible compared to firing a widget that will cause auto-downgrade.
 

@@ -9,7 +9,7 @@ most in this setup is the user's attention, so each rule protects it.
 |---|---|---|---|---|
 | **Triage** | One per product | Its own tmux window or herdr tab at the main checkout, on the default branch | Every ticket and the backlog: starting ticket sessions, filing, scoping, placing, links. The plan, the order of work, status, overlap analysis, the product's workbook. Writes no product code | The user, every manager |
 | **Manager** | One per ticket (or two or three given together) | Its own tmux window or herdr tab, its own worktree, its own branch | An area, as one epic: its ticket from start to release, its deployment with the approvals, what it depends on, and its children | The user, triage, its own children |
-| **Child** | As many as the ticket needs; more than 10 at once only on the user's word | Beside its manager, in its repo's own worktree: a pane of the manager's tmux window or herdr tab | One task of the epic, usually in another repo | Its manager only |
+| **Child** | As many as the ticket needs; more than 10 at once only on the user's word | Beside its manager, in its own worktree: a pane of the manager's tmux window or herdr tab | One isolated task of the epic, in the manager's repo or another | Its manager only |
 
 The user drives triage and the managers directly, and **never works in a child session**.
 Everything a child needs from the user goes through its manager. No session tells the user to
@@ -32,8 +32,8 @@ starts no sessions.
 The route is **child → manager → triage**, and back the same way.
 
 - **Child to manager:** its plan, a product decision nobody has made, a security entry, a
-  blocked action, and a report when done: PR, version or tag, what changed, what was checked,
-  what is left.
+  blocked action, and a report when done: PR or the commits delivered, version or tag, what changed,
+  what was checked, what is left.
 - **Manager to the user:** the progress table (in the manager's own session, never sent to
   triage), and anything only the user can decide.
 - **Manager to triage:** scope changes, the kind of a ticket that has no kind label, the
@@ -287,7 +287,8 @@ tab, the worktree and the branch. `name` is `null` until `--words` is given; the
 ## Epics and follow-ups
 
 **A manager owns an area, as one epic:** the work in it, its release, its deployment and its
-dependencies. Its children are the epic's tasks. A large scope becomes child tasks, each with
+dependencies. Its children are the epic's tasks. A child is one isolated piece of work with its own
+worktree; which repo it is in does not decide that. A large scope becomes child tasks, each with
 its contract and its place in the order, not more tickets. A small blocker in another repo is a
 child task too, and the manager waits for it. A child never gets a ticket of its own.
 
@@ -337,7 +338,8 @@ asks for. A new finding goes into the next PR, unless it blocks the release.
 
 **No shared releases between tickets.** Never wait to ship together with a session of another
 ticket, and never adopt a release from one. The children of one manager are not that: they
-deliver into their manager's branch, and that branch releases, when their repo is the same. A child
+deliver into their manager's branch, and that branch releases, when their repo is the same. It is one
+remote branch with one pull request, however many children deliver into it. A child
 in another repo ships its own repo's release when its manager's prompt allows it, from the base
 branch and in the order that prompt names.
 
@@ -382,7 +384,8 @@ of a repo, or merges where that deploys production, first runs `orch-state relea
 
 **A session that is gone gets a new owner at once.** When the band shows a session `gone`
 with open pull requests or holds, triage names a new owner for each and tells that owner and
-the user in one message; a manager whose child is gone takes the child's part itself. The
+the user in one message; a manager whose child is gone opens a new child for that part, which
+first takes over what the old worktree still holds. The
 old owner can object when it returns. Nobody waits for an answer that may never come.
 
 ## Project knowledge: the workbook
@@ -392,7 +395,7 @@ What the sessions need about a product lives in two committed files in the produ
 | File | Holds | Owned by |
 |---|---|---|
 | `CLAUDE.md` | which tracker and how to do its four actions, and one pointer line to the workbook | the team |
-| `.claude/orchestrator/workbook.md` | the user's standing rules, the release branch and procedure, the merge rule, the status script, which repos take a child, the shared environments, which areas collide, and the decisions to keep | triage |
+| `.claude/orchestrator/workbook.md` | the user's standing rules, the release branch and procedure, the merge rule, the status script, which other repos take a child (the product's own always does), the shared environments, which areas collide, and the decisions to keep | triage |
 
 Read the workbook through the pointer in `CLAUDE.md` before planning. When something is
 missing, the session asks the user once, then the answer is stored so no session asks again.
@@ -429,7 +432,7 @@ commit lands, so running managers also get it by message and pass it to their ch
 | `orch-state` exits 4 and names a damaged file | The file is left as it is, because its questions or release blocks are written nowhere else. Report the `mv` command it prints to the user; run it only on their yes |
 | The launcher logs `UNTRUSTED` | Claude Code has never been trusted in that checkout, and `claude -w` refused at once. The lock is already released. Trusting a folder is the user's decision: give them the log line's fix (run `claude` once there and accept the trust dialog), then start again |
 | The trust dialog: `❯ No, exit` / `Yes, I trust this folder` | `Down`, then `Enter` accepts. Only for a repo the workbook or the user named for children |
-| `/quit` in a worktree session: `1. Keep worktree` / `2. Remove worktree` | `Enter` keeps it. `Down`, then `Enter` removes the worktree **and deletes its branch** (`Worktree removed.`), so choose Remove only once the work is proven merged. Menu text not as expected: `Escape`, keep the worktree, report. A kept worktree of a session that ran `orch-state done` is removed by the cleanup a day later when it is clean and merged |
+| `/quit` in a worktree session: `1. Keep worktree` / `2. Remove worktree` | `Enter` keeps it. `Down`, then `Enter` removes the worktree **and deletes its branch** (`Worktree removed.`), so choose Remove only once the work is proven delivered or merged. Menu text not as expected: `Escape`, keep the worktree, report. A kept worktree of a session that ran `orch-state done` is removed by the cleanup a day later when it is clean and merged |
 | A worktree the cleanup keeps (`KEPT worktree` in `cleanup.log`, `WOULD KEEP` from `orch-state cleanup --dry-run`) | The line names why: changed, untracked or hand-made ignored files, a checkout inside an ignored directory, unmerged commits, a lock, a process inside, a session not ended, a question of an ended session still open (triage closes it with the command in the line). Report it; remove it by hand only on the user's yes. `WOULD CHECK` is a worktree only a squash or rebase merge could clear; the next real run decides it |
 | The launcher logs `TIMEOUT` ("never became ready; not typed") | Read the log line, start again once. Never retry in a loop |
 | The launcher logs `TIMEOUT` ("the session was not at rest when the prompt was due"; "not typed") | Claude Code is up but was busy. Wait until it is idle, then send the prompt once (`child-pane prompt` for a child). Never retry in a loop |

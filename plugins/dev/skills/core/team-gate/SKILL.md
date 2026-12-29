@@ -26,7 +26,8 @@ which includes the internal slot when it completed and omits it when it failed.
 | plan-review | `/dev:dev` Phase 3 Step 3.10 | 2 when N ≥ 3, otherwise N |
 | code-review | `/dev:dev` Phase 5 Step 5.5, `/dev:audit` reviewer rows | 2 when N ≥ 3, otherwise N |
 | verify | any verification panel (`verify*` session dirs) | 1 |
-| fix-gate | `/dev:fix` Phase A and Phase B | N (every launched slot) |
+| fix-gate-A, fix-gate-B | `/dev:fix` Phase A, Phase B | N (every launched slot) |
+| security | the security sitting, `security-sitting.md` | 2 when N ≥ 3, otherwise N |
 
 The internal voters still dispatched through the Agent tool — `dev:architect` at Phase 3,
 `dev:debugger` at `/dev:fix` Phase A — are never a ballot in this count: each is always
@@ -114,8 +115,8 @@ from the `run` response and never from memory of what a model usually says.
 
 **5. Count ballots against `MIN_BALLOTS`.**
 
-- **ballots ≥ MIN_BALLOTS, all slots succeeded** — gate met. Proceed.
-- **ballots ≥ MIN_BALLOTS, some slots failed** — gate met on a partial panel. Proceed, but
+- **ballots ≥ MIN_BALLOTS, all slots succeeded** — gate met. Proceed to step 5b.
+- **ballots ≥ MIN_BALLOTS, some slots failed** — gate met on a partial panel. Proceed to step 5b, but
   list every failed slot and its `error.reason` in the gate's report and directly above
   the `VERDICT:` line of `consolidated.md`. A partial panel is never reported as a full one.
 - **ballots < MIN_BALLOTS** — **GATE NOT MET.** Do not consolidate, do not compute a
@@ -127,9 +128,90 @@ from the `run` response and never from memory of what a model usually says.
 
   then stop and ask (AskUserQuestion) with exactly these options: re-run the failed
   slots; proceed on the ballots in hand (the choice is recorded in `gates.log` as
-  `gate override: <gate> — user accepted <ballots>/<N>`); stop the run. Under
-  `automation: autonomous` or a preset with no answer for this widget, the run stops
-  with GATE NOT MET as the reason; a gate is the one thing autonomy does not skip.
+  `gate override: <gate> — user accepted <ballots>/<N>`); stop the run. A
+  child routes this question to its manager (`child-route.md`), and a manager asks the user,
+  whatever the automation level. Only an `automation: autonomous` run with neither role, or a
+  preset with no answer for this widget, stops with GATE NOT MET as the reason; a gate is the
+  one thing autonomy does not skip.
+
+**5b. Single-reviewer finding.** When exactly one reviewer rejects, or nobody rejects and
+exactly one holds CRITICAL or HIGH findings, those points are checked in the code before
+anybody acts on them. They are neither followed nor outvoted. When nobody rejects, two reviewers
+with one HIGH finding each are not this case: the gate's own rule stands. The step runs at the
+gates plan-review, code-review, fix-gate-A and fix-gate-B, once the gate is met and its report is
+written, and **before** the phase acts on the verdict or the tally word, also when that word is
+PASS or STRONG. No other gate runs it, and `/dev:fix --unanimous` switches it off.
+
+Let the program decide whether it applies:
+
+```bash
+bun --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/review-verdict.ts" single \
+  --approve <A> --reject <R> --abstain <X> --severe-from <S> [--unanimous]
+```
+
+- **A, R, X** count every reviewer, the internal one included. In `/dev:fix` they are the
+  tally's counts. At the other two gates PASS counts as approve, FAIL as reject, CONDITIONAL
+  as abstain.
+- **S** is the number of reviewers whose own report holds a CRITICAL or HIGH finding. A vote
+  file grades nothing, so in `/dev:fix` only the Phase B internal report can count.
+
+`{"single":false}`: the gate's own rule stands; go on with it. `{"single":true}`: take every
+CRITICAL or HIGH finding that has exactly one source, whichever reviewer that is, the internal
+one included. Of the rejecting vote take also its root cause (fix-gate-A), or its
+`KEY_ISSUES`, HIGH regression risk and too broad scope (fix-gate-B). A point that two
+reviewers raised is not taken: it stays open under the gate's own rule. Then, for each one:
+
+1. Append `single finding open: <gate> — <finding>` to `${SESSION_PATH}/gates.log`, then check it in
+   the code; at plan-review, in the plan and the code the plan names.
+2. **Not real:** say what proves it. **Real:** fix it, then run that gate's checks once, with
+   no new reviewers. It is settled only when they pass. While they fail, repair and run them
+   again, for at most the gate's own number of rounds, then ask the user as that gate does at its
+   limit. Until they pass the gate is not passed, whatever its verdict line or tally word says. In
+   `/dev:fix` a regression goes to Step 5c.
+
+   | Gate | Fixed by | Checks |
+   |---|---|---|
+   | plan-review | the architect, in `architecture.md` | the changed contract is read against the finding |
+   | code-review | the developer | the Step 5.3 capture, then the project's tests, types and lint |
+   | fix-gate-A | the debugger, who corrects `root-cause.md` | the evidence the vote asked for is reproduced |
+   | fix-gate-B | the developer | Steps 5a and 5b of `/dev:fix` |
+
+3. When the fix would change a decision the user made, or the check settles nothing either
+   way, ask the user. The finding stays open until the answer.
+4. Close it with one more line, the finding in the same words. When the user accepts it as it is, or
+   the gate starts a new round, the last part is `accepted by the user` or `new round`:
+
+   ```
+   single finding: <gate> — <reviewer>: <finding>; <fixed|not real>: <file:line>
+   ```
+5. Record it where the phase reads its verdict:
+   - **Plan review and code review.** Write one line per settled finding to a file,
+     `- <severity> <finding> [<reviewer>]: <fixed|not real>, <file:line>, <check and result>`.
+     Then run the program once, with the counts of `consolidated.md` **minus** the settled
+     findings:
+
+     ```bash
+     bun --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/review-verdict.ts" settle --file <consolidated.md> \
+       --gate <plan|code> --critical <N> --high <N> --lines <the file with the lines>
+     ```
+
+     It adds `### Settled after review` and replaces the last `VERDICT:` line. The reviewers'
+     own text and counts stay. Exit 1: nothing was written; repair what it names and run it
+     again, and never edit the verdict by hand. The phase then reads the last `VERDICT:` line
+     as always, so a run whose only blocker is settled goes on with no new round.
+   - **`/dev:fix`.** Put the same line in `root-cause-review.md` or `patch-review.md`. The
+     action is `SETTLED_SINGLE`, which proceeds like `PROCEED`, only when all three hold:
+     - every point taken here is settled;
+     - the gate's checks passed after the last fix;
+     - nothing else is open from any reviewer, shared points included: no CRITICAL or HIGH
+       finding, no rejecting point, no HIGH regression risk, no too broad scope.
+
+     Otherwise the tally word's own action applies to what is left. It applies too when R is 0,
+     an external vote abstained and the word is DIVERGENT: the user decides.
+
+     Example: A=1, R=1, and both reviewers name the same HIGH regression risk. `single` is
+     true, and the rejecting reviewer's other points can be settled. The shared risk stays
+     open, so REJECT's own action applies.
 
 **6. Skipping is written down.** Whenever a gate does not run its external panel — MODELS
 is `none`, claudish is absent at a gate with no CLI route (plan-review), `--no-review`, a
@@ -147,8 +229,9 @@ a CLI session; only the external panel is skipped, and the line says so by namin
 gate. Which route ran is its own line, `gate route: …`, written by `cli-sessions.md`.
 
 **7. The final report repeats `gates.log`.** Every completion message of a command that
-owns gates carries a `**Gates**:` section with the file's lines verbatim, or the single
-line `no gate skipped, no gate below minimum`. Silence about a gate is a defect.
+owns gates carries a `**Gates**:` section with the file's lines verbatim, every
+`single finding:` line included, or the single line `no gate skipped, no gate below
+minimum`. Silence about a gate is a defect.
 
 ## The run record
 

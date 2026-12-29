@@ -284,7 +284,7 @@
       "name": "dev",
       "source": "./plugins/dev",
       "description": "Universal development assistant. Detects the project stack and routes work to specialist agents for architecture, implementation, debugging, review and research, enforcing design-system guardrails on every UI change.",
-      "version": "9.9.4",
+      "version": "9.10.0",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -324,6 +324,16 @@
       "strict": true,
       "releases": [
         {
+          "version": "9.10.0",
+          "date": "2026-12-30",
+          "kinds": [
+            "Added",
+            "Changed",
+            "Fixed"
+          ],
+          "summary": "One sitting for the security decisions of a branch"
+        },
+        {
           "version": "9.9.4",
           "date": "2026-12-01",
           "kinds": [
@@ -354,14 +364,6 @@
             "Changed"
           ],
           "summary": "/dev:fix describes a require_pattern miss as state SHAPE_MISMATCH, which claudish 14.29.0 and\u2026"
-        },
-        {
-          "version": "9.9.0",
-          "date": "2026-11-26",
-          "kinds": [
-            "Changed"
-          ],
-          "summary": "Every dev agent gets every tool of its session, MCP tools included"
         }
       ]
     },
@@ -1002,8 +1004,8 @@
     {
       "name": "orchestrator",
       "source": "./plugins/orchestrator",
-      "description": "Runs ticket work as three levels of Claude Code sessions: triage owns tickets and the plan, a manager per ticket works in its own tmux window or herdr tab and worktree, children in panes beside it. A status band lists them; a guard keeps ticket changes with triage. Needs bun, git, tmux or herdr.",
-      "version": "0.15.0",
+      "description": "Runs ticket work as three levels of Claude Code sessions: triage owns tickets and the plan, a manager per ticket works in its own tmux window or herdr tab and worktree, a child per isolated task beside it. A status band lists them; a guard leaves tickets to triage. Needs bun, git, tmux or herdr.",
+      "version": "0.16.0",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -1021,6 +1023,16 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "0.16.0",
+          "date": "2026-12-30",
+          "kinds": [
+            "Added",
+            "Changed",
+            "Fixed"
+          ],
+          "summary": "A child for each isolated task, in the same repo too"
+        },
         {
           "version": "0.15.0",
           "date": "2026-12-29",
@@ -1058,15 +1070,6 @@
             "Changed"
           ],
           "summary": "A manager can read its ticket and write progress again"
-        },
-        {
-          "version": "0.11.0",
-          "date": "2026-12-06",
-          "kinds": [
-            "Fixed",
-            "Added"
-          ],
-          "summary": "A prompt is typed whole, or reported not sent"
         }
       ]
     },
