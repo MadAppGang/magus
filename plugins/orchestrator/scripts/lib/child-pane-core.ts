@@ -29,8 +29,8 @@ export type ChildPaneCommand =
       noWait: boolean;
     }
   | { cmd: "wait"; pane: string; until?: WaitUntil; patterns?: string[]; timeoutMs: number }
-  /** `promptFile` "-" reads standard input. */
-  | { cmd: "prompt"; pane: string; promptFile: string }
+  /** `promptFile` "-" reads standard input. `managementOnly`: a first prompt that starts no workflow. */
+  | { cmd: "prompt"; pane: string; promptFile: string; managementOnly?: true }
   | { cmd: "send"; pane: string; text?: string; textFile?: string; key?: SendKey }
   | { cmd: "trust"; pane: string }
   | { cmd: "retype"; pane: string }
@@ -90,7 +90,10 @@ function paneOf(flags: Flags): { ok: true; pane: string } | { ok: false; error: 
 
 function intIn(flag: string, text: string, min: number, max: number): { ok: true; value: number } | { ok: false; error: string } {
   const value = /^[0-9]+$/.test(text) ? Number(text) : Number.NaN;
-  if (!Number.isSafeInteger(value) || value < min || value > max) return { ok: false, error: `invalid --${flag} ${JSON.stringify(text)}: an integer from ${min} to ${max}` };
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    const range = max === Number.MAX_SAFE_INTEGER ? `of at least ${min}` : `from ${min} to ${max}`;
+    return { ok: false, error: `invalid --${flag} ${JSON.stringify(text)}: an integer ${range}` };
+  }
   return { ok: true, value };
 }
 
@@ -127,9 +130,10 @@ function parseWait(flags: Flags, pane: string): ChildPaneParse {
   const timeoutText = flags.values.get("timeout-ms");
   let timeoutMs = DEFAULT_WAIT_MS;
   if (timeoutText !== undefined) {
-    const parsed = intIn("timeout-ms", timeoutText, MIN_WAIT_MS, MAX_WAIT_MS);
+    const parsed = intIn("timeout-ms", timeoutText, MIN_WAIT_MS, Number.MAX_SAFE_INTEGER);
     if (!parsed.ok) return parsed;
-    timeoutMs = parsed.value;
+    // A longer wait would outlast the Bash tool's own limit, so it is cut and the caller waits again.
+    timeoutMs = Math.min(parsed.value, MAX_WAIT_MS);
   }
   if (patterns !== undefined) return { ok: true, command: { cmd: "wait", pane, patterns, timeoutMs } };
   return { ok: true, command: { cmd: "wait", pane, until: (until ?? "up") as WaitUntil, timeoutMs } };
@@ -161,7 +165,7 @@ function parseSend(flags: Flags, pane: string): ChildPaneParse {
 const SPECS: Readonly<Record<ChildPaneCommand["cmd"], FlagSpec>> = {
   open: { values: ["name", "colour", "color", "dir", "ticket", "ticket-url", "model", "effort", "launch"], booleans: ["past-limit", "no-wait"] },
   wait: { values: ["pane", "until", "timeout-ms"], repeats: ["pattern"] },
-  prompt: { values: ["pane", "prompt-file"] },
+  prompt: { values: ["pane", "prompt-file"], booleans: ["management-only"] },
   send: { values: ["pane", "text", "text-file", "key"] },
   trust: { values: ["pane"] },
   retype: { values: ["pane"] },
@@ -193,7 +197,7 @@ function parseCommand(argv: readonly string[]): ChildPaneParse {
     case "prompt": {
       const promptFile = flags.values.get("prompt-file");
       if (promptFile === undefined || promptFile === "") return { ok: false, error: "--prompt-file is required" };
-      return { ok: true, command: { cmd, pane, promptFile } };
+      return { ok: true, command: { cmd, pane, promptFile, ...(flags.booleans.has("management-only") ? { managementOnly: true as const } : {}) } };
     }
     case "send":
       return parseSend(flags, pane);
@@ -230,6 +234,8 @@ export interface PaneEntry {
   dir: string;
   line: string;
   openedAt: number;
+  /** When its first prompt was sent; null until then. An entry without the field, from an older version, counts as prompted. */
+  promptedAt?: number | null;
 }
 
 /** A child that left the registry: closed by `close`, or found gone by a mutating command. */
@@ -260,7 +266,7 @@ export const MAX_ENDED = 20;
 
 function isPaneEntry(value: unknown): value is PaneEntry {
   if (!isRecord(value)) return false;
-  const { pane, terminal, name, claim, dir, line, openedAt } = value;
+  const { pane, terminal, name, claim, dir, line, openedAt, promptedAt } = value;
   return (
     typeof pane === "string" &&
     typeof terminal === "string" &&
@@ -269,7 +275,8 @@ function isPaneEntry(value: unknown): value is PaneEntry {
     typeof dir === "string" &&
     typeof line === "string" &&
     typeof openedAt === "number" &&
-    Number.isFinite(openedAt)
+    Number.isFinite(openedAt) &&
+    (promptedAt === undefined || promptedAt === null || Number.isFinite(promptedAt))
   );
 }
 
@@ -298,11 +305,16 @@ export function serializePanesFile(file: PanesFile): string {
   return `${JSON.stringify(file, null, 2)}\n`;
 }
 
+/** A child whose pane id changed. `key` is the entry's claim, which is the child's record key. */
+export type ChildMove = { key: string; from: string; to: string };
+
 /**
- * Judges each entry by its witness: it is live only while the multiplexer lists
- * its pane id with the same witness, because pane ids repeat after a herdr or
- * tmux server restart. Dead entries move to `ended` as gone. A file of another
- * manager counts as no file. The file returned carries `mux`.
+ * Judges each entry by its witness, over every live pane: herdr gives a pane
+ * that moves to another workspace a new id, and pane ids repeat after a herdr
+ * or tmux server restart, so the id alone neither keeps nor loses a child. An
+ * entry whose pane id changed comes back with the new one and is listed in
+ * `moves`. One whose witness no live pane has moves to `ended` as gone. A file
+ * of another manager counts as no file. The file returned carries `mux`.
  */
 export function reconcile(
   file: PanesFile | null,
@@ -312,13 +324,24 @@ export function reconcile(
   mainTerminal: string,
   now: number,
   mux: Multiplexer,
-): { file: PanesFile; live: PaneEntry[]; gone: PaneEntry[] } {
+): { file: PanesFile; live: PaneEntry[]; gone: PaneEntry[]; moves: ChildMove[] } {
   const known = file !== null && file.manager === manager ? file : null;
   const entries = known?.children ?? [];
-  const alive = entries.filter((entry) => live.get(entry.pane) === entry.terminal);
-  const gone = entries.filter((entry) => live.get(entry.pane) !== entry.terminal);
+  const paneOf = new Map([...live].map(([pane, witness]) => [witness, pane]));
+  const alive: PaneEntry[] = [];
+  const gone: PaneEntry[] = [];
+  const moves: ChildMove[] = [];
+  for (const entry of entries) {
+    const pane = paneOf.get(entry.terminal);
+    if (pane === undefined) {
+      gone.push(entry);
+      continue;
+    }
+    alive.push(pane === entry.pane ? entry : { ...entry, pane });
+    if (pane !== entry.pane) moves.push({ key: entry.claim, from: entry.pane, to: pane });
+  }
   const ended = [...(known?.ended ?? []), ...gone.map((entry): EndedEntry => ({ pane: entry.pane, name: entry.name, at: now, how: "gone" }))].slice(-MAX_ENDED);
-  return { file: { schema: 1, manager, mux, main, mainTerminal, children: alive, ended }, live: alive, gone };
+  return { file: { schema: 1, manager, mux, main, mainTerminal, children: alive, ended }, live: alive, gone, moves };
 }
 
 // --- who is in the tab --------------------------------------------------------------------

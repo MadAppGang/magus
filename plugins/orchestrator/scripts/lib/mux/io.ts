@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { type Multiplexer, ancestry, parseProcessInfo, parsePsTable, resolveHerdrBin } from "../../../hooks/lib/mux-core.ts";
 import { type SendKey, alternationRegex, parseAgentInfo, parseSlotRegistry, shellInForeground } from "../child-pane-core.ts";
-import { EVIDENCE_CHARS, headCountAboveInput } from "../deliver-core.ts";
+import { EVIDENCE_CHARS, headCountAboveInput, inputBoxEmpty, inputIsPartOf } from "../deliver-core.ts";
 import { type HerdrResult, type HerdrRunner, type LayoutCommand, type LayoutOutcome, HERDR_TIMEOUT_MS, applyLayout, failureDetail, herdrRunner, readLivePanes, readTabLayout, spawnEnv } from "../herdr-cli.ts";
 import type { LivePanes } from "../pane-layout.ts";
 import { claudeConfigDirOf, incarnationLive } from "../record-store.ts";
@@ -72,12 +72,6 @@ export type Split = { ok: true; pane: string; witness: Witness } | { ok: false; 
 /** What a script asks of, or does to, a pane in the multiplexer it lives in. */
 export interface PaneIO {
   readonly mux: Multiplexer;
-  /**
-   * This session's own pane: herdr's HERDR_PANE_ID; tmux's TMUX_PANE, which must
-   * look like `%N` (no tmux call otherwise) and name a live pane (one call).
-   * Null when missing or invalid.
-   */
-  ownPane(env: Readonly<Record<string, string | undefined>>): string | null;
   witness(pane: string): Witness | null;
   /** Before every input: the witness still holds, and with `needAgent`, an agent runs in the pane. */
   checkInput(pane: string, expected: Witness, opts: { needAgent: boolean }): InputCheck;
@@ -130,11 +124,13 @@ export interface PaneIO {
   /** Opens a pane to the right of `target`, in `dir`, without taking the focus. */
   splitBeside(target: string, opts: { dir: string }): Split;
   close(pane: string): Result;
+  /** Names the window or tab the pane is in. */
+  rename(pane: string, label: string): Result;
   layout(cmd: LayoutCommand): LayoutOutcome;
 }
 
 /** One tmux call: `out` is stdout, or on failure stdout and stderr. */
-export type TmuxRunner = (argv: readonly string[]) => { ok: boolean; out: string };
+export type TmuxRunner = (argv: readonly string[], timeoutMs?: number) => { ok: boolean; out: string };
 
 export interface PaneIODeps {
   herdr?: HerdrRunner;
@@ -163,6 +159,9 @@ const HERDR_WAIT_GRACE_MS = 2_000;
 /** How often the tmux side polls, having no blocking wait of its own. */
 const TMUX_POLL_MS = 250;
 const RECENT_LINES = 200;
+/** How often what is left of an unsent line is cleared from the input box, and how long a clear takes to show. */
+const CLEAR_TRIES = 2;
+const CLEAR_SETTLE_MS = 500;
 
 // --- herdr ----------------------------------------------------------------------
 
@@ -189,6 +188,26 @@ export function promptHead(prompt: string): string {
 /** How many copies of the prompt's head a screen shows above its input box. */
 function headsShown(screen: string, prompt: string): number {
   return headCountAboveInput(screen, promptHead(prompt));
+}
+
+/**
+ * Whether text is left in the input box after `line` was typed and not sent;
+ * null when no box could be read. A beginning of this line, alone in the box,
+ * is cleared, up to CLEAR_TRIES times, each time after `mayClear` says the pane
+ * is still the one typed into. Any other text may be a person's, so it stays.
+ */
+export function leftInInput(io: PaneIO, pane: string, line: string, mayClear: () => boolean): { left: boolean | null } | { gone: string } {
+  for (let clears = 0; ; clears++) {
+    const r = io.read(pane, { lines: RECENT_LINES, source: "recent" });
+    if (!r.ok) return r.gone ? { gone: r.error } : { left: null };
+    if (!inputIsPartOf(r.text, line)) {
+      const empty = inputBoxEmpty(r.text);
+      return { left: empty === null ? null : !empty };
+    }
+    if (clears === CLEAR_TRIES || !mayClear()) return { left: true };
+    io.clearInput(pane, line.length);
+    Bun.sleepSync(CLEAR_SETTLE_MS);
+  }
 }
 
 const HERDR_KEYS: Readonly<Record<KeyName, string>> = {
@@ -255,7 +274,6 @@ function herdrIO(run: HerdrRunner, env: Readonly<Record<string, string | undefin
 
   const io: PaneIO = {
     mux: "herdr",
-    ownPane: (e) => (e.HERDR_PANE_ID ? e.HERDR_PANE_ID : null),
     witness: (pane) => {
       const r = run(["pane", "get", pane], HERDR_TIMEOUT_MS);
       return r.ok ? (parseHerdrPaneState(r.stdout)?.terminal ?? null) : null;
@@ -401,6 +419,13 @@ function herdrIO(run: HerdrRunner, env: Readonly<Record<string, string | undefin
       return { ok: true, pane, witness: terminal };
     },
     close: (pane) => herdrResult(run(["pane", "close", pane]), "pane close"),
+    rename: (pane, label) => {
+      const r = run(["pane", "get", pane]);
+      if (!r.ok) return herdrResult(r, "pane get");
+      const tab = parseHerdrPane(r.stdout)?.tabId ?? null;
+      if (tab === null) return { ok: false, gone: false, error: `herdr pane get named no tab for ${pane}` };
+      return herdrResult(run(["tab", "rename", tab, label]), "tab rename");
+    },
     layout: (cmd) => applyLayout(run, cmd),
   };
   return io;
@@ -412,14 +437,14 @@ function herdrIO(run: HerdrRunner, env: Readonly<Record<string, string | undefin
 export const TMUX_TIMEOUT_MS = HERDR_TIMEOUT_MS;
 
 /** A tmux runner. With `env`, tmux runs with exactly that environment (TMUX and TMUX_TMPDIR pick its server). */
-function tmuxRunner(env?: Readonly<Record<string, string | undefined>>): TmuxRunner {
-  return (argv) => tmuxCli(argv, env);
+export function tmuxRunner(env?: Readonly<Record<string, string | undefined>>): TmuxRunner {
+  return (argv, timeoutMs) => tmuxCli(argv, timeoutMs, env);
 }
 
-function tmuxCli(argv: readonly string[], env?: Readonly<Record<string, string | undefined>>): { ok: boolean; out: string } {
+function tmuxCli(argv: readonly string[], timeoutMs = TMUX_TIMEOUT_MS, env?: Readonly<Record<string, string | undefined>>): { ok: boolean; out: string } {
   try {
-    const p = Bun.spawnSync(["tmux", ...argv], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: TMUX_TIMEOUT_MS, ...spawnEnv(env) });
-    if (p.exitedDueToTimeout === true) return { ok: false, out: `tmux did not answer within ${TMUX_TIMEOUT_MS} ms` };
+    const p = Bun.spawnSync(["tmux", ...argv], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs, ...spawnEnv(env) });
+    if (p.exitedDueToTimeout === true) return { ok: false, out: `tmux did not answer within ${timeoutMs} ms` };
     const ok = p.exitCode === 0;
     return { ok, out: (ok ? p.stdout.toString() : p.stdout.toString() + p.stderr.toString()).trim() };
   } catch (err) {
@@ -631,11 +656,6 @@ function tmuxIO(tmux: TmuxRunner, sessionsDir: string, ps: () => string | null, 
 
   const io: PaneIO = {
     mux: "tmux",
-    ownPane: (e) => {
-      const pane = e.TMUX_PANE;
-      if (pane === undefined || !/^%\d+$/.test(pane)) return null;
-      return display(pane, []).ok ? pane : null;
-    },
     witness: (pane) => {
       const w = witnessOf(pane);
       return w.ok ? w.witness : null;
@@ -762,6 +782,7 @@ function tmuxIO(tmux: TmuxRunner, sessionsDir: string, ps: () => string | null, 
       return { ok: true, pane, witness: `${pane}:${pid}` };
     },
     close: (pane) => tmuxResult(tmux(["kill-pane", "-t", pane]), "kill-pane"),
+    rename: (pane, label) => tmuxResult(tmux(["rename-window", "-t", pane, "--", label]), "rename-window"),
     layout,
   };
   return io;

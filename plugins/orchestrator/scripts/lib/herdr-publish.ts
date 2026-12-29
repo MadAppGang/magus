@@ -1,7 +1,8 @@
 // Runs the herdr sidebar reports `herdr-meta.ts` builds. Only the session that
 // owns a record calls this, and only a record bound in herdr carries the ids a
 // report needs; a nested session owns no record and so never publishes. Each
-// call runs once with a 2 s timeout, and its failure is reported, never thrown.
+// call runs once with a timeout, 2 s when none is given, and its failure is
+// reported, never thrown.
 
 import { homedir } from "node:os";
 import { resolveHerdrBin } from "../../hooks/lib/mux-core.ts";
@@ -17,12 +18,12 @@ const PUBLISH_TIMEOUT_MS = 2_000;
 const REASON_MAX = 160;
 
 /** Runs one herdr argv through the resolved binary. Never throws. */
-export function runHerdr(argv: readonly string[], env: Env = process.env): HerdrOutcome {
+export function runHerdr(argv: readonly string[], env: Env = process.env, timeoutMs: number = PUBLISH_TIMEOUT_MS): HerdrOutcome {
   try {
     const bin = resolveHerdrBin(env, env.HOME || homedir()) ?? "herdr";
-    const p = Bun.spawnSync([bin, ...argv.slice(1)], { stdout: "ignore", stderr: "pipe", stdin: "ignore", timeout: PUBLISH_TIMEOUT_MS });
+    const p = Bun.spawnSync([bin, ...argv.slice(1)], { stdout: "ignore", stderr: "pipe", stdin: "ignore", timeout: timeoutMs });
     if (p.exitCode === 0) return "reported";
-    if (p.exitCode === null) return `failed: no answer within ${PUBLISH_TIMEOUT_MS} ms`;
+    if (p.exitCode === null) return `failed: no answer within ${timeoutMs} ms`;
     const err = p.stderr.toString().trim().split("\n")[0]?.slice(0, REASON_MAX) ?? "";
     return `failed: exit ${p.exitCode}${err === "" ? "" : `: ${err}`}`;
   } catch (err) {
@@ -35,9 +36,9 @@ export function runHerdr(argv: readonly string[], env: Env = process.env): Herdr
  * with `--seq` from the record's `updatedAt`. Skipped when the record has no
  * herdr ids. `env` only finds the binary.
  */
-export function publishRecord(record: OrchestratorRecord, env: Env): HerdrOutcome {
+export function publishRecord(record: OrchestratorRecord, env: Env, timeoutMs?: number): HerdrOutcome {
   const argv = herdrMetaArgv(record);
-  return argv === null ? "skipped" : runHerdr(argv, env);
+  return argv === null ? "skipped" : runHerdr(argv, env, timeoutMs);
 }
 
 /**
@@ -45,6 +46,6 @@ export function publishRecord(record: OrchestratorRecord, env: Env): HerdrOutcom
  * one report, with `--seq` = `now`. Skipped when the record has no herdr ids.
  * `env` only finds the binary.
  */
-export function clearRecord(record: Pick<OrchestratorRecord, "herdr">, env: Env, now: number): HerdrOutcome {
-  return record.herdr === null ? "skipped" : runHerdr(herdrClearArgv(record.herdr.pane, now), env);
+export function clearRecord(record: Pick<OrchestratorRecord, "herdr">, env: Env, now: number, timeoutMs?: number): HerdrOutcome {
+  return record.herdr === null ? "skipped" : runHerdr(herdrClearArgv(record.herdr.pane, now), env, timeoutMs);
 }

@@ -65,3 +65,26 @@ test("[REQ-434, REQ-436] TEST-3104 agent wait consumes states without sleeping a
   expect(waiting).toMatchObject({ ok: false, errorCode: "timeout", stdout: "" });
   expect(run(["pane", "read", p.id]).stdout).toContain("❯ report");
 });
+
+for (const forgetsOldIds of [false, true]) test("[REQ-1013] workspace moves readdress a pane without changing its terminal; forget old=" + forgetsOldIds, () => {
+  const state = simTab(["w1:p1", "w1:p2"]), run = simRunner(state);
+  state.workspaces.push({ id: "w9", focused: false });
+  state.forgetsOldIds = forgetsOldIds;
+  const witness = panesOf(state.tabs[0]!.tree)[1]!.terminal;
+  const moved = run(["pane", "move", "w1:p2", "--workspace", "w9", "--new-tab", "--no-focus"]);
+  expect(moved.ok).toBe(true);
+  const tab = state.tabs.find(t => t.workspace === "w9")!, pane = panesOf(tab.tree)[0]!;
+  expect(tab.id).toMatch(/^w9:t/);
+  expect(pane.id).toMatch(/^w9:p/);
+  expect(pane.terminal).toBe(witness);
+  expect(userTab(state)).toBe("w1:t1");
+  const list = run(["pane", "list"]).json;
+  expect(JSON.stringify(list)).toContain(pane.id);
+  expect(JSON.stringify(list)).not.toContain("w1:p2");
+  const old = run(["pane", "get", "w1:p2"]);
+  if (forgetsOldIds) expect(old.errorCode).toBe("pane_not_found");
+  else expect(old.json).toMatchObject({ result: { pane: { pane_id: pane.id, terminal_id: witness } } });
+  expect(run(["tab", "rename", tab.id, "updated title"]).ok).toBe(true);
+  expect(run(["tab", "get", tab.id]).json).toMatchObject({ result: { tab: { label: "updated title" } } });
+  expect(run(["tab", "rename", "w9:missing", "wrong"]).errorCode).toBe("tab_not_found");
+});

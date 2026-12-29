@@ -11,7 +11,7 @@ const hd: SessionMux = { ok: true, mux: "herdr", source: "detected", nesting: nu
 const nested: SessionMux = { ...hd, nesting: "herdr-in-tmux" };
 const no: SessionMux = { ok: false, error: "not inside tmux or herdr" };
 const win = (mux: Multiplexer, source: "forced" | "stored" | "detected" | "provisional", ask: "herdr-in-tmux" | "herdr-installed" | null = null, note: string | null = null): WindowMux => ({ ok: true, mux, source, ask, note });
-export const storedHerdrNote = "New ticket windows open as herdr tabs (your stored choice). This session's own children stay in this tmux window.";
+export const storedHerdrNote = "herdr is your stored choice for new ticket windows, but this session runs in tmux and has no herdr workspace, so a ticket start from here is refused. Start tickets from a herdr tab, or store tmux.";
 describe("session mux is independent of stored window preference", () => {
   const cases: [string, Env, boolean | null, SessionMux][] = [
     ["S1 forced tmux in nested environment", { ...herdr, TMUX: "host", ORCHESTRATOR_MULTIPLEXER: "tmux" }, true, { ok: true, mux: "tmux", source: "forced", nesting: "herdr-in-tmux" }],

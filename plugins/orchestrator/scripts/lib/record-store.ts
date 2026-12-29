@@ -3,18 +3,22 @@
 //
 // Layout under the state dir:
 //
-//   sessions/<key>.json      identity: written by bindSession (hook, register) and fillTicket
-//                            (register); removed by prune and by cleanup's removeRecord, which
+//   sessions/<key>.json      identity: written by bindSession (hook, register), fillTicket (register)
+//                            and moveRecord (a pane found at another place); removed by prune and by cleanup's removeRecord, which
 //                            moves it aside first and puts back one that changed meanwhile
 //   progress/<key>.json      progress: written only by updateProgress (the owner's CLI verbs)
 //   tracker-ids/<key>.json   the tracker ids this session has read: written by the tracker-ids hook
+//   briefs/<key>.json        the session the start brief of this record was last given to
+//   briefs/<launch id>.md    the ticket's text as the launcher was given it
+//   plugin-root.json         where the newest installed version of this plugin is
 //   by-session/<sessionId>   the key, one line: an alias that finds a record, never ownership
 //   claims/<launch id>.json  a launch claim: written once by the launcher, deleted only by prune
-//   claims/<launch id>.attempt  the last bind attempt under that claim: the SessionStart hook's breadcrumb
+//   claims/<launch id>.attempt  the last bind attempt under that claim: a hook's breadcrumb
 //
 // No session writes another session's files, except the attempt breadcrumb,
-// which any session started under the claim replaces, and a triage that takes
-// over the record of one that has ended.
+// which any session started under the claim replaces, a triage that takes over
+// the record of one that has ended, and the place of a moved child: its manager
+// writes that into the child's identity, and the child into the manager's list.
 // Every write goes to `<file>.<pid>.<rand>.tmp` and is renamed over the file,
 // so a reader always sees a whole file and needs no lock. A file that must be
 // created exactly once (a claim's record, a triage key) is published with
@@ -34,9 +38,12 @@
 // record from a live session other than the caller's own process.
 
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
+import { callerCwd } from "./caller-cwd.ts";
+import { type PanesFile, parsePanesFile } from "./child-pane-core.ts";
 import { worktreeRootOf } from "./ended.ts";
+import type { CallerPlace } from "./mux/place.ts";
 import { lockIsStale, mainCheckoutFromCommonDir } from "./window.ts";
 import {
   type OrchestratorBindFacts,
@@ -86,6 +93,7 @@ export type Incarnation = { pid: number; procStart: string | null };
 const CLAIM_MAX_AGE_MS = 24 * 3_600_000;
 const PROMPT_MAX_AGE_MS = 24 * 3_600_000;
 const DELIVERY_MAX_AGE_MS = 24 * 3_600_000;
+const TICKET_TEXT_MAX_AGE_MS = 24 * 3_600_000;
 const TMP_MAX_AGE_MS = 3_600_000;
 const OWN_PID_MAX_STEPS = 4;
 const LOCK_HAND_OVER_POLL_MS = 25;
@@ -94,8 +102,11 @@ const LOCK_POLL_MS = 25;
 export const CLI_LOCK_WAIT_MS = 5_000;
 /** The same for a hook, which has to end well inside its own time limit. */
 export const HOOK_LOCK_WAIT_MS = 1_000;
-/** The same for a hook that has to bind a session with no record yet: without the bind the guard does not know its role. */
-export const BIND_LOCK_WAIT_MS = 2_000;
+/** The same for the SessionStart hook's bind, which leaves time for the rest of its steps. */
+export const BIND_LOCK_WAIT_MS = 1_000;
+
+/** This plugin's own folder. */
+const PLUGIN_ROOT = join(import.meta.dir, "..", "..");
 
 /** Claude Code's config dir: `CLAUDE_CONFIG_DIR` when set and non-empty, else `<home>/.claude`. */
 export function claudeConfigDirOf(env: Readonly<Record<string, string | undefined>>, home: string): string {
@@ -470,19 +481,19 @@ export type WriteOwnership =
  * is live, that live process may be this one or another: `unknown-incarnation`,
  * and nothing is written.
  */
-export function writableKey(ctx: StoreContext, sessionId: string, self: Incarnation | null): WriteOwnership {
+export function writableKey(ctx: StoreContext, sessionId: string, self: Incarnation | null, deadline?: number): WriteOwnership {
   const key = ownedKey(ctx, sessionId);
   const identity = key === null ? null : readIdentity(ctx, key);
   if (key === null || identity === null) return { ok: false, reason: "not-owned" };
-  if (mayTakeOver(ctx, identity, self)) return { ok: true, key };
+  if (mayTakeOver(ctx, identity, self, deadline)) return { ok: true, key };
   if (self === null) return { ok: false, reason: "unknown-incarnation", key, pid: identity.pid };
   return { ok: false, reason: "live-owner", key, pid: identity.pid };
 }
 
-/** The current directory; when it no longer exists (a removed worktree), `PWD`, else `home`. */
+/** The caller's directory (`callerCwd`); when the current one no longer exists (a removed worktree), `PWD`, else `home`. */
 export function safeCwd(env: Readonly<Record<string, string | undefined>>, home: string): string {
   try {
-    return process.cwd();
+    return callerCwd(env, process.cwd(), PLUGIN_ROOT);
   } catch {
     return env.PWD || home;
   }
@@ -496,8 +507,8 @@ export function readClaim(ctx: StoreContext, launchId: string): OrchestratorClai
 }
 
 /**
- * A breadcrumb the SessionStart hook leaves for each bind attempt under a
- * claim: the session, "bound" or "unbound", and the route it bound by or why
+ * A breadcrumb the SessionStart and UserPromptSubmit hooks leave for each bind
+ * attempt under a claim: the session, "bound" or "unbound", and the route it bound by or why
  * it did not (`BindMiss`).
  */
 export type ClaimAttempt = { sessionId: string; result: "bound" | "unbound"; reason: string; at: number };
@@ -541,9 +552,17 @@ export function listIdentities(ctx: StoreContext): OrchestratorIdentity[] {
 
 // --- processes --------------------------------------------------------------------
 
-function spawnText(argv: string[]): string | null {
+/** The longest one call of `ps` or `git` may run, however much time the caller has. */
+const CALL_MAX_MS = 1_000;
+/** What git gets for a session's product even when no time is left: a record keeps the product it was made with. */
+const PRODUCT_MIN_MS = 500;
+
+/** What `argv` prints; null when it fails, or is not done by `deadline` (epoch ms) or within a second. With no time left it is not started. */
+function spawnText(argv: string[], deadline: number, cwd?: string): string | null {
+  const ms = Math.floor(Math.min(CALL_MAX_MS, deadline - Date.now()));
+  if (ms <= 0) return null;
   try {
-    const p = Bun.spawnSync(argv, { stdout: "pipe", stderr: "ignore" });
+    const p = Bun.spawnSync(argv, { stdout: "pipe", stderr: "ignore", timeout: ms, killSignal: "SIGKILL", ...(cwd === undefined ? {} : { cwd }) });
     return p.exitCode === 0 ? p.stdout.toString() : null;
   } catch {
     return null;
@@ -561,9 +580,9 @@ export function pidAlive(pid: number): boolean {
 }
 
 /** `ps` start times of the given pids that are running; a pid that is not running is absent. */
-export function processStarts(pids: readonly number[]): Map<number, string> {
+export function processStarts(pids: readonly number[], deadline = Number.POSITIVE_INFINITY): Map<number, string> {
   if (pids.length === 0) return new Map();
-  const text = spawnText(psArgv(pids));
+  const text = spawnText(psArgv(pids), deadline);
   return text === null ? new Map() : parsePsStarts(text);
 }
 
@@ -571,6 +590,13 @@ export function processStarts(pids: readonly number[]): Map<number, string> {
 export function incarnationLive(pid: number, procStart: string | null): boolean {
   if (procStart === null) return false;
   return sameProcess(procStart, processStarts([pid]).get(pid) ?? null);
+}
+
+/** False only when that process has certainly gone: a pid that runs, and whose start time `ps` did not give, may still be it. */
+function maybeLive(pid: number, procStart: string | null, deadline: number): boolean {
+  if (procStart === null || !pidAlive(pid)) return false;
+  const start = processStarts([pid], deadline).get(pid);
+  return start === undefined || sameProcess(procStart, start);
 }
 
 function readSessionFile(path: string): { pid: number; sessionId: string | null; procStart: string | null } | null {
@@ -594,10 +620,12 @@ function readSessionFile(path: string): { pid: number; sessionId: string | null;
  * the recorded pid must be running with the recorded start time. Without one,
  * Claude Code's session files are searched for one whose `sessionId` is the
  * identity's, and that file's pid and start time must pass the same check; the
- * file of `exceptPid`, when given, is skipped.
+ * file of `exceptPid`, when given, is skipped. A running process whose start
+ * time could not be read by `deadline` (epoch ms) counts as live, so that a slow
+ * `ps` never gives a live session's record away.
  */
-export function identityLive(ctx: StoreContext, identity: OrchestratorIdentity, exceptPid: number | null = null): boolean {
-  if (identity.pid !== null && identity.procStart !== null) return incarnationLive(identity.pid, identity.procStart);
+export function identityLive(ctx: StoreContext, identity: OrchestratorIdentity, exceptPid: number | null = null, deadline = Number.POSITIVE_INFINITY): boolean {
+  if (identity.pid !== null && identity.procStart !== null) return maybeLive(identity.pid, identity.procStart, deadline);
   const dir = join(ctx.claudeConfigDir, "sessions");
   let names: string[];
   try {
@@ -609,7 +637,7 @@ export function identityLive(ctx: StoreContext, identity: OrchestratorIdentity, 
     if (!/^\d+\.json$/.test(name)) continue;
     const file = readSessionFile(join(dir, name));
     if (file === null || file.pid === exceptPid) continue;
-    if (file.sessionId === identity.sessionId && incarnationLive(file.pid, file.procStart)) return true;
+    if (file.sessionId === identity.sessionId && maybeLive(file.pid, file.procStart, deadline)) return true;
   }
   return false;
 }
@@ -630,8 +658,8 @@ export function identityLiveIn(ctx: StoreContext, identity: OrchestratorIdentity
   return false;
 }
 
-function parentPid(pid: number): number | null {
-  const text = spawnText(["ps", "-o", "ppid=", "-p", String(pid)]);
+function parentPid(pid: number, deadline: number): number | null {
+  const text = spawnText(["ps", "-o", "ppid=", "-p", String(pid)], deadline);
   const n = text === null ? Number.NaN : Number(text.trim());
   return Number.isInteger(n) && n > 1 ? n : null;
 }
@@ -640,15 +668,15 @@ function parentPid(pid: number): number | null {
  * The Claude Code process this process runs under: walking up from the parent
  * process, at most four steps, the first ancestor that has
  * `<claude config dir>/sessions/<pid>.json`, with the `procStart` that file
- * records. Null when none is found. No environment variable is read: a value
+ * records. Null when none is found by `deadline` (epoch ms). No environment variable is read: a value
  * can be inherited by a process it does not describe, and the walk cannot.
  */
-export function ownPid(claudeConfigDir: string): Incarnation | null {
+export function ownPid(claudeConfigDir: string, deadline = Number.POSITIVE_INFINITY): Incarnation | null {
   let pid: number | null = process.ppid;
   for (let step = 0; step < OWN_PID_MAX_STEPS && pid !== null && pid > 1; step++) {
     const file = readSessionFile(join(claudeConfigDir, "sessions", `${pid}.json`));
     if (file !== null && file.pid === pid) return { pid, procStart: file.procStart };
-    pid = parentPid(pid);
+    pid = parentPid(pid, deadline);
   }
   return null;
 }
@@ -665,17 +693,12 @@ function isSelf(identity: OrchestratorIdentity, self: Incarnation | null): boole
  * git finds there (`git rev-parse --git-common-dir`), else `cwd` itself. The
  * one derivation of `product`, for a claim bind and for `register` alike, so a
  * worktree anywhere, a subdirectory and a symlinked path of one repository all
- * name the same product. Git answers with the real path.
+ * name the same product. Git answers with the real path; one that has not
+ * answered by `deadline` (epoch ms) or within a second counts as finding none.
  */
-export function productOf(cwd: string): string {
-  try {
-    const p = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, stdout: "pipe", stderr: "ignore" });
-    const main = p.exitCode === 0 ? mainCheckoutFromCommonDir(p.stdout.toString()) : null;
-    if (main !== null) return main;
-  } catch {
-    // not a directory git can run in
-  }
-  return cwd;
+export function productOf(cwd: string, deadline = Number.POSITIVE_INFINITY): string {
+  const dir = spawnText(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], deadline, cwd);
+  return (dir === null ? null : mainCheckoutFromCommonDir(dir)) ?? cwd;
 }
 
 // --- writes -----------------------------------------------------------------------
@@ -775,12 +798,13 @@ export type BindInput = {
   /** `ORCHESTRATOR_CLAIM`, or null. */
   claimId: string | null;
   cwd: string;
-  herdr: OrchestratorHerdr | null;
-  mux: OrchestratorMux | null;
+  /** "keep": a rebind leaves what the record stores, and a new record gets null. */
+  herdr: OrchestratorHerdr | null | "keep";
+  mux: OrchestratorMux | null | "keep";
   now: number;
   /** The caller's Claude Code process (`ownPid`), or null when the walk found none. */
   self: Incarnation | null;
-  /** Whether the `clear` route may run: a SessionStart with source `clear`, or `register`. */
+  /** Whether the `clear` route may run: a SessionStart with source `clear`, a prompt of a session that is still unbound, or `register`. */
   allowClear: boolean;
   /** How long the bind may take before it stops waiting for the record's lock, counted from its start; 5 s when not given. */
   waitMs?: number;
@@ -811,14 +835,15 @@ export type BindResult =
   | { ok: false; reason: "unbound"; why: BindMiss }
   | { ok: false; reason: "live-owner"; key: string; sessionId: string; pid: number | null; why: "owner-live" };
 
-function bindFacts(input: BindInput): OrchestratorBindFacts {
+/** `stored`: the place the record has now, null for a new one. */
+function bindFacts(input: BindInput, stored: RecordedPlace | null): OrchestratorBindFacts {
   return {
     sessionId: input.sessionId,
     cwd: input.cwd,
     pid: input.self?.pid ?? null,
     procStart: input.self?.procStart ?? null,
-    herdr: input.herdr,
-    mux: input.mux,
+    herdr: input.herdr === "keep" ? (stored?.herdr ?? null) : input.herdr,
+    mux: input.mux === "keep" ? (stored?.mux ?? null) : input.mux,
     now: input.now,
   };
 }
@@ -829,12 +854,12 @@ function bindFacts(input: BindInput): OrchestratorBindFacts {
  * for the session's own id too: a second process resuming the same id never
  * takes a live first one's record.
  */
-function mayTakeOver(ctx: StoreContext, identity: OrchestratorIdentity, self: Incarnation | null): boolean {
-  return isSelf(identity, self) || !identityLive(ctx, identity, self?.pid ?? null);
+function mayTakeOver(ctx: StoreContext, identity: OrchestratorIdentity, self: Incarnation | null, deadline?: number): boolean {
+  return isSelf(identity, self) || !identityLive(ctx, identity, self?.pid ?? null, deadline);
 }
 
 function rebind(ctx: StoreContext, identity: OrchestratorIdentity, input: BindInput, route: BindRoute): BindResult {
-  const next = rebindIdentity(identity, bindFacts(input));
+  const next = rebindIdentity(identity, bindFacts(input, identity));
   writeAtomic(identityPath(ctx, identity.key), json(next));
   writeAlias(ctx, input.sessionId, identity.key);
   return { ok: true, key: identity.key, route, identity: next };
@@ -862,8 +887,8 @@ function newIdentity(key: string, input: BindInput, reg: NonNullable<BindInput["
     cwd: input.cwd,
     pid: input.self?.pid ?? null,
     procStart: input.self?.procStart ?? null,
-    herdr: input.herdr,
-    mux: input.mux,
+    herdr: input.herdr === "keep" ? null : input.herdr,
+    mux: input.mux === "keep" ? null : input.mux,
     createdAt: input.now,
     updatedAt: input.now,
   };
@@ -909,8 +934,8 @@ function newIdentity(key: string, input: BindInput, reg: NonNullable<BindInput["
  *
  * When nothing binds, `why` says why (`BindMiss`). Throws when a write fails,
  * and `LockBusy` when the record's lock is still busy `input.waitMs` after the
- * start. What the looks take counts too; with nothing left, the lock is still
- * tried once.
+ * start. What the looks take counts too, and `git` and `ps` get no more than is
+ * left, `git` 500 ms at least; with nothing left, the lock is still tried once.
  */
 export function bindSession(ctx: StoreContext, input: BindInput): BindResult {
   const deadline = Date.now() + (input.waitMs ?? CLI_LOCK_WAIT_MS);
@@ -920,15 +945,15 @@ export function bindSession(ctx: StoreContext, input: BindInput): BindResult {
   let claimed: string | null = null;
   let registered: string | null = null;
   const products: BindProducts = {
-    claim: () => (claimed ??= productOf(input.cwd)),
+    claim: () => (claimed ??= productOf(input.cwd, Math.max(deadline, Date.now() + PRODUCT_MIN_MS))),
     register: (reg) => (registered ??= reg.product()),
   };
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    const choice = chooseBind(ctx, input, products);
+    const choice = chooseBind(ctx, input, products, deadline);
     if (!("write" in choice)) return choice;
     const bound = withLock(ctx, recordLock(choice.key), Math.max(0, deadline - Date.now()), () => {
-      const again = chooseBind(ctx, input, products);
+      const again = chooseBind(ctx, input, products, deadline);
       return "write" in again && again.key === choice.key ? again.write() : null;
     });
     if (bound !== null) return bound;
@@ -943,19 +968,19 @@ type BindPlan = { key: string; write: () => BindResult | null };
 type BindProducts = { claim: () => string; register: (reg: NonNullable<BindInput["register"]>) => string };
 
 /** Which record `input` binds to by the routes of `bindSession`, or why it binds to none. Writes nothing. */
-function chooseBind(ctx: StoreContext, input: BindInput, products: BindProducts): BindPlan | BindResult {
+function chooseBind(ctx: StoreContext, input: BindInput, products: BindProducts, deadline: number): BindPlan | BindResult {
   const alias = aliasKey(ctx, input.sessionId);
   if (alias !== null) {
     const identity = readIdentity(ctx, alias);
     if (identity !== null) {
-      if (!mayTakeOver(ctx, identity, input.self)) return liveOwner(identity);
+      if (!mayTakeOver(ctx, identity, input.self, deadline)) return liveOwner(identity);
       return { key: alias, write: () => rebind(ctx, identity, input, identity.sessionId === input.sessionId ? "owned" : "resume") };
     }
   }
 
   let why: BindMiss = "no-claim-env";
   if (input.claimId !== null) {
-    const claimed = chooseClaim(ctx, input, input.claimId, products.claim);
+    const claimed = chooseClaim(ctx, input, input.claimId, products.claim, deadline);
     if ("write" in claimed) return claimed;
     why = claimed.why;
   }
@@ -982,7 +1007,7 @@ function chooseBind(ctx: StoreContext, input: BindInput, products: BindProducts)
       },
     };
   }
-  if (!mayTakeOver(ctx, existing, input.self)) return liveOwner(existing);
+  if (!mayTakeOver(ctx, existing, input.self, deadline)) return liveOwner(existing);
   return {
     key,
     write: () => {
@@ -997,19 +1022,19 @@ function liveOwner(identity: OrchestratorIdentity): BindResult {
 }
 
 /** The claim route of `bindSession`: the record to create or rebind, or why there is neither. */
-function chooseClaim(ctx: StoreContext, input: BindInput, claimId: string, productNow: () => string): BindPlan | { why: BindMiss } {
+function chooseClaim(ctx: StoreContext, input: BindInput, claimId: string, productNow: () => string, deadline: number): BindPlan | { why: BindMiss } {
   const claim = readClaim(ctx, claimId);
   if (claim === null) return { why: isFamilyKey(claimId) && existsSync(claimPath(ctx, claimId)) ? "claim-unreadable" : "claim-missing" };
   // Read even when the record exists: it may be gone by the second look, which runs under the lock.
   const product = productNow();
   if (!existsSync(identityPath(ctx, claim.key))) {
-    return { key: claim.key, write: () => create(ctx, recordFromClaim(claim, bindFacts(input), product), input, "claim") };
+    return { key: claim.key, write: () => create(ctx, recordFromClaim(claim, bindFacts(input, null), product), input, "claim") };
   }
   const identity = readIdentity(ctx, claim.key);
   if (identity === null) return { why: "record-exists" };
   const take: BindPlan = { key: claim.key, write: () => rebind(ctx, identity, input, identity.sessionId === input.sessionId ? "owned" : "claim") };
   if (isSelf(identity, input.self)) return take;
-  if (identityLive(ctx, identity, input.self?.pid ?? null)) return { why: "owner-live" };
+  if (identityLive(ctx, identity, input.self?.pid ?? null, deadline)) return { why: "owner-live" };
   // Taking the record needs proof that its holder has gone: a recorded incarnation that no longer runs,
   // seen by a caller that knows its own. Without it, two fresh sessions racing for one claim could both win.
   if (input.self === null || identity.pid === null || identity.procStart === null) return { why: "record-exists" };
@@ -1034,6 +1059,131 @@ export function fillTicket(ctx: StoreContext, key: string, ticket: OrchestratorT
     writeAtomic(identityPath(ctx, key), json(next));
     return next;
   });
+}
+
+// --- where a session runs ------------------------------------------------------------
+
+/** What an identity stores of a place. */
+export type RecordedPlace = { herdr: OrchestratorHerdr | null; mux: OrchestratorMux | null };
+
+/**
+ * What an identity stores of `place`. Outside both multiplexers both are null.
+ * A place that is unknown or could not be read is "keep": what is stored may
+ * still be right, so it is not replaced. So is a pane of the outer multiplexer
+ * that ORCHESTRATOR_MULTIPLEXER forced: this session does not run in it itself.
+ */
+export function recordedPlace(place: CallerPlace): RecordedPlace | "keep" {
+  if (!place.ok) return place.reason === "none" ? { herdr: null, mux: null } : "keep";
+  if (place.via === "variable") return "keep";
+  return {
+    herdr: place.mux === "herdr" ? { pane: place.pane, tab: place.tab, workspace: place.workspace } : null,
+    mux: { kind: place.mux, nesting: place.nesting },
+  };
+}
+
+/** Whether two stored places are the same. */
+export function samePlace(a: RecordedPlace, b: RecordedPlace): boolean {
+  return (
+    a.herdr?.pane === b.herdr?.pane &&
+    a.herdr?.tab === b.herdr?.tab &&
+    a.herdr?.workspace === b.herdr?.workspace &&
+    a.mux?.kind === b.mux?.kind &&
+    a.mux?.nesting === b.mux?.nesting
+  );
+}
+
+/**
+ * Writes `to` into the identity `key`, read under its lock, so a bind or a
+ * `fillTicket` that ran meanwhile keeps what it wrote. False when the record is
+ * there already, or is gone. Throws `LockBusy` when the lock stays busy for
+ * `waitMs`, and when the write fails.
+ */
+export function moveRecord(ctx: StoreContext, o: { key: string; to: RecordedPlace; now: number; waitMs: number }): boolean {
+  if (!isFamilyKey(o.key)) throw new Error(`invalid family key ${JSON.stringify(o.key)}`);
+  return withLock(ctx, recordLock(o.key), o.waitMs, () => {
+    const identity = readIdentity(ctx, o.key);
+    if (identity === null || samePlace(identity, o.to)) return false;
+    const next: OrchestratorIdentity = { ...identity, herdr: o.to.herdr, mux: o.to.mux, updatedAt: Math.max(o.now, identity.updatedAt + 1) };
+    writeAtomic(identityPath(ctx, o.key), json(next));
+    return true;
+  });
+}
+
+/**
+ * Writes `pane` into the entry of the child `key` in the pane list of the
+ * manager `parent`, when the entry's witness is `witness`. False when no entry
+ * matches, or it names that pane already. Throws `LockBusy` when the list's
+ * lock stays busy for `waitMs`, and `DamagedFile` for a list that does not parse.
+ */
+export function moveRegistryEntry(ctx: StoreContext, o: { parent: string; key: string; witness: string; pane: string; now: number; waitMs: number }): boolean {
+  if (!isFamilyKey(o.parent)) throw new Error(`invalid family key ${JSON.stringify(o.parent)}`);
+  let moved = false;
+  updateJson<PanesFile | null>(ctx, o.waitMs, {
+    lock: panesLock(o.parent),
+    path: join(ctx.stateDir, "panes", `${o.parent}.json`),
+    damaged: "refuse",
+    read: (text) => {
+      const file = parsePanesFile(text);
+      if (file === null && text !== null) throw new Error("not a pane list");
+      return file;
+    },
+    change: (before) => {
+      if (before === null) return before;
+      const at = before.children.findIndex((entry) => entry.claim === o.key && entry.terminal === o.witness);
+      const entry = before.children[at];
+      if (entry === undefined || entry.pane === o.pane) return before;
+      moved = true;
+      return { ...before, children: before.children.with(at, { ...entry, pane: o.pane }) };
+    },
+  });
+  return moved;
+}
+
+// --- where this plugin is ----------------------------------------------------------
+
+type PluginRoot = { schema: 1; root: string; version: string };
+
+const VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/;
+
+export function pluginRootPath(ctx: StoreContext): string {
+  return join(ctx.stateDir, "plugin-root.json");
+}
+
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * Notes `root` as the folder of this plugin, for a session whose own version's
+ * folder has been removed. Only a folder in Claude Code's plugin cache is noted,
+ * and never over a newer version, which is judged under the lock. Returns
+ * whether it was written. Throws `LockBusy` after `waitMs`.
+ */
+export function notePluginRoot(ctx: StoreContext, o: { root: string; version: string; waitMs: number }): boolean {
+  const cache = realPath(join(ctx.claudeConfigDir, "plugins", "cache")) + sep;
+  if (!realPath(o.root).startsWith(cache) || !VERSION_RE.test(o.version)) return false;
+  let written = false;
+  updateJson<PluginRoot | null>(ctx, o.waitMs, {
+    lock: "plugin-root",
+    path: pluginRootPath(ctx),
+    damaged: "replace",
+    read: (text) => {
+      if (text === null) return null;
+      const stored = JSON.parse(text) as Partial<PluginRoot> | null;
+      if (stored?.schema !== 1 || typeof stored.root !== "string" || typeof stored.version !== "string" || !VERSION_RE.test(stored.version)) throw new Error("not a plugin root");
+      return { schema: 1, root: stored.root, version: stored.version };
+    },
+    change: (before) => {
+      if (before !== null && (Bun.semver.order(o.version, before.version) < 0 || (before.root === o.root && before.version === o.version))) return before;
+      written = true;
+      return { schema: 1, root: o.root, version: o.version };
+    },
+  });
+  return written;
 }
 
 // --- holds ------------------------------------------------------------------------
@@ -1222,7 +1372,9 @@ export function pruneNow(env: NodeJS.ProcessEnv): number {
  * - claims older than 24 h;
  * - child pane registries whose session record is gone;
  * - files kept per record whose session record is gone: tracker ids, a progress
- *   file left behind, and the damaged copies of either;
+ *   file left behind, the damaged copies of either, and the note of its start brief;
+ * - a ticket's text whose session record is gone, once it is older than 24 h: it
+ *   is written before the session it is for has a record;
  * - prompt files and delivery files older than 24 h;
  * - `*.tmp` leftovers older than 1 h.
  *
@@ -1346,7 +1498,7 @@ export function prune(
     if (!hasRecord(key) && underLock(panesLock(key), () => !hasRecord(key) && remove(join(panesDir, name)))) result.panes.push(key);
   }
 
-  for (const sub of ["progress", "tracker-ids"]) {
+  for (const sub of ["progress", "tracker-ids", "briefs"]) {
     for (const name of listDir(join(ctx.stateDir, sub))) {
       const key = /^(.+?)\.json(?:\.damaged\.\d+)?$/.exec(name)?.[1];
       if (key === undefined || !isFamilyKey(key) || hasRecord(key)) continue;
@@ -1354,6 +1506,13 @@ export function prune(
       if (opts.dryRun === true && sub === "progress" && name === `${key}.json` && taken.has(key)) continue;
       if (underLock(recordLock(key), () => !hasRecord(key) && remove(join(ctx.stateDir, sub, name)))) result.sidecars.push(`${sub}/${name}`);
     }
+  }
+
+  const briefDir = join(ctx.stateDir, "briefs");
+  for (const name of listDir(briefDir)) {
+    if (!name.endsWith(".md") || hasRecord(name.slice(0, -".md".length))) continue;
+    const m = mtimeMs(join(briefDir, name));
+    if (m !== null && opts.now - m > TICKET_TEXT_MAX_AGE_MS && drop(join(briefDir, name))) result.sidecars.push(`briefs/${name}`);
   }
 
   const deliveryDir = join(ctx.stateDir, "deliveries");
@@ -1370,7 +1529,7 @@ export function prune(
     if (m !== null && opts.now - m > PROMPT_MAX_AGE_MS && drop(path)) result.prompts.push(name);
   }
 
-  for (const sub of ["sessions", "progress", "by-session", "claims", "panes", "tracker-ids"]) {
+  for (const sub of ["sessions", "progress", "by-session", "claims", "panes", "tracker-ids", "briefs"]) {
     const dir = join(ctx.stateDir, sub);
     for (const name of listDir(dir)) {
       if (!name.endsWith(".tmp")) continue;

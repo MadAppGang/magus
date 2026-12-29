@@ -1,17 +1,19 @@
 #!/usr/bin/env bun
 // PreToolUse gatekeeper: keeps tickets and ticket sessions with triage. For a
 // session whose orchestration record makes it a manager or a child, it denies
-// starting ticket sessions, tracker creates, scope and description edits, and
-// every label change; a manager may still set its own ticket's state and
-// assignee, comment on it and attach links or files, and comment on its
-// sub-issues (scripts/lib/guard-core.ts holds the rules). A Linear write that
-// names an issue by UUID is judged by the ids hooks/tracker-ids.ts kept from
-// this session's own reads.
+// starting ticket sessions, opening panes, tabs or windows, tracker creates,
+// scope and description edits, and every label change; a manager may still set
+// its own ticket's state and assignee, comment on it and attach links or files,
+// and comment on its sub-issues (scripts/lib/guard-core.ts holds the rules). A
+// Linear write that names an issue by UUID is judged by the ids
+// hooks/tracker-ids.ts kept from this session's own reads.
 //
 // The role comes only from the record this session owns: `by-session/<id>`
 // names a record whose `sessionId` is this session's id. The environment is
 // never read for it, so a nested session that inherited a launch variable is
-// unbound and passes. Triage and unbound sessions pass.
+// unbound and passes. Triage and unbound sessions pass. `$TMUX` and
+// `HERDR_SOCKET_PATH` are read only to tell this session's own tmux server and
+// herdr session from a private one.
 //
 // Stdin: the PreToolUse payload { session_id, tool_name, tool_input }. On deny
 // it prints the hookSpecificOutput deny JSON, whose reason the model reads; on
@@ -52,7 +54,15 @@ async function main(): Promise<string | null> {
   const { decide, ownTicketOf } = await import("../scripts/lib/guard-core.ts");
   const { readTrackerIds } = await import("../scripts/lib/tracker-ids.ts");
   const learned = record.role === "manager" && toolName.startsWith("mcp__") ? readTrackerIds(ctx, key) : null;
-  const decision = decide({ role: record.role, own: ownTicketOf(record.ticket, record.alsoTickets), toolName, toolInput: payload.tool_input, learned });
+  const decision = decide({
+    role: record.role,
+    own: ownTicketOf(record.ticket, record.alsoTickets),
+    toolName,
+    toolInput: payload.tool_input,
+    learned,
+    ownTmuxSocket: process.env.TMUX?.split(",")[0] || null,
+    ownHerdrSocket: process.env.HERDR_SOCKET_PATH || null,
+  });
   if (decision.kind !== "deny") return null;
   return JSON.stringify({
     hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: decision.reason },

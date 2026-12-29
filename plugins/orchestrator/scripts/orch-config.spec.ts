@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { sandbox, runBun, ancestor, type Sandbox } from "./lib/process-testdata";
+import { installPlaceTmux } from "./lib/place-process-testdata";
 import { simTab, panesOf } from "./lib/testdata/herdr-sim";
 import { identity, SELF, MANAGER } from "../tests/testdata";
 
@@ -17,15 +18,23 @@ const file = (s: Sandbox) => join(s.ctx.stateDir, "config.json");
 const nested = { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1", TMUX: "host" };
 const read = (s: Sandbox, args: string[] = [], env: Record<string, string> = {}) => runBun(s, "scripts/orch-config.ts", ["multiplexer", ...args], "", env);
 const body = (r: { stdout: string }): any => JSON.parse(r.stdout);
+const inTmux = { TMUX: "test,42,7", TMUX_PANE: "%8" };
 const cases = [
   [{ HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1" }, "herdr", "detected", null, null],
   [nested, "herdr", "provisional", "herdr-in-tmux", "herdr-in-tmux"],
-  [{ TMUX: "host" }, "tmux", "provisional", "herdr-installed", null],
-  [{ ...nested, ORCHESTRATOR_MULTIPLEXER: "tmux" }, "tmux", "forced", null, "herdr-in-tmux"],
+  [inTmux, "tmux", "provisional", "herdr-installed", null],
+  [{ ...nested, ...inTmux, ORCHESTRATOR_MULTIPLEXER: "tmux" }, "tmux", "forced", null, "herdr-in-tmux"],
   [{ ORCHESTRATOR_MULTIPLEXER: "herdr", HERDR_PANE_ID: "w1:p1" }, "herdr", "forced", null, null],
 ] as const;
 for (const [env, mux, source, ask, nesting] of cases) test("[REQ-401, REQ-402] TEST-2401 reads session and window facts as one exact JSON document " + JSON.stringify(env), async () => {
-  const s = space(), r = await read(s, [], env);
+  const s = space();
+  if ("TMUX_PANE" in env) {
+    const state = s.sim();
+    if (!("HERDR_PANE_ID" in env)) panesOf(state.tabs[0]!.tree)[0]!.shellPid = 777777;
+    s.saveSim(state);
+    installPlaceTmux(s, "%8", "HERDR_PANE_ID" in env ? 777777 : process.pid);
+  }
+  const r = await read(s, [], env);
   expect(r.code).toBe(0);
   expect(body(r)).toEqual({ session: { mux, source: source === "forced" ? "forced" : "detected", nesting },
     windows: { mux, source, ask, note: null }, stored: null, storedError: null, herdrInstalled: true, config: file(s) });
@@ -33,12 +42,13 @@ for (const [env, mux, source, ask, nesting] of cases) test("[REQ-401, REQ-402] T
 }, 15_000);
 test("[REQ-401, REQ-402] TEST-2401 no executable in tmux asks nothing; invalid/outside sessions return JSON errors", async () => {
   const s = space(); rmSync(join(s.bin, "herdr"));
-  expect(body(await read(s, [], { TMUX: "host" }))).toEqual({
+  installPlaceTmux(s);
+  expect(body(await read(s, [], inTmux))).toEqual({
     session: { mux: "tmux", source: "detected", nesting: null },
     windows: { mux: "tmux", source: "detected", ask: null, note: null },
     stored: null, storedError: null, herdrInstalled: false, config: file(s),
   });
-  const invalidEnvs: Record<string, string>[] = [{}, { ORCHESTRATOR_MULTIPLEXER: "bad" }, { ORCHESTRATOR_MULTIPLEXER: "tmux" }, { ORCHESTRATOR_MULTIPLEXER: "herdr" }];
+  const invalidEnvs: Record<string, string>[] = [{}, { TMUX: "host" }, { ORCHESTRATOR_MULTIPLEXER: "bad" }, { ORCHESTRATOR_MULTIPLEXER: "tmux" }, { ORCHESTRATOR_MULTIPLEXER: "herdr" }];
   for (const env of invalidEnvs) {
     const r = await read(s, [], env);
     expect(r.code).toBe(1); expect(body(r).session.error).toEqual(expect.any(String));
@@ -54,11 +64,13 @@ test("[REQ-402, REQ-405] TEST-2402 --set keeps unknown keys and recomputes neste
   const again = body(await read(s, [], nested));
   expect(again.windows.ask).toBeNull(); expect(again.stored).toBe("tmux");
 }, 15_000);
-test("[REQ-402, REQ-405] TEST-2403 plain tmux stored herdr opens windows there but its children remain tmux", async () => {
-  const s = space(), r = await read(s, ["--set", "herdr"], { TMUX: "host" });
+test("[REQ-402, REQ-405] TEST-2403 configuration reports a stored herdr choice separately from the proven tmux session", async () => {
+  const s = space();
+  installPlaceTmux(s);
+  const r = await read(s, ["--set", "herdr"], inTmux);
   expect(r.code).toBe(0);
-  expect(body(r)).toMatchObject({ session: { mux: "tmux" }, windows: { mux: "herdr", source: "stored", ask: null, note: "New ticket windows open as herdr tabs (your stored choice). This session's own children stay in this tmux window." } });
-  const forced = await read(s, ["--set", "herdr"], { TMUX: "host", ORCHESTRATOR_MULTIPLEXER: "tmux" });
+  expect(body(r)).toMatchObject({ session: { mux: "tmux" }, windows: { mux: "herdr", source: "stored", ask: null, note: "herdr is your stored choice for new ticket windows, but this session runs in tmux and has no herdr workspace, so a ticket start from here is refused. Start tickets from a herdr tab, or store tmux." } });
+  const forced = await read(s, ["--set", "herdr"], { ...inTmux, ORCHESTRATOR_MULTIPLEXER: "tmux" });
   expect(forced.code).toBe(0);
   expect(forced.stdout + forced.stderr).toContain("ORCHESTRATOR_MULTIPLEXER=tmux still overrides this");
 }, 15_000);

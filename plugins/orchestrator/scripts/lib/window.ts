@@ -5,6 +5,7 @@
 
 import { join } from "node:path";
 import type { Multiplexer } from "../../hooks/lib/mux-core.ts";
+import { carriesUnquoted, unquotedError } from "./plugin-chain.ts";
 
 /** The nine tokens Claude Code's `/color` accepts. */
 const COLOURS = ["red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan", "default"] as const;
@@ -25,6 +26,11 @@ export const MAX_ALSO_TICKETS = 5;
 const TICKET_URL_RE = /^https:\/\/[^\s'"\\]{1,400}$/;
 /** A variable the launcher may put in front of the launch command. */
 const ENV_KEY_RE = /^ORCHESTRATOR_[A-Z_]+$/;
+
+/** A claim's id, which is also the key of the record bound to it. */
+const CLAIM_RE = /^l-[A-Za-z0-9-]{8,72}$/;
+/** What a start with no colour answers: the colour comes from the ticket's kind label. */
+export const NO_KIND_LABEL = "This ticket has no kind label. Set a bug, feature or improvement label on it, then start again.";
 
 /** A lock whose holder recorded a start longer ago than this is stale. */
 const LOCK_MAX_AGE_MS = 16 * 60_000;
@@ -47,13 +53,15 @@ const VALUE_FLAGS = new Set([
   "ticket",
   "ticket-url",
   "also-ticket",
+  "ticket-text-file",
   "trust-after",
   "expect-witness",
+  "claim",
 ]);
-const BOOLEAN_FLAGS = new Set(["no-wait", "dry-run", "print-line", "past-start"]);
-const DELIVER_FLAGS = new Set(["deliver-to", "prompt", "lock", "mux", "trust-after", "expect-witness", "past-start"]);
+const BOOLEAN_FLAGS = new Set(["no-wait", "dry-run", "print-line", "past-start", "management-only"]);
+const DELIVER_FLAGS = new Set(["deliver-to", "prompt", "lock", "mux", "trust-after", "expect-witness", "claim", "past-start"]);
 /** Flags that only make sense when a window or tab is opened, so never with `--print-line`. */
-const NOT_WITH_PRINT_LINE = ["prompt", "session", "no-wait", "dry-run"] as const;
+const NOT_WITH_PRINT_LINE = ["prompt", "session", "ticket-text-file", "management-only", "no-wait", "dry-run"] as const;
 
 function isMultiplexer(value: string): value is Multiplexer {
   return value === "tmux" || value === "herdr";
@@ -78,6 +86,10 @@ export interface StartArgs {
   ticketUrl?: string;
   /** Further ticket ids for the same branch, from `--also-ticket`, comma-separated there. */
   alsoTickets?: string[];
+  /** A file holding the ticket's text in the tracker, from `--ticket-text-file`. */
+  ticketTextFile?: string;
+  /** The session runs no workflow, so its prompt need not start with one. */
+  managementOnly?: true;
   noWait: boolean;
   dryRun: boolean;
 }
@@ -108,6 +120,8 @@ export interface DeliverArgs {
   trustAfter?: string;
   /** The witness the pane must still show before any input: herdr's terminal id, or tmux `<pane_id>:<pane_pid>`. */
   expectWitness?: string;
+  /** The claim the pane's session binds to; its record names the session whose transcript shows the prompt taken. */
+  claim?: string;
   /** The session is past its start-up, so its colour acknowledgement is not waited for. */
   pastStart?: true;
 }
@@ -138,17 +152,20 @@ export type ParseResult = { ok: true; args: StartArgs | PrintLineArgs | DeliverA
  * `--ticket`, names more than `MAX_ALSO_TICKETS` ids, or holds an id that is
  * not a valid `--ticket` (its value is ids separated by commas). `--ticket`,
  * `--ticket-url` and `--also-ticket` are accepted both when starting a window
- * and with `--print-line`.
+ * and with `--print-line`. A start with no `--colour`, or with the text
+ * `null` for it, answers `NO_KIND_LABEL`.
  *
  * With `--deliver-to <pane>` the result is `DeliverArgs`; only `--prompt`,
- * `--lock`, `--mux`, `--trust-after`, `--expect-witness` and the bare
- * `--past-start` may accompany it, and `--mux` is required with a value of
+ * `--lock`, `--mux`, `--trust-after`, `--expect-witness`, `--claim` and the
+ * bare `--past-start` may accompany it, and `--mux` is required with a value of
  * exactly `tmux` or `herdr`. `--expect-witness` needs a non-empty value, with
- * either `--mux`. Any of `--lock`, `--mux`, `--trust-after`, `--expect-witness`
- * or `--past-start` without `--deliver-to` is an error.
+ * either `--mux`, and `--claim` a claim id (`l-…`). Any of `--lock`, `--mux`,
+ * `--trust-after`, `--expect-witness`, `--claim` or `--past-start` without
+ * `--deliver-to` is an error.
  *
  * With `--print-line` the result is `PrintLineArgs`; `--prompt`, `--session`,
- * `--no-wait`, `--dry-run` and `--deliver-to` may not accompany it.
+ * `--ticket-text-file`, `--management-only`, `--no-wait`, `--dry-run` and
+ * `--deliver-to` may not accompany it.
  */
 export function parseArgs(argv: readonly string[], env: Readonly<Record<string, string | undefined>>): ParseResult {
   const values = new Map<string, string>();
@@ -184,6 +201,8 @@ export function parseArgs(argv: readonly string[], env: Readonly<Record<string, 
     if (!isMultiplexer(mux)) return { ok: false, error: `invalid --mux ${quote(mux)}; one of: tmux herdr` };
     const expectWitness = values.get("expect-witness");
     if (expectWitness === "") return { ok: false, error: "--expect-witness needs a witness" };
+    const claim = values.get("claim");
+    if (claim !== undefined && !CLAIM_RE.test(claim)) return { ok: false, error: `invalid --claim ${quote(claim)}` };
     const lock = values.get("lock");
     const trustAfter = values.get("trust-after");
     return {
@@ -196,11 +215,12 @@ export function parseArgs(argv: readonly string[], env: Readonly<Record<string, 
         ...(lock ? { lock } : {}),
         ...(trustAfter ? { trustAfter } : {}),
         ...(expectWitness !== undefined ? { expectWitness } : {}),
+        ...(claim !== undefined ? { claim } : {}),
         ...(booleans.has("past-start") ? { pastStart: true } : {}),
       },
     };
   }
-  for (const key of ["lock", "mux", "trust-after", "expect-witness"]) {
+  for (const key of ["lock", "mux", "trust-after", "expect-witness", "claim"]) {
     if (values.has(key)) return { ok: false, error: `--${key} is internal and only valid with --deliver-to` };
   }
   if (booleans.has("past-start")) return { ok: false, error: "--past-start is internal and only valid with --deliver-to" };
@@ -215,6 +235,7 @@ export function parseArgs(argv: readonly string[], env: Readonly<Record<string, 
   const name = values.get("name");
   const colour = values.get("colour");
   if (name === undefined) return { ok: false, error: "--name is required" };
+  if (!printLine && (colour === undefined || colour === "null")) return { ok: false, error: NO_KIND_LABEL };
   if (colour === undefined) return { ok: false, error: "--colour is required" };
   if (!NAME_RE.test(name)) {
     return {
@@ -229,7 +250,7 @@ export function parseArgs(argv: readonly string[], env: Readonly<Record<string, 
   const effort = values.get("effort");
   if (effort !== undefined && !EFFORT_RE.test(effort)) return { ok: false, error: `invalid effort ${quote(effort)}` };
 
-  for (const key of ["dir", "session"]) {
+  for (const key of ["dir", "session", "ticket-text-file"]) {
     if (values.get(key) === "") return { ok: false, error: `--${key} needs a value` };
   }
 
@@ -282,6 +303,7 @@ export function parseArgs(argv: readonly string[], env: Readonly<Record<string, 
     dryRun: booleans.has("dry-run"),
   };
   const session = values.get("session");
+  const ticketTextFile = values.get("ticket-text-file");
   if (dir !== undefined) args.dir = dir;
   if (session !== undefined) args.session = session;
   if (model !== undefined) args.model = model;
@@ -290,6 +312,8 @@ export function parseArgs(argv: readonly string[], env: Readonly<Record<string, 
   if (ticket !== undefined) args.ticket = ticket;
   if (ticketUrl !== undefined) args.ticketUrl = ticketUrl;
   if (alsoTickets !== undefined) args.alsoTickets = alsoTickets;
+  if (ticketTextFile !== undefined) args.ticketTextFile = ticketTextFile;
+  if (booleans.has("management-only")) args.managementOnly = true;
   return { ok: true, args };
 }
 
@@ -332,6 +356,8 @@ export interface LaunchSpec {
   effort?: string;
   /** A launch command; absent means the default `claude -w` launch. */
   launch?: string;
+  /** Plugin folders the session loads, each as one `--plugin-dir`, typed without quotes. */
+  pluginDirs?: readonly string[];
   /**
    * Variables put in front of the launch as prefix assignments, in order:
    * `ORCHESTRATOR_CLAIM`, and `ORCHESTRATOR_STATE_DIR` when the launcher has one.
@@ -363,19 +389,19 @@ export function envPrefix(env: ReadonlyArray<readonly [string, string]> | undefi
 /**
  * Builds the `<launch>` part of the shell line alone. By default:
  *
- *   CLAUDE_WT_NAME=<name> CLAUDE_WT_COLOUR=<colour> claude -w <name> -n <name> [--model M] [--effort E] '/color <colour>'
+ *   CLAUDE_WT_NAME=<name> CLAUDE_WT_COLOUR=<colour> claude -w <name> -n <name> [--plugin-dir D]… [--model M] [--effort E] '/color <colour>'
  *
  * With `launch` set it is `<launch> <name> <colour>`, followed by
- * ` -- --model M --effort E` (only the flags given) when either is given.
+ * ` -- --plugin-dir D … --model M --effort E` (only the flags given) when any is given.
  *
  * Either form is preceded by `envPrefix(spec.env)`, e.g.
  * `ORCHESTRATOR_CLAIM='l-…' wt <name> <colour>`. In bash and zsh a prefix
  * assignment before a command or a shell function reaches its children for that
  * call only. An absent or empty `env` gives exactly the line without it.
  *
- * Throws an Error when any field fails the pattern `parseArgs` enforces, or
- * `envPrefix` would throw, so a value that could break the shell line never
- * reaches it.
+ * Throws an Error when any field fails the pattern `parseArgs` enforces, a
+ * plugin folder cannot stand unquoted (`carriesUnquoted`), or `envPrefix`
+ * would throw, so a value that could break the shell line never reaches it.
  */
 export function buildLaunch(spec: LaunchSpec): string {
   return envPrefix(spec.env) + buildBareLaunch(spec);
@@ -387,8 +413,11 @@ function buildBareLaunch(spec: LaunchSpec): string {
   if (spec.model !== undefined && !MODEL_RE.test(spec.model)) throw new Error(`invalid model ${quote(spec.model)}`);
   if (spec.effort !== undefined && !EFFORT_RE.test(spec.effort)) throw new Error(`invalid effort ${quote(spec.effort)}`);
   if (spec.launch !== undefined && !LAUNCH_RE.test(spec.launch)) throw new Error(`invalid launch ${quote(spec.launch)}`);
+  const pluginDirs = spec.pluginDirs ?? [];
+  const unfit = pluginDirs.find((dir) => !carriesUnquoted(dir));
+  if (unfit !== undefined) throw new Error(unquotedError(unfit));
 
-  const flags: string[] = [];
+  const flags: string[] = pluginDirs.flatMap((dir) => ["--plugin-dir", dir]);
   if (spec.model !== undefined) flags.push("--model", spec.model);
   if (spec.effort !== undefined) flags.push("--effort", spec.effort);
 
@@ -561,20 +590,6 @@ export function parseHerdrPaneState(stdout: string): { terminal: string | null; 
 }
 
 /**
- * The id of the focused workspace in the JSON `herdr workspace list` prints
- * (`result.workspaces[]`, each with `workspace_id` and `focused`). `null` when
- * none is focused or the output is not that shape. Never throws.
- */
-export function herdrFocusedWorkspace(stdout: string): string | null {
-  const workspaces = (parseJson(stdout) as { result?: { workspaces?: unknown } } | undefined)?.result?.workspaces;
-  if (!Array.isArray(workspaces)) return null;
-  for (const workspace of workspaces) {
-    if ((workspace as { focused?: unknown } | null)?.focused === true) return nonEmptyStringAt(workspace, "workspace_id");
-  }
-  return null;
-}
-
-/**
  * The argv that types `line` into a herdr pane's interactive shell and presses
  * Enter: `herdr pane run <pane> <line>`. Throws an Error when `pane` is empty
  * or `line` contains a newline.
@@ -640,13 +655,13 @@ export function stateDir(env: Readonly<Record<string, string | undefined>>, home
 }
 
 /**
- * True when a pane's `#{pane_current_command}` names a Claude Code TUI, which
- * reports its version string (`2.1.300`) as the foreground command. Surrounding
- * whitespace is ignored; anything other than three dot-separated numbers
- * (`zsh`, `node`, `2.1`, `v2.1.300`) is false.
+ * True when a pane's `#{pane_current_command}` names a Claude Code TUI. The name
+ * is that of the executable, so it depends on how Claude Code is installed:
+ * `claude`, or its version string (`2.1.300`). Surrounding whitespace is ignored;
+ * every other name (`zsh`, `node`, `2.1`, `v2.1.300`, `claude-x`) is false.
  */
 export function isClaudeForeground(paneCurrentCommand: string): boolean {
-  return /^\d+\.\d+\.\d+$/.test(paneCurrentCommand.trim());
+  return /^(?:claude|\d+\.\d+\.\d+)$/.test(paneCurrentCommand.trim());
 }
 
 /**
@@ -655,8 +670,8 @@ export function isClaudeForeground(paneCurrentCommand: string): boolean {
  * `screen` is the captured pane text, lines separated by `\n`. The input box is
  * the last line whose first non-blank character is `❯`; the answer is whether
  * that line contains the first 40 characters of `prompt`. False when no such
- * line exists or `prompt` is empty. Used to decide on one more Enter, never on
- * typing the prompt again.
+ * line exists or `prompt` is empty. One sign, under tmux, of whether Claude Code
+ * took the prompt; `inputHolds` in deliver-core.ts decides on every Enter.
  */
 export function promptStillInInput(screen: string, prompt: string): boolean {
   if (prompt === "") return false;

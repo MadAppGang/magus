@@ -126,7 +126,7 @@ const badArgs = [
   ["wait", "--pane", "p", "--until", "ready"], ["wait", "--pane", "p", "--until", "up", "--pattern", "x"],
   ["wait", "--pane", "p", "--pattern", ""], ["wait", "--pane", "p", "--pattern", "a\nb"],
   ["wait", "--pane", "p", "--until", "up", "--until", "idle"],
-  ...["999", "110001", "-1", "1.5", "NaN", "Infinity"].map(n => ["wait", "--pane", "p", "--timeout-ms", n]),
+  ...["999", "-1", "1.5", "NaN", "Infinity"].map(n => ["wait", "--pane", "p", "--timeout-ms", n]),
   ...["0", "501", "-1", "1.5", "NaN"].map(n => ["read", "--pane", "p", "--lines", n]),
   ["prompt", "--pane", "p"], ["prompt", "--prompt-file", "-"], ["send", "--pane", "p"],
   ["send", "--pane", "p", "--text", "x", "--text-file", "-"], ["send", "--pane", "p", "--key", "ctrl+c"],
@@ -213,4 +213,22 @@ test("[REQ-416] TEST-2810 only a non-empty shell foreground is ready and pattern
   expect(re.test("before " + patterns[0] + " after")).toBe(true);
   expect(re.test("Worktree removed")).toBe(true);
   expect(new RegExp(alternationRegex(["a.b"])).test("axb")).toBe(false);
+});
+
+test("[REQ-1010] a wait past 110 seconds parses without an argument error", () => {
+  expect(parseChildPaneArgs(["wait", "--pane", "p", "--timeout-ms", "600000"])).toMatchObject({ ok: true });
+});
+
+for (const oldStillLive of [false, true]) test("[REQ-1007] a live terminal is reconciled at its new pane ID; old ID reused=" + oldStillLive, () => {
+  const moved = entry(), lost = entry({ pane: "w1:p3", terminal: "lost", claim: "l-000000000003", name: "lost-child" });
+  const original = file({ children: [moved, lost] });
+  const live = new Map([["w9:p7", moved.terminal]]);
+  if (oldStillLive) live.set(moved.pane, "replacement");
+  const result = reconcile(original, live, original.manager, original.main, original.mainTerminal, 200, "herdr");
+  const updated = { ...moved, pane: "w9:p7" };
+  expect(result.live).toEqual([updated]);
+  expect(result.file.children).toEqual([updated]);
+  expect(result.gone).toEqual([lost]);
+  expect(result.moves).toEqual([{ key: moved.claim, from: moved.pane, to: updated.pane }]);
+  expect(original.children[0]?.pane).toBe("w1:p2");
 });

@@ -7,7 +7,7 @@ Runs ticket work as three levels of Claude Code sessions: triage owns tickets an
 
 | | |
 |---|---|
-| Version | `0.12.0` |
+| Version | `0.13.0` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 1 |
 | Subagents | 0 |
@@ -34,14 +34,14 @@ Prefer to do it by hand? [Installing Magus](../../guides/install.md) has the man
 
 | Command | What it does |
 |---|---|
-| `/orchestrator:start-ticket` | Opens a ticket in its own tmux window or herdr tab and worktree, with a manager session started on it, then sets the ticket in progress. |
+| `/orchestrator:start-ticket` | Opens a ticket in its own tmux window or herdr tab and worktree, with a manager session running its workflow, then sets the ticket in progress. |
 
 ## Skills
 
 | Skill | What it covers |
 |---|---|
-| `orchestrator:child` | Runs this session as a child of a ticket's manager, the bottom of three levels. It does one named part, usually in another repo, asks and reports only to its manager, and leaves closing to i… |
-| `orchestrator:manager` | Runs this session as the manager of one ticket, the middle of three levels. It reads the ticket, starts the matching dev workflow, owns the work to release, and runs child sessions for other… |
+| `orchestrator:child` | Holds the rules of a child session, the bottom of three levels. It does one named part of a ticket, usually in another repo, and asks and reports only to its manager. |
+| `orchestrator:manager` | Holds the rules of a ticket's manager session, the middle of three levels. It owns one ticket from start to release and runs child sessions for other repos. |
 | `orchestrator:triage` | Runs this session as a product's triage, the top of three levels and the only session that starts, files or rescopes tickets. |
 
 ## Hooks

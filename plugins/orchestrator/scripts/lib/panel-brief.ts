@@ -3,6 +3,8 @@
 // UserPromptSubmit reminder while the session's record is blocked, and the hook JSON that
 // carries them. No IO, no clock: `now` and the orch-state path arrive as arguments.
 
+import { basename, dirname } from "node:path";
+import { scriptCommand } from "./command-form.ts";
 import { type OrchestratorRecord, progressOf } from "./state-core.ts";
 
 /** The legend, one line per state the panel can show. */
@@ -87,9 +89,10 @@ function rowState(record: OrchestratorRecord, now: number): string {
   return parts.join(" ");
 }
 
-/** The command that clears the session's blocked mark. */
+/** The command that clears the session's blocked mark. `orchState` is the script's path, `<plugin folder>/scripts/orch-state.ts`. */
 function unblockCommand(orchState: string): string {
-  return `bun --env-file=/dev/null ${JSON.stringify(orchState)} unblock`;
+  const scripts = dirname(orchState);
+  return `${scriptCommand(dirname(scripts), `${basename(scripts)}/${basename(orchState)}`)} unblock`;
 }
 
 /**

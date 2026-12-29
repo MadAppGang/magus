@@ -4,7 +4,7 @@ import schemas from "./testdata/linear-input-schemas.json";
 import { OWN, SUB, OTHER, EXTERNAL, OWN_KEY, SUB_KEY, OTHER_KEY, SERVER, comment } from "./testdata/linear-issues";
 import type { TrackerIds } from "./tracker-ids";
 import {
-  decide, ownTicketOf, isOwn, mcpToolParts, isTrackerTool, isTrackerRead,
+  decide, openerIn, ownTicketOf, isOwn, mcpToolParts, isTrackerTool, isTrackerRead,
   type GuardInput, type OwnTicket, type GuardDecision,
 } from "./guard-core";
 
@@ -37,7 +37,7 @@ describe("child pane guard form and heredoc boundaries", () => {
   for (const command of ["list", "close --pane w1:p2", "layout", "retype --pane w1:p2", "trust --pane w1:p2"])
     test("[REQ-430, REQ-435] TEST-3003 G3 manager may " + command, () => allow(bash(cp + " " + command)));
   test("[REQ-430] TEST-3004 G4 an assignment before the runtime is not the permitted child-pane form", () => {
-    expect(bash("X=1 " + cp + " list")).toEqual({ kind: "deny", reason: "Run child-pane.ts as bun --env-file=/dev/null \"${CLAUDE_PLUGIN_ROOT}/scripts/child-pane.ts\" <command> …, with no assignment in front and no $(…) or backtick." });
+    expect(bash("X=1 " + cp + " list")).toEqual({ kind: "deny", reason: expect.stringContaining("no assignment in front") });
   });
   test("[REQ-430] TEST-3005 G5 command substitution is code, not a pane parameter", () => { deny(bash(cp + ' read --pane "$(cat f)"'), /./); });
   test("[REQ-430] TEST-3006 G6 piping lifecycle output to a shell is refused", () => { deny(bash(cp + " list | sh"), /./); });
@@ -141,7 +141,7 @@ describe("roles and launcher modes [R3.1, R3.3, R3.4; final decisions]", () => {
   ]) {
     test(`[REQ-13, REQ-15, REQ-16] TEST-303 only a manager may inspect a valid child launch via ${command}`, () => {
       deny(bash(command + " " + flags), /triage/);
-      allow(bash(command + " " + flags + " --print-line"));
+      deny(bash(command + " " + flags + " --print-line"), /./);
       allow(bash(command + " " + flags + " --dry-run"));
       for (const suffix of ["", " --print-line", " --dry-run"]) deny(bash(command + " " + flags + suffix, "child"), /manager/);
     });
@@ -165,24 +165,24 @@ describe("roles and launcher modes [R3.1, R3.3, R3.4; final decisions]", () => {
   ]) {
     test(`[REQ-13, REQ-15, REQ-16] TEST-303 refuses invalid mode or flag-as-value ${args}`, () => {
       deny(bash(`bun ${launcher} ${args}`));
-      allow(bash(`bun ${launcher} ${flags} --print-line`));
+      allow(bash(`bun ${launcher} ${flags} --dry-run`));
     });
   }
   for (const runtimeFlags of ["--env-file /dev/null --config /dev/null", "--no-env-file", "run", "--env-file=/dev/null --config=/dev/null"]) {
     test(`[REQ-13, REQ-15, REQ-16] TEST-303 accepts all four documented runtime forms ${runtimeFlags}`, () => {
-      allow(bash(`bun ${runtimeFlags} ${launcher} ${flags} --print-line`));
+      allow(bash(`bun ${runtimeFlags} ${launcher} ${flags} --dry-run`));
       deny(bash(`bun ${runtimeFlags} ${launcher} ${flags}`));
     });
   }
   for (const incomplete of ["--env-file", "--config"]) {
     test(`[REQ-13, REQ-15, REQ-16] TEST-303 rejects a missing runtime value ${incomplete}`, () => {
-      deny(bash(`bun ${launcher} ${flags} --print-line ${incomplete}`));
-      allow(bash(`bun ${incomplete} /dev/null ${launcher} ${flags} --print-line`));
+      deny(bash(`bun ${launcher} ${flags} --dry-run ${incomplete}`));
+      allow(bash(`bun ${incomplete} /dev/null ${launcher} ${flags} --dry-run`));
     });
   }
   test("[REQ-13, REQ-15, REQ-16] TEST-303 env wrapping is no longer a permitted launcher form; mere paths do not execute", () => {
-    deny(bash(`env X=1 bun run ${launcher} ${flags} --print-line`));
-    deny(bash(`env X=1 bun run ${launcher} ${flags} --print-line`, "child"));
+    deny(bash(`env X=1 bun run ${launcher} ${flags} --dry-run`));
+    deny(bash(`env X=1 bun run ${launcher} ${flags} --dry-run`, "child"));
     allow(bash("bun test ./scripts/ticket-window.spec.ts"));
     allow(bash("grep foo ticket-window.ts"));
   });
@@ -318,8 +318,8 @@ describe("whole-call code and strict mentions [R3.3; final review decisions]", (
     for (const flag of ["-e", "-eCODE", "--eval=CODE", "-pCODE", "--print", "--print=CODE", "--preload=hook", "--preload hook", "-rhook", "--require=hook", "--import=hook", "--loader=hook"]) {
       test(`[REQ-13, REQ-15, REQ-16] TEST-308 refuses ${runtime} ${flag} even beside a read or a mentioned launcher`, () => {
         deny(bash(`${runtime} ${flag} 'gh issue create'`));
-        deny(bash(`${runtime} ${flag} hook ${launcher} ${flags} --print-line`));
-        allow(bash(`bun --no-env-file ${launcher} ${flags} --print-line`));
+        deny(bash(`${runtime} ${flag} hook ${launcher} ${flags} --dry-run`));
+        allow(bash(`bun --no-env-file ${launcher} ${flags} --dry-run`));
       });
     }
   }
@@ -784,4 +784,91 @@ test("[REQ-927] GitHub-only scope text omits Linear sub-issues", () => {
 
   expect(reason).toContain("state and assignee");
   expect(reason).not.toContain("Linear sub-issues");
+});
+
+test("[REQ-1059] refuses raw mux openers in manager and child sessions but allows triage", () => {
+  const commands = [
+    ...["new-window", "neww", "split-window", "splitw", "new-session", "new",
+      "break-pane", "breakp", "join-pane", "joinp", "move-pane", "movep"].map(op => "tmux " + op),
+    ...["tab create", "pane split", "pane move", "agent start", "workspace create"].map(op => "herdr " + op),
+  ];
+  for (const command of commands) {
+    expect(openerIn(command, null)).toBe(command);
+    for (const role of ["manager", "child"] as const) {
+      expect(deny(bash(command, role, null), /^Refused: /).startsWith("Refused: " + command + ". ")).toBe(true);
+    }
+    allow(bash(command, "triage"));
+  }
+  expect(openerIn("printf ready; /usr/bin/tmux neww; herdr tab create", null)).toBe("tmux neww");
+});
+
+test("[REQ-1059] distinguishes the active or default server from a literal private server", () => {
+  const socket = "/tmp/example-tmux/custom";
+  const decideOnSocket = (command: string) => decide({
+    role: "manager", own: null, toolName: "Bash", toolInput: { command }, ownTmuxSocket: socket,
+  });
+  for (const [blocked, allowed, opener] of [
+    ["tmux -L default neww", "tmux -L test neww", "tmux neww"],
+    ["tmux -L custom splitw", "tmux -L other splitw", "tmux splitw"],
+    ["tmux -S " + socket + " new-window", "tmux -S /tmp/example-tmux/other new-window", "tmux new-window"],
+    ["tmux -S /tmp/tmux-42/default new", "tmux -S /tmp/tmux-42/private new", "tmux new"],
+    ["herdr --session default pane split", "herdr --session isolated pane split", "herdr pane split"],
+    ['tmux -L "$SERVER" neww', "tmux -L test neww", "tmux neww"],
+    ['herdr --session "$SERVER" tab create', "herdr --session test tab create", "herdr tab create"],
+    ["herdr --machine dev --remote host --remote-keybindings emacs tab create", "herdr tab list", "herdr tab create"],
+  ]) {
+    expect(openerIn(blocked!, socket)).toBe(opener!);
+    expect(deny(decideOnSocket(blocked!), /^Refused: /).startsWith("Refused: " + opener + ". ")).toBe(true);
+    expect(openerIn(allowed!, socket)).toBeNull();
+    allow(decideOnSocket(allowed!));
+  }
+});
+
+test("[REQ-1059] only the command word counts; mentions and a data heredoc are allowed", () => {
+  for (const text of [
+    'rg "tmux new-window" docs', 'git commit -m "herdr tab create"', "echo tmux split-window",
+    "cat <<'DATA'\nherdr tab create\ntmux neww\nDATA",
+  ]) {
+    expect(openerIn(text, null)).toBeNull();
+    allow(bash(text));
+  }
+  expect(openerIn("cat <<'DATA'\ntmux neww\nDATA\nherdr pane split", null)).toBe("herdr pane split");
+});
+
+test("[REQ-1083] an escaped quote keeps substitution syntax literal until the ANSI-C string ends", () => {
+  const comment = "gh issue comment 7 -R example/product --body $'it\\'s $(literal)'";
+  expect(openerIn(comment, null)).toBeNull();
+  allow(bash(comment));
+
+  const withSubstitution = comment + " $(tmux neww)";
+  expect(openerIn(withSubstitution, null)).toBe("tmux neww");
+  deny(bash(withSubstitution), /^Refused: tmux neww\./);
+});
+
+test("[REQ-1060] accepts the current documented manager dry-run but refuses print-line", () => {
+  const command = 'bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/ticket-window.ts" ' + flags;
+  allow(bash(command + " --dry-run"));
+  deny(bash(command + " --print-line"), /./);
+});
+
+test("[REQ-1059] shell wrappers, substitutions and tmux subcommands do not hide an opener", () => {
+  for (const command of [
+    "printf %s $(tmux neww)", "printf %s `tmux neww`", "diff <(tmux neww) data",
+    "if tmux neww; then true; fi", "if true; then tmux neww; fi", "while true; do tmux neww; done",
+    "{ tmux neww; }", "! tmux neww", "time tmux neww", "timeout 5 tmux neww",
+    "nohup tmux neww", "env A=b tmux neww", "nice -n 5 tmux neww", "caffeinate -i tmux neww",
+    "function f { tmux neww; }", "tmux list-panes \\; neww", "tmux list-panes ';' neww",
+    "tmux split", "tmux new-w", "tmux new-s", "tmux new-pane", "tmux newp",
+    "herdr worktree create", "herdr worktree open", '"$HERDR_BIN_PATH" tab create',
+    '"${HERDR_BIN_PATH:-herdr}" pane split', "printf %s $'it\\'s'; tmux neww",
+  ]) {
+    expect(openerIn(command, null)).not.toBeNull();
+    expect(deny(bash(command), /^Refused: /).endsWith(
+      "or a private server with its name written out, not in a variable (tmux -L <name>, herdr --session <name>).",
+    )).toBe(true);
+  }
+  for (const command of ["tmux ne", "tmux new-", 'bash -c "tmux neww"', "true # tmux neww"]) {
+    expect(openerIn(command, null)).toBeNull();
+    allow(bash(command));
+  }
 });

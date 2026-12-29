@@ -4,6 +4,55 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [orchestrator 0.13.0] - 2026-12-29
+
+### Fixed
+
+- **A manager opens in your current workspace, and a child in its manager's tab.** The plugin
+  now asks tmux or herdr which pane the session really runs in. Before, it trusted ids that go
+  stale when a pane moves, and used whichever herdr workspace had the focus. When the place
+  cannot be proven, the start is refused with exit 11 and nothing opens.
+- **Prompts are typed in tmux again.** On macOS a current Claude Code runs under the process
+  name `claude`, which the plugin did not recognise, so a ticket's window opened and its prompt
+  was never typed.
+- **A delivered prompt is no longer reported as failed.** The child's own transcript now shows
+  whether the prompt was taken. The screen is only the second proof.
+- **A prompt is never sent together with text a person left in the input box,** and never
+  typed twice because the screen showed no input box. The command exits 8 and says whether text
+  is left there.
+- **A child opens in a repository that has no magus plugins.** The orchestrator plugin and
+  everything it depends on are loaded for each session it starts.
+- **Hooks no longer hold up a session when herdr is slow.** Each has its own time limit.
+- **A slow shell gets 45 s to start,** where a busy machine used to fail the start after 15 s.
+
+### Changed
+
+- **Managers and children start in their workflow.** The first prompt must be `/dev:dev`,
+  `/dev:fix` or `/dev:debug`; `--management-only` is for a session that manages and builds
+  nothing. The role's rules come with the start and stay after a compaction.
+- **Managers and children can no longer open panes past the plugin.** Commands such as
+  `tmux split-window` and `herdr tab create` are refused, because the panes they open are
+  recorded nowhere. A private server (`tmux -L`, `herdr --session`) is still allowed.
+- **Triage in plain tmux with herdr stored as the choice is refused.** It used to open in the
+  focused herdr workspace. The message gives the command that changes the setting.
+- **`child-pane wait` waits at most 110 s in one call** and says when it is still waiting.
+
+### Added
+
+- **A child that sits in another tab comes back** when its manager runs `child-pane layout`.
+- **`child-pane list` shows each child's workflow and its current step.**
+- **`orch-state title "<words>"` names the tab or window** after the ticket and those words.
+- **`--ticket-text-file` gives a manager its ticket's text** when it cannot reach the tracker.
+
+### Known limits
+
+- A plugin folder whose path has a space, or a character other than letters, digits and
+  `_ . / @ + = : , -`, cannot start a ticket.
+- On a very busy machine a command can exit 10, "place not readable", when tmux or herdr
+  answers too late. Nothing is opened or typed then, and the same command can run again.
+
+---
+
 ## [writing 1.2.0] - 2026-12-29
 
 ### Added

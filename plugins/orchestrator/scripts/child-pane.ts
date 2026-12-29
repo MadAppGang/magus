@@ -4,42 +4,61 @@
 // its tab. Laid out as main-columns in both: the manager full height on the
 // left, the children in columns of two.
 //
-// Usage: bun child-pane.ts <command> …
+// Usage: child-pane.ts <command> …
 //
 //   open --name <slug> --colour <c> [--dir <main checkout>] [--ticket <id>] [--ticket-url <url>]
 //        [--model M] [--effort E] [--launch <cmd>] [--past-limit] [--no-wait]
 //   wait --pane <p> [--until up|detected|idle|working|blocked|done | --pattern <text> …] [--timeout-ms N]
-//   prompt --pane <p> --prompt-file <path|->
+//   prompt --pane <p> --prompt-file <path|-> [--management-only]
 //   send --pane <p> [--text <t> | --text-file <path|->] [--key <name>]
 //   trust --pane <p>                     type a plain `claude`, to accept the trust dialog
 //   retype --pane <p>                    type the child's launch line again
 //   read --pane <p> [--lines N]          print the screen as text
-//   list                                 the children and their agent states
+//   list                                 the children, their agent states, the workflow each runs and its step in progress
 //   close --pane <p> [--force]
-//   layout                               re-apply the layout now
+//   layout                               bring children in another tab back, and re-apply the layout
 //
-// `open`, `close` and `layout` are the only commands that write the registry
-// (<state dir>/panes/<manager key>.json), and they do every read and write
-// under a per-manager lock. `open` and `retype` also take the launcher's lock
+// `open`, `close` and `layout` write the registry (<state dir>/panes/<manager
+// key>.json) and do every read and write of it under a per-manager lock.
+// `prompt` takes that lock only to note that the first prompt was sent, and the
+// other commands write nothing there. `open` and `retype` also take the launcher's lock
 // on the checkout, first and outside the manager lock, handed to a detached
 // process until Claude Code is up. Only the live owner of a manager record may
 // run this, inside tmux or herdr.
 //
-// An entry counts only while the multiplexer lists its pane with the witness
-// it had when it was opened (herdr's terminal id; tmux `<pane_id>:<pane_pid>`),
-// and that witness is read again right before every input, because both
-// address input by pane id alone and a server restart reuses ids.
+// This session's own pane is the one that runs it now (lib/mux/place.ts), not
+// the one its variables name. When it moved, every command first writes the new
+// place into this session's record.
+//
+// An entry counts while any live pane has the witness it had when it was opened
+// (herdr's terminal id; tmux `<pane_id>:<pane_pid>`). A child whose pane id
+// changed keeps its entry: `open`, `close` and `layout` write the new id into the
+// registry and the child's record, the other commands use it without writing,
+// and the old id on a command line means the moved child while the registry
+// still lists it. The witness is read again right before every input, because
+// both multiplexers address input by pane id alone and a server restart reuses
+// ids.
 //
 // Under tmux, the agent in a pane is Claude Code in the foreground with a
 // session file tied to the pane by process; until that file exists, the agent
 // reads as `starting`, which no wait target but the pane itself reaches.
 //
+// The first prompt a child gets starts its workflow (/dev:dev, /dev:fix or
+// /dev:debug), or the call says --management-only. It is given the sentence that
+// names this manager as the one who answers questions, and /dev:dev its depth
+// and automation when it names none. Later prompts are typed as they are.
+//
 // `prompt` types a prompt of up to 600 characters as it is. A longer one is
 // written, once, to a file of its own, <state dir>/prompts/<child name>.<epoch
-// ms>.brief.txt (named in the answer as "brief"), and only its head, the text
-// before its first " — ", is typed with the brief's path: Claude Code takes long
-// typed input as a paste and runs no slash command from it. A later delivery
-// never replaces a brief the child has not read yet. `send --text` and
+// ms>.brief.txt (named in the answer as "brief"), because Claude Code takes long
+// typed input as a paste and runs no slash command from it. What is typed then
+// is one line that names the file; for a first prompt, and for one that starts
+// with "/", that line is the prompt's head, the text before its first " — ",
+// with the brief's path. A later delivery never replaces a brief the child has
+// not read yet.
+//
+// A prompt file under <state dir>/prompts is deleted once Enter was sent (exits
+// 0 and 18), and kept after exit 8, which names it as "promptFile". `send --text` and
 // `--text-file` refuse text over 600 characters, typing nothing and writing no
 // brief: they are for keys and short answers.
 //
@@ -54,12 +73,14 @@
 //   0   done (for open and close, also when the layout was refused or failed with nothing stranded)
 //   1   bad input, a multiplexer error, the registry could not be read or written, a shell never ready,
 //       a claim expired, a registry of the other multiplexer, `wait --until done` under tmux,
-//       prompt: a prompt over 600 characters with no "<command> — " head, or a head too long to type;
+//       prompt: a first prompt with no workflow and no --management-only; a first or a slash prompt over
+//       600 characters with no "<command> — " head, or a head too long to type;
 //       send: text over 600 characters ("nothing was typed").
 //       A prompt error that says "nothing was typed" left the pane untouched; any other may follow typing
 //   2   open: the checkout is off its default branch
 //   3   open: the worktree exists, or a live child already has that name
-//   4   wait, prompt: timeout. wait --until up: status "unbound" when Claude Code is up but has not
+//   4   wait, prompt: timeout; prompt: nothing was typed. wait: "stillWaiting": true and "waitedMs"; run it again to wait on. A
+//       longer --timeout-ms than 110000 is cut to that. wait --until up: status "unbound" when Claude Code is up but has not
 //       bound the claim, with "bind": { claimFile, claimAgeMs, record, attempt } and an error that
 //       says the same: the session-record hook's reason from its attempt breadcrumb, or that the
 //       hook has not run for the claim; after BIND_SUSPECT_MS without a breadcrumb the error names
@@ -67,10 +88,15 @@
 //   5   the pane is gone, or its witness changed; no further input was sent
 //   6   a lock stayed busy for 120 s (status "checkout-busy" for the checkout's); nothing was created
 //   7   wait --until up, prompt: the checkout is untrusted
-//   8   prompt: not sent
+//   8   prompt, and send of a text with --key enter to an agent that is neither starting nor blocked:
+//       the input box did not hold the whole line and nothing beside it, so Enter was not sent. A
+//       beginning of the line, at least 40 characters and alone in the box, is cleared, and no other
+//       text. "inInput" false: the box is empty, and the same command may run once more; true: text is
+//       left in it, somebody else's, this line behind it, or a part of this line; null: the box could
+//       not be read. After true or null press no key and type nothing
 //   9   not a manager, or not the record's live owner
 //   10  this session runs in neither tmux nor herdr, its own pane is unknown, or a
-//       forced ORCHESTRATOR_MULTIPLEXER names the outer multiplexer
+//       forced ORCHESTRATOR_MULTIPLEXER names a pane not proven to be this session's own
 //   11  not a child pane of this manager
 //   12  open: 10 children are open and --past-limit was not given
 //   13  the pane's state does not allow it; "status" says which (prompt's "unbound" carries the same
@@ -79,17 +105,22 @@
 //   15  layout: refused for panes the orchestrator did not open
 //   16  prompt: another delivery for that pane is running (outcome "duplicate"); nothing was typed
 //   17  prompt: the delivery was stopped by --cancel-deliver (outcome "cancelled"); nothing was typed
+//   18  prompt: Enter was sent, and neither the child's transcript nor its screen shows the prompt
+//       (outcome "unconfirmed"), or the delivery was stopped at its time limit after it had begun to
+//       type; never send it again, read the pane
 
 import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { type Multiplexer, NOT_IN_A_MULTIPLEXER, resolveHerdrBin } from "../hooks/lib/mux-core.ts";
-import { MAX_ENDED, type ChildPaneCommand, type Occupant, type PaneEntry, type PanesFile, type UnboundClock, BIND_SUSPECT_MS, BRIEF_ATTEMPTS, INLINE_PROMPT_LIMIT, childRunDir, tickUnbound, briefPathFor, claimBriefPath, familyOf, inlinePrompt, occupantOf, parseChildPaneArgs, parsePanesFile, reconcile, serializePanesFile } from "./lib/child-pane-core.ts";
-import { herdrRunner } from "./lib/herdr-cli.ts";
-import { type AgentSeen, type Family, type LayoutOutcome, type PaneIO, paneIO } from "./lib/mux/io.ts";
-import { sessionMuxNow } from "./lib/mux/session.ts";
+import { type Multiplexer, resolveHerdrBin } from "../hooks/lib/mux-core.ts";
+import { callerPath } from "./lib/caller-cwd.ts";
+import { MAX_ENDED, type ChildMove, type ChildPaneCommand, type Occupant, type PaneEntry, type PanesFile, type UnboundClock, BIND_SUSPECT_MS, BRIEF_ATTEMPTS, INLINE_PROMPT_LIMIT, childRunDir, tickUnbound, briefPathFor, claimBriefPath, familyOf, inlinePrompt, occupantOf, parseChildPaneArgs, parsePanesFile, reconcile, serializePanesFile } from "./lib/child-pane-core.ts";
+import { type HerdrRunner, failureDetail, herdrRunner } from "./lib/herdr-cli.ts";
+import { type AgentSeen, type Family, type LayoutOutcome, type PaneIO, leftInInput, paneIO } from "./lib/mux/io.ts";
+import { callerPlace, placeDeps } from "./lib/mux/place.ts";
 import type { LivePanes } from "./lib/pane-layout.ts";
-import { type ReadyState, type RestSample, readinessStep } from "./lib/deliver-core.ts";
+import { followMove } from "./lib/place-record.ts";
+import { type ReadyState, type RestSample, deliveryPaths, inputHolds, parseDeliveryState, readinessStep, stoppedStage } from "./lib/deliver-core.ts";
 import {
   type StoreContext,
   aliasKey,
@@ -99,15 +130,21 @@ import {
   handLockTo,
   identityPath,
   incarnationLive,
+  moveRecord,
   ownPid,
   panesLock,
   readClaimAttempt,
   readIdentity,
+  readProgress,
+  safeCwd,
   tryLock,
+  updateJson,
   writableKey,
   writeAtomic,
 } from "./lib/record-store.ts";
-import { lockPathFor, mainCheckoutFromCommonDir, promptStillInInput, screenShowsTrustError, stateDir } from "./lib/window.ts";
+import { markTranscript, workflowSeen } from "./lib/transcript.ts";
+import { lockPathFor, mainCheckoutFromCommonDir, screenShowsTrustError, stateDir } from "./lib/window.ts";
+import { type Workflow, checkPrompt, laterBrief, withDefaults } from "./lib/workflow-prompt.ts";
 
 const EXIT_ERROR = 1;
 const EXIT_NAME_TAKEN = 3;
@@ -115,6 +152,7 @@ const EXIT_TIMEOUT = 4;
 const EXIT_GONE = 5;
 const EXIT_LOCK_BUSY = 6;
 const EXIT_UNTRUSTED = 7;
+const EXIT_NOT_SENT = 8;
 const EXIT_NOT_MANAGER = 9;
 const EXIT_NO_PANE = 10;
 const EXIT_NOT_CHILD = 11;
@@ -124,24 +162,44 @@ const EXIT_STRANDED = 14;
 const EXIT_REFUSED = 15;
 const EXIT_DUPLICATE = 16;
 const EXIT_CANCELLED = 17;
+const EXIT_UNCONFIRMED = 18;
 
 const CHILD_LIMIT = 10;
 const LOCK_WAIT_MS = 120_000;
 const LOCK_POLL_MS = 250;
 const PRINT_LINE_TIMEOUT_MS = 60_000;
-const SHELL_READY_MS = 15_000;
+/** How long a new pane's shell may take to draw its prompt; on a loaded machine that is well over 15 s. */
+const SHELL_READY_MS = 45_000;
+/** How long `retype` waits for the shell to be back after Claude Code was told to quit. */
+const SHELL_BACK_MS = 15_000;
 const SHELL_STABLE_MS = 700;
 const SHELL_POLL_MS = 250;
 const SHELL_SETTLE_MS = 1_500;
 const BIND_WAIT_MS = 60_000;
 const WORKING_WAIT_MS = 60_000;
 const REST_POLL_MS = 500;
-const DELIVER_TIMEOUT_MS = 240_000;
+/**
+ * Longer than the longest run of a delivery: at rest 30 s, the record 20 s, two
+ * copies of 110 s each (rest, pane check, sends, screen), and 170 s from the
+ * first Enter to the last look at the screen, with room for slow calls.
+ */
+const DELIVER_TIMEOUT_MS = 480_000;
 const SEND_PAUSE_MS = 2_000;
 const FAILURES_TO_GIVE_UP = 3;
 const SCREEN_LINES = 200;
+/** How long finding this session's pane may take. */
+const PLACE_BUDGET_MS = 5_000;
+/** How long a moved child's new place waits for the lock of its record. */
+const MOVE_LOCK_WAIT_MS = 1_000;
+/**
+ * How long the note of a first prompt waits for the registry: longer than `open`
+ * waits for a slow shell, and short enough that one full wait for the child
+ * (60 s), the longest delivery and this note end within the 600 s of a Bash call.
+ */
+const PROMPTED_LOCK_WAIT_MS = 50_000;
 
 const LAUNCHER = join(import.meta.dir, "ticket-window.ts");
+const PLUGIN_ROOT = join(import.meta.dir, "..");
 
 /** What a command answers with. `text` replaces the JSON on stdout. */
 interface Outcome {
@@ -213,6 +271,8 @@ interface Manager {
 interface Session extends Manager {
   mux: Multiplexer;
   io: PaneIO;
+  /** The same herdr `io` talks to; asked directly for what PaneIO has no word for. */
+  herdr: HerdrRunner;
   /** This session's own pane. */
   main: string;
 }
@@ -234,29 +294,34 @@ function authorise(): Manager {
   return { ctx, home, key: owned.key };
 }
 
+/** A path argument as the caller wrote it, made absolute. */
+function pathArg(path: string): string {
+  return callerPath(path, process.env, safeCwd(process.env, "/"), PLUGIN_ROOT);
+}
+
+/** Runs a spawned script in the caller's folder. PWD goes with it: that is where the script reads the folder from. */
+function inCallerFolder(): { cwd: string; env: NodeJS.ProcessEnv } {
+  const cwd = safeCwd(process.env, process.env.HOME || homedir());
+  return { cwd, env: { ...process.env, PWD: cwd } };
+}
+
 /**
- * The session's multiplexer and its own pane. A force that names the outer of
- * two nested multiplexers is refused here, before any pane call: the pane it
- * would name hosts the inner multiplexer, not this session.
+ * The session's multiplexer and its own pane, from where it runs now. A forced
+ * multiplexer whose pane is not proven to be this session's own is refused: it
+ * may be the outer of two, and its pane then hosts the inner one. A pane that moved
+ * is written into this session's record here, before any lock is taken.
  */
 function locate(m: Manager): Session {
+  const place = callerPlace(process.env, placeDeps(process.env, { home: m.home, budgetMs: PLACE_BUDGET_MS }));
+  if (!place.ok) throw new CliExit(EXIT_NO_PANE, `${NO_MUX_LEAD}; ${place.reason === "none" ? "this session is in neither" : place.error}`);
+  if (place.via === "variable") {
+    // A forced tmux also ends here when herdr could not be read, so whether herdr sits between is not known.
+    const retry = place.mux === "tmux" ? ", or try again if herdr was not answering" : "";
+    throw new CliExit(EXIT_NO_PANE, `ORCHESTRATOR_MULTIPLEXER=${place.mux} is set, but ${place.mux} pane ${place.pane} is not proven to be this session's own; unset ORCHESTRATOR_MULTIPLEXER${retry}`);
+  }
+  followMove(m.ctx, m.key, place, warn);
   const herdr = herdrRunner(resolveHerdrBin(process.env, m.home) ?? "herdr");
-  const session = sessionMuxNow(process.env, { run: herdr, home: m.home, stateDir: m.ctx.stateDir });
-  if (!session.ok) {
-    throw new CliExit(EXIT_NO_PANE, `${NO_MUX_LEAD}; ${session.error === NOT_IN_A_MULTIPLEXER ? "this session is in neither" : session.error}`);
-  }
-  const outer = session.source === "forced" && ((session.mux === "tmux" && session.nesting === "herdr-in-tmux") || (session.mux === "herdr" && session.nesting === "tmux-in-herdr"));
-  if (outer) {
-    const other = session.mux === "tmux" ? "herdr" : "tmux";
-    throw new CliExit(EXIT_NO_PANE, `ORCHESTRATOR_MULTIPLEXER=${session.mux} names the outer multiplexer here; its pane holds ${other}, not this session`);
-  }
-  const io = paneIO(session.mux, { herdr, home: m.home });
-  const main = io.ownPane(process.env);
-  if (main === null) {
-    const variable = session.mux === "tmux" ? "TMUX_PANE" : "HERDR_PANE_ID";
-    throw new CliExit(EXIT_NO_PANE, `this session's ${session.mux} pane is unknown (${variable} is unset or names no pane); children cannot open beside it`);
-  }
-  return { ...m, mux: session.mux, io, main };
+  return { ...m, mux: place.mux, io: paneIO(place.mux, { herdr, home: m.home }), herdr, main: place.pane };
 }
 
 function takeManagerLock(s: Session): void {
@@ -271,6 +336,8 @@ interface PaneState {
   file: PanesFile;
   children: PaneEntry[];
   gone: PaneEntry[];
+  /** The children whose pane id is not the one the file on disk has. */
+  moves: ChildMove[];
 }
 
 function panesPath(s: Session): string {
@@ -298,8 +365,8 @@ function readPaneState(s: Session): PaneState {
   if (!listed.ok) throw new CliExit(EXIT_ERROR, `${listed.error}; nothing was changed`);
   const mainWitness = listed.panes.get(s.main);
   if (mainWitness === undefined) throw new CliExit(EXIT_ERROR, `this session's ${s.mux} pane ${s.main} is not live`);
-  const { file, live, gone } = reconcile(parsed, listed.panes, s.key, s.main, mainWitness, Date.now(), s.mux);
-  return { live: listed.panes, file, children: live, gone };
+  const { file, live, gone, moves } = reconcile(parsed, listed.panes, s.key, s.main, mainWitness, Date.now(), s.mux);
+  return { live: listed.panes, file, children: live, gone, moves };
 }
 
 function writeRegistry(s: Session, file: PanesFile): void {
@@ -310,8 +377,35 @@ function writeRegistry(s: Session, file: PanesFile): void {
   }
 }
 
-function requireChild(state: PaneState, pane: string): PaneEntry {
-  const entry = state.children.find((child) => child.pane === pane);
+/**
+ * Writes the pane each moved child is in now into the child's own record, with
+ * the tab and workspace herdr gives for it. The caller holds the registry's
+ * lock and has written the registry. A record that cannot be written is left to
+ * the child's own next command.
+ */
+function recordMoves(s: Session, moves: readonly ChildMove[]): void {
+  if (moves.length === 0) return;
+  const deps = placeDeps(process.env, { home: s.home, budgetMs: PLACE_BUDGET_MS });
+  for (const { key, to } of moves) {
+    const identity = readIdentity(s.ctx, key);
+    if (identity === null) continue;
+    const row = deps.herdrPane(to);
+    if (row === "absent" || "error" in row) {
+      warn(`the new place of ${identity.name ?? key} is not in its record yet: ${row === "absent" ? `${to} is gone` : row.error}`);
+      continue;
+    }
+    try {
+      moveRecord(s.ctx, { key, to: { herdr: { pane: row.pane, tab: row.tab, workspace: row.workspace }, mux: identity.mux }, now: Date.now(), waitMs: MOVE_LOCK_WAIT_MS });
+    } catch (err) {
+      warn(`the new place of ${identity.name ?? key} is not in its record yet: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+}
+
+function requireChild(state: PaneState, named: string): PaneEntry {
+  const live = state.children.find((child) => child.pane === named);
+  const pane = live === undefined ? (state.moves.find((move) => move.from === named)?.to ?? named) : named;
+  const entry = live ?? state.children.find((child) => child.pane === pane);
   if (entry !== undefined) return entry;
   const ended = state.file.ended.findLast((e) => e.pane === pane);
   if (ended !== undefined) throw new CliExit(EXIT_GONE, `${pane} is gone (${ended.name}, ${ended.how})`, { pane });
@@ -517,6 +611,7 @@ function deliverArgv(s: Session, entry: PaneEntry, prompt: string, lock?: string
   return [
     process.execPath,
     "--env-file=/dev/null",
+    "--config=/dev/null",
     LAUNCHER,
     "--deliver-to",
     entry.pane,
@@ -525,6 +620,8 @@ function deliverArgv(s: Session, entry: PaneEntry, prompt: string, lock?: string
     "--prompt",
     prompt,
     ...(lock === undefined ? [] : ["--lock", lock]),
+    "--claim",
+    entry.claim,
     "--trust-after",
     entry.claim,
     "--expect-witness",
@@ -535,7 +632,7 @@ function deliverArgv(s: Session, entry: PaneEntry, prompt: string, lock?: string
 
 /** Hands the checkout lock to a detached process that holds it until Claude Code is up in the pane. */
 function handOverCheckoutLock(s: Session, lock: string, entry: PaneEntry): void {
-  const holder = Bun.spawn(deliverArgv(s, entry, "", lock), { stdio: ["ignore", "ignore", "ignore"], detached: true });
+  const holder = Bun.spawn(deliverArgv(s, entry, "", lock), { ...inCallerFolder(), stdio: ["ignore", "ignore", "ignore"], detached: true });
   holder.unref();
   handLockTo(lock, holder.pid, entry.name);
   heldLocks.delete(lock);
@@ -550,7 +647,7 @@ function runStoredLine(s: Session, entry: PaneEntry): { ok: boolean; why: string
 // --- open ---------------------------------------------------------------------------------
 
 function mainCheckoutOf(dirArg: string | undefined): string {
-  const base = dirArg === undefined ? process.cwd() : resolve(dirArg);
+  const base = pathArg(dirArg ?? ".");
   let stdout: string;
   try {
     const p = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: base, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
@@ -580,14 +677,14 @@ function printLine(cmd: Extract<ChildPaneCommand, { cmd: "open" }>): PrintedLine
     cmd.name,
     "--colour",
     cmd.colour,
-    ...flag("--dir", cmd.dir),
+    ...flag("--dir", cmd.dir === undefined ? undefined : pathArg(cmd.dir)),
     ...flag("--ticket", cmd.ticket),
     ...flag("--ticket-url", cmd.ticketUrl),
     ...flag("--model", cmd.model),
     ...flag("--effort", cmd.effort),
     ...flag("--launch", cmd.launch),
   ];
-  const p = Bun.spawnSync([process.execPath, "--env-file=/dev/null", LAUNCHER, ...argv], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: PRINT_LINE_TIMEOUT_MS });
+  const p = Bun.spawnSync([process.execPath, "--env-file=/dev/null", "--config=/dev/null", LAUNCHER, ...argv], { ...inCallerFolder(), stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: PRINT_LINE_TIMEOUT_MS });
   if (p.exitedDueToTimeout === true) throw new CliExit(EXIT_ERROR, `ticket-window.ts --print-line did not answer within ${PRINT_LINE_TIMEOUT_MS} ms`);
   if (p.exitCode !== 0) throw new CliExit(p.exitCode ?? EXIT_ERROR, p.stderr.toString().trim().replace(/^ticket-window: /, ""));
   let printed: Partial<PrintedLine> | null = null;
@@ -627,7 +724,7 @@ function open(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "open" }>): Outc
   if (!split.ok) throw new CliExit(EXIT_ERROR, split.error);
   const { pane, witness } = split;
 
-  const entry: PaneEntry = { pane, terminal: witness, name: cmd.name, claim: printed.claim, dir: printed.dir, line: printed.line, openedAt: Date.now() };
+  const entry: PaneEntry = { pane, terminal: witness, name: cmd.name, claim: printed.claim, dir: printed.dir, line: printed.line, openedAt: Date.now(), promptedAt: null };
   const children = [...state.children, entry];
   try {
     writeRegistry(s, { ...state.file, children });
@@ -635,6 +732,7 @@ function open(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "open" }>): Outc
     s.io.close(pane);
     throw err;
   }
+  recordMoves(s, state.moves);
   const layout = layOut(s, [...family.members, pane], family.slots);
 
   let code = 0;
@@ -691,7 +789,7 @@ function open(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "open" }>): Outc
 // --- wait ---------------------------------------------------------------------------------
 
 function timedOut(pane: string, label: Record<string, unknown>, started: number): Outcome {
-  return { code: EXIT_TIMEOUT, view: { error: `${pane} did not get there in time`, pane, ...label, reached: false, status: null, waitedMs: Date.now() - started } };
+  return { code: EXIT_TIMEOUT, view: { error: `${pane} did not get there in time`, pane, ...label, reached: false, stillWaiting: true, status: null, waitedMs: Date.now() - started } };
 }
 
 function waitForAgent(s: Session, entry: PaneEntry, until: "up" | "detected", timeoutMs: number): Outcome {
@@ -808,7 +906,7 @@ function readPrompt(s: Session, source: string): { text: string; owned: string |
   if (source === "-") {
     raw = readStdin();
   } else {
-    const path = resolve(source);
+    const path = pathArg(source);
     const prompts = canonical(join(s.ctx.stateDir, "prompts"));
     const underPrompts = `${canonical(dirname(path))}/`.startsWith(`${prompts}/`);
     if (!underPrompts && insideWorkTree(dirname(path))) {
@@ -887,9 +985,10 @@ const DELIVERY_OUTCOMES: Readonly<Record<number, string>> = {
   8: "not-sent",
   9: "duplicate",
   10: "cancelled",
+  18: "unconfirmed",
 };
 /** This command's own exit for a delivery outcome: the delivery's 9 and 10 mean something else here. */
-const EXIT_OF_OUTCOME: Readonly<Record<string, number>> = { duplicate: EXIT_DUPLICATE, cancelled: EXIT_CANCELLED };
+const EXIT_OF_OUTCOME: Readonly<Record<string, number>> = { duplicate: EXIT_DUPLICATE, cancelled: EXIT_CANCELLED, unconfirmed: EXIT_UNCONFIRMED };
 
 /** Writes `text` to `path` only when nothing is there yet; false when the name is taken. */
 function createOnce(path: string, text: string): boolean {
@@ -929,9 +1028,21 @@ function beforeTyping<T>(step: () => T): T {
 function preparePrompt(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "prompt" }>): { entry: PaneEntry; typed: string; owned: string | null; briefPath: string | null } {
   const { entry } = readChild(s, cmd.pane);
   const { pane } = entry;
-  const { text, owned } = readPrompt(s, cmd.promptFile);
+  const { text: given, owned } = readPrompt(s, cmd.promptFile);
+  const first = entry.promptedAt === null;
+  let text = given;
+  if (first) {
+    const allowed = checkPrompt(given, cmd.managementOnly === true);
+    if (!allowed.ok) throw new CliExit(EXIT_ERROR, allowed.error, { pane });
+    text = withDefaults(given, readIdentity(s.ctx, s.key)?.name ?? process.env.CLAUDE_CODE_SESSION_ID?.trim() ?? "");
+  }
+  // Which line is typed for the brief at `path`, and what goes into that file.
+  const lineFor = (path: string): ReturnType<typeof inlinePrompt> => {
+    const later = first ? null : laterBrief(text, path);
+    return later === null ? inlinePrompt(text, path) : { ok: true, line: later.typed, brief: later.file };
+  };
   // Checked against the longest name this delivery can get, so the line still fits once the file is claimed.
-  const checked = inlinePrompt(text, briefPathFor(s.ctx.stateDir, entry.name, Date.now(), BRIEF_ATTEMPTS));
+  const checked = lineFor(briefPathFor(s.ctx.stateDir, entry.name, Date.now(), BRIEF_ATTEMPTS));
   if (!checked.ok) throw new CliExit(EXIT_ERROR, checked.error, { pane });
   awaitRest(s, entry);
 
@@ -947,11 +1058,44 @@ function preparePrompt(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "prompt
       throw new CliExit(EXIT_ERROR, `could not write a brief for ${entry.name}: ${String(err)}`, { pane });
     }
     if (briefPath === null) throw new CliExit(EXIT_ERROR, `every brief name for ${entry.name} was taken`, { pane });
-    const inline = inlinePrompt(text, briefPath);
+    const inline = lineFor(briefPath);
     if (!inline.ok) throw new CliExit(EXIT_ERROR, inline.error, { pane });
     typed = inline.line;
   }
   return { entry, typed, owned, briefPath };
+}
+
+/** Notes in the registry that the child's first prompt was sent. The prompt is out by now, so a failure is told on stderr only. */
+function notePrompted(s: Session, entry: PaneEntry): void {
+  if (entry.promptedAt !== null) return;
+  try {
+    updateJson<PanesFile | null>(s.ctx, PROMPTED_LOCK_WAIT_MS, {
+      lock: panesLock(s.key),
+      path: panesPath(s),
+      damaged: "refuse",
+      read: (text) => {
+        const file = parsePanesFile(text);
+        if (file === null && text !== null) throw new Error("not a pane list");
+        return file;
+      },
+      change: (before) => {
+        const at = before?.children.findIndex((child) => child.claim === entry.claim && child.promptedAt === null) ?? -1;
+        if (before === null || at === -1) return before;
+        return { ...before, children: before.children.with(at, { ...(before.children[at] as PaneEntry), promptedAt: Date.now() }) };
+      },
+    });
+  } catch (err) {
+    warn(`that ${entry.name} got its first prompt is not noted, so its next one is checked as a first one: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/** The record the delivery to this child left, or null when there is none to read. */
+function deliveryState(s: Session, entry: PaneEntry): ReturnType<typeof parseDeliveryState> {
+  try {
+    return parseDeliveryState(readFileSync(deliveryPaths(s.ctx.stateDir, entry.terminal).state, "utf8"));
+  } catch {
+    return null;
+  }
 }
 
 function prompt(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "prompt" }>): Outcome {
@@ -959,8 +1103,11 @@ function prompt(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "prompt" }>): 
   const { pane } = entry;
 
   const log = join(s.ctx.stateDir, "ticket-window.log");
-  const p = beforeTyping(() => Bun.spawnSync(deliverArgv(s, entry, typed), { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: DELIVER_TIMEOUT_MS }));
-  const code = p.exitedDueToTimeout === true ? EXIT_TIMEOUT : (p.exitCode ?? EXIT_ERROR);
+  const p = beforeTyping(() => Bun.spawnSync(deliverArgv(s, entry, typed), { ...inCallerFolder(), stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: DELIVER_TIMEOUT_MS }));
+  const stopped = p.exitedDueToTimeout === true;
+  const state = deliveryState(s, entry);
+  // A delivery stopped at the limit gave no answer; what it had typed by then decides.
+  const code = stopped ? (stoppedStage(state, p.pid) === "untyped" ? EXIT_TIMEOUT : EXIT_UNCONFIRMED) : (p.exitCode ?? EXIT_ERROR);
   const outcome = DELIVERY_OUTCOMES[code];
   // The delivery may stop after the text went in, so this never says nothing was typed.
   if (outcome === undefined) {
@@ -968,33 +1115,50 @@ function prompt(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "prompt" }>): 
     throw new CliExit(EXIT_ERROR, `delivery failed (${why}), possibly after the prompt was typed: run child-pane read --pane ${pane} before sending it again; the outcome is in ${log}`, { pane });
   }
 
-  let inInput: boolean | null = null;
-  if (outcome === "not-sent") {
-    const screen = s.io.read(pane, { lines: SCREEN_LINES, source: "recent" });
-    inInput = screen.ok ? promptStillInInput(screen.text, typed) : null;
-  }
-  // Neither outcome is ever typed again; any other keeps the file for a retry.
+  const enterSent = outcome === "sent" || outcome === "unconfirmed";
+  if (enterSent) notePrompted(s, entry);
+  const inInput = outcome === "not-sent" && state?.pid === p.pid ? (state.inInput ?? null) : null;
+  // Once Enter was sent the prompt is never typed again; any other outcome keeps the file for a retry.
   // The delivery has happened by now, so a file that will not go is reported beside its result, never instead of it.
   let promptFileKept: string | null = null;
-  if (owned !== null && owned !== briefPath && (outcome === "sent" || outcome === "not-sent")) {
+  if (owned !== null && owned !== briefPath && enterSent) {
     try {
       rmSync(owned, { force: true });
     } catch (err) {
       promptFileKept = `${owned}: ${err instanceof Error ? err.message : String(err)}`;
     }
   }
-  const view: Record<string, unknown> = { pane, outcome, inInput, log, ...(briefPath !== null ? { brief: briefPath } : {}), ...(promptFileKept !== null ? { promptFileKept } : {}) };
-  if (code !== 0) view.error = `the prompt was not delivered: ${outcome}`;
+  const view: Record<string, unknown> = { pane, outcome, inInput, log, ...(briefPath !== null ? { brief: briefPath } : {}), ...(owned !== null && outcome === "not-sent" ? { promptFile: owned } : {}), ...(promptFileKept !== null ? { promptFileKept } : {}) };
+  if (outcome === "unconfirmed" && stopped) {
+    view.error = `the delivery was stopped after ${DELIVER_TIMEOUT_MS / 1000} s, when the prompt may already have been typed or sent: never send it again; run child-pane read --pane ${pane} and report what it shows`;
+  } else if (outcome === "unconfirmed") {
+    view.error = `Enter was sent, and neither the child's transcript nor its screen shows the prompt: never send it again; run child-pane read --pane ${pane} and report what it shows`;
+  } else if (code !== 0) view.error = `the prompt was not delivered: ${outcome}`;
   return { code: EXIT_OF_OUTCOME[outcome] ?? code, view };
 }
 
 // --- send, trust, retype, read, list ------------------------------------------------------
 
+/** Before Enter: the input box holds `text` and nothing beside it, which Enter would submit too. */
+function requireAlone(s: Session, entry: PaneEntry, text: string): void {
+  const { pane } = entry;
+  requireWitness(s, entry, true);
+  const shown = s.io.read(pane, { lines: SCREEN_LINES, source: "recent" });
+  if (!shown.ok && shown.gone) throw witnessLost(pane);
+  const hold = shown.ok ? inputHolds(shown.text, text) : null;
+  if (hold === "whole") return;
+  const rest = hold === "unseen" ? { left: null } : leftInInput(s.io, pane, text, () => s.io.checkInput(pane, entry.terminal, { needAgent: true }).ok);
+  if ("gone" in rest) throw witnessLost(pane);
+  const held = hold === "unseen" ? "the screen shows no input box" : "the input box does not hold the text alone";
+  const why = shown.ok ? held : `the screen could not be read (${shown.error})`;
+  throw new CliExit(EXIT_NOT_SENT, `${why}, so Enter was not sent`, { pane, typed: text.length, key: null, inInput: rest.left });
+}
+
 function send(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "send" }>): Outcome {
   const { entry } = readChild(s, cmd.pane);
   const { pane } = entry;
   // A file or heredoc ends with a newline that would submit the text.
-  const text = cmd.textFile === undefined ? cmd.text : (cmd.textFile === "-" ? readStdin() : readTextFile(cmd.textFile)).replace(/[\r\n]+$/, "");
+  const text = cmd.textFile === undefined ? cmd.text : (cmd.textFile === "-" ? readStdin() : readTextFile(pathArg(cmd.textFile))).replace(/[\r\n]+$/, "");
   // A newline inside would submit what stands before it.
   if (text !== undefined && /[\r\n]/.test(text)) throw new CliExit(EXIT_ERROR, "the text must be one line", { pane });
   if (text === "") throw new CliExit(EXIT_ERROR, "the text is empty", { pane });
@@ -1020,6 +1184,12 @@ function send(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "send" }>): Outc
   const key = cmd.key;
   if (key !== undefined) {
     if (text !== undefined) Bun.sleepSync(SEND_PAUSE_MS);
+    if (text !== undefined && key === "enter") {
+      // A dialog takes its answer without an input box, and one may have opened or closed during the pause.
+      const now = s.io.agent(pane);
+      const dialog = now.kind === "agent" && (now.status === "blocked" || now.status === "starting");
+      if (!dialog) requireAlone(s, entry, text);
+    }
     deliver("key", () => s.io.sendKeys(pane, [key]));
   }
   return { code: 0, view: { pane, typed: text?.length ?? 0, key: key ?? null } };
@@ -1056,7 +1226,7 @@ function retype(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "retype" }>): 
   }
   if (occupantIn(s, entry, agentOrNone(s, pane)) === "other-agent") throw otherAgent(pane);
   // A /quit just sent takes a moment to hand the pane back to the shell.
-  const shellBy = Date.now() + SHELL_READY_MS;
+  const shellBy = Date.now() + SHELL_BACK_MS;
   while (s.io.shellForeground(pane) !== true) {
     if (Date.now() >= shellBy) throw stateRefusal(pane, "busy", `${pane} did not return to its shell`);
     Bun.sleepSync(SHELL_POLL_MS);
@@ -1078,12 +1248,29 @@ function read(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "read" }>): Outc
   return { code: 0, view: {}, text: answer.text };
 }
 
+/** The workflow the child was last asked to run, from its transcript; null when none was, or it cannot be read. */
+function workflowOfChild(s: Session, sessionId: string): Workflow | null {
+  const { path } = markTranscript(s.ctx.claudeConfigDir, sessionId);
+  if (path === null) return null;
+  try {
+    return workflowSeen(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** The step in progress in the child's own task table; null when it has none. */
+function stepOfChild(s: Session, key: string): string | null {
+  return readProgress(s.ctx, key).tasks.find((task) => /^in progress\b/i.test(task.state.trim()))?.step ?? null;
+}
+
 function list(s: Session): Outcome {
   const state = readPaneState(s);
   const fam = familyNow(s, state.live);
   const family = familyOf(fam.order, s.main, state.children, fam.slots);
   const children = state.children.map((entry) => {
     const seen = s.io.agent(entry.pane);
+    const record = readIdentity(s.ctx, entry.claim);
     return {
       pane: entry.pane,
       name: entry.name,
@@ -1094,6 +1281,8 @@ function list(s: Session): Outcome {
       agent: seen.kind === "agent" ? seen.agent : null,
       status: seen.kind === "agent" ? seen.status : null,
       occupant: occupantIn(s, entry, seen),
+      workflow: record === null ? null : workflowOfChild(s, record.sessionId),
+      step: stepOfChild(s, entry.claim),
     };
   });
   return {
@@ -1136,6 +1325,7 @@ function close(s: Session, cmd: Extract<ChildPaneCommand, { cmd: "close" }>): Ou
   const children = state.children.filter((child) => child.pane !== pane);
   const ended = [...state.file.ended, { pane, name: entry.name, at: Date.now(), how: "closed" as const }].slice(-MAX_ENDED);
   writeRegistry(s, { ...state.file, children, ended });
+  recordMoves(s, state.moves.filter((move) => move.key !== entry.claim));
   const layout = relayout(s, state.live, children);
   return { code: layout.stranded.length > 0 ? EXIT_STRANDED : 0, view: { closed: pane, children: children.length, layout } };
 }
@@ -1146,10 +1336,45 @@ function layoutCode(outcome: LayoutOutcome): number {
   return outcome.status === "failed" ? EXIT_ERROR : 0;
 }
 
+/**
+ * Moves every child that lives in another tab back beside this session, after
+ * the last pane of the family, and returns the ones that came. One that will
+ * not move stays where it is, with a line on stderr.
+ */
+function bringBack(s: Session, state: PaneState): PaneEntry[] {
+  if (s.mux !== "herdr") return [];
+  const fam = familyNow(s, state.live);
+  const away = state.children.filter((entry) => !fam.order.includes(entry.pane));
+  if (away.length === 0 || fam.tab === null) return [];
+  let beside = familyOf(fam.order, s.main, state.children, fam.slots).lastFamilyPane;
+  const back: PaneEntry[] = [];
+  for (const entry of away) {
+    const moved = s.herdr(["pane", "move", entry.pane, "--tab", fam.tab, "--target-pane", beside, "--split", "right", "--ratio", "0.5", "--no-focus"]);
+    if (!moved.ok) {
+      warn(`${entry.name} stays in its own tab: herdr pane move ${entry.pane}: ${failureDetail(moved)}`);
+      continue;
+    }
+    // A pane that comes from another workspace gets a new id with the move.
+    const pane = (moved.json as { result?: { move_result?: { pane?: { pane_id?: unknown } } } } | null)?.result?.move_result?.pane?.pane_id;
+    beside = typeof pane === "string" ? pane : entry.pane;
+    back.push(entry);
+  }
+  return back;
+}
+
 function layout(s: Session): Outcome {
   takeManagerLock(s);
-  const state = readPaneState(s);
+  let state = readPaneState(s);
   writeRegistry(s, state.file);
+  recordMoves(s, state.moves);
+  const back = bringBack(s, state);
+  if (back.length > 0) {
+    state = readPaneState(s);
+    writeRegistry(s, state.file);
+    // A move within the workspace changes the tab and not the pane id, so every one that came back is written.
+    const claims = new Set(back.map((entry) => entry.claim));
+    recordMoves(s, state.children.filter((entry) => claims.has(entry.claim)).map((entry) => ({ key: entry.claim, from: entry.pane, to: entry.pane })));
+  }
   const outcome = relayout(s, state.live, state.children);
   return { code: layoutCode(outcome), view: { ...outcome, children: state.children.length } };
 }

@@ -34,7 +34,7 @@ export function basename(text: string): string {
 
 /**
  * Splits a shell command into segments of words. Quotes are removed (`'…'`
- * literal, `"…"` with `\"`, `\\`, `\$` and `` \` `` escapes, `\x` outside
+ * literal, `$'…'` with its escapes, `"…"` with `\"`, `\\`, `\$` and `` \` `` escapes, `\x` outside
  * quotes), a `#` that starts a word comments out the rest of its line, and a
  * redirection (`>`, `>>`, `<`, `<<`, `2>&1`, `&>`) is dropped together with its
  * target. `$(…)` and backticks are kept inside their word, which is marked
@@ -51,6 +51,22 @@ export function shellSegments(command: string): ShellSegment[] {
  */
 export function redirectTargets(command: string): string[] {
   return readShell(command).written;
+}
+
+/** The `$'…'` word part that starts at `i`, where `\'` does not end it: its text, and the index after its closing quote. */
+export function ansiQuoted(src: string, i: number): { text: string; end: number } {
+  let text = "";
+  let at = i + 2;
+  for (; at < src.length && src[at] !== "'"; at++) {
+    if (src[at] !== "\\") {
+      text += src[at];
+      continue;
+    }
+    at++;
+    const c = src[at] ?? "";
+    text += c === "n" ? "\n" : c === "t" ? "\t" : c;
+  }
+  return { text, end: Math.min(at + 1, src.length) };
 }
 
 function readShell(command: string): { segments: ShellSegment[]; written: string[] } {
@@ -154,6 +170,13 @@ function readShell(command: string): { segments: ShellSegment[]; written: string
       if (next !== undefined) text += next;
       inWord = true;
       i += 2;
+      continue;
+    }
+    if (c === "$" && next === "'") {
+      const quoted = ansiQuoted(command, i);
+      text += quoted.text;
+      inWord = true;
+      i = quoted.end;
       continue;
     }
     if (c === "$" && next === "(") {
@@ -676,6 +699,15 @@ export function hasSubstitution(command: string): boolean {
       i++;
       continue;
     }
+    if (c === "$" && next === "$") {
+      // `$$` is the shell's pid; a quote behind it is a plain one.
+      i++;
+      continue;
+    }
+    if (!inDouble && c === "$" && next === "'") {
+      i = ansiQuoted(command, i).end - 1;
+      continue;
+    }
     if (!inDouble && c === "'") {
       const close = command.indexOf("'", i + 1);
       if (close === -1) return false;
@@ -702,12 +734,22 @@ export function hasGroup(command: string): boolean {
   let inDouble = false;
   for (let i = 0; i < command.length; i++) {
     const c = command[i] as string;
+    const next = command[i + 1];
     if (c === "\\") {
       i++;
       continue;
     }
     if (inDouble) {
       if (c === '"') inDouble = false;
+      continue;
+    }
+    if (c === "$" && next === "$") {
+      // `$$` is the shell's pid; a quote behind it is a plain one.
+      i++;
+      continue;
+    }
+    if (c === "$" && next === "'") {
+      i = ansiQuoted(command, i).end - 1;
       continue;
     }
     if (c === "'") {

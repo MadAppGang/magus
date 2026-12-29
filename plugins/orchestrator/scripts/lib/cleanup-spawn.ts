@@ -39,7 +39,7 @@ export function cleanupDue(ctx: StoreContext, now: number): boolean {
 export type SpawnDetached = (argv: string[], cwd: string) => void;
 
 function spawnDetached(argv: string[], cwd: string): void {
-  const p = Bun.spawn(argv, { cwd, stdio: ["ignore", "ignore", "ignore"], detached: true });
+  const p = Bun.spawn(argv, { cwd, env: { ...process.env, PWD: cwd }, stdio: ["ignore", "ignore", "ignore"], detached: true });
   p.unref();
 }
 

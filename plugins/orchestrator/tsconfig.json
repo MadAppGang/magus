@@ -16,6 +16,7 @@
     "scripts/**/*.ts",
     "hooks/guard.ts",
     "hooks/lib/mux-core.ts",
+    "hooks/needs-you.ts",
     "hooks/session-record.ts",
     "hooks/tracker-ids.ts",
     "hooks/status/domain.ts",

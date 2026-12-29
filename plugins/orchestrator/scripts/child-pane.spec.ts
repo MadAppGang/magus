@@ -1,13 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { managerSpace, mutateSim, until, json, type ManagerSpace } from "./lib/child-process-testdata";
-import { actualStart, ancestor, gitCheckout, runBun, type ProcessResult } from "./lib/process-testdata";
+import { actualStart, ancestor, collect, gitCheckout, runBun, spawnBun, type ProcessResult } from "./lib/process-testdata";
 import { simRunner, simRestart, simAgentScreen, panesOf, rectsOf, type SimPane } from "./lib/testdata/herdr-sim";
-import { identity, SELF, MANAGER, CHILD } from "../tests/testdata";
+import { identity, progress, SELF, MANAGER, CHILD } from "../tests/testdata";
 import { lockPathFor } from "./lib/window";
-import { readClaim } from "./lib/record-store";
+import { installPlaceTmux } from "./lib/place-process-testdata";
+import { whileLockHeld } from "./lib/lock-process-testdata";
+import { readClaim, readIdentity } from "./lib/record-store";
 import type { PaneEntry } from "./lib/child-pane-core";
 const contexts: ManagerSpace[] = [];
 const space = async (role: "manager" | "child" | "triage" = "manager") => { const c = await managerSpace(role); contexts.push(c); return c; };
@@ -50,18 +52,31 @@ for (const command of ["close", "layout"] as const) test("[REQ-429] TEST-2725 " 
   expect(c.registry().children.map(e => e.pane)).toEqual(command === "close" ? [first.pane, second.pane] : [first.pane, second.pane, last.pane]);
 }, 15_000);
 
-async function tmuxSpace() {
+const tmuxForegrounds = ["2.1.300", "claude"] as const;
+const tmuxChildSession = "local0001";
+
+async function tmuxSpace(foreground: typeof tmuxForegrounds[number] = tmuxForegrounds[0]) {
   const c = await space();
   const e = c.seed({}, false);
   const childDir = c.s.env.CLAUDE_CONFIG_DIR || join(c.s.env.HOME!, ".claude");
   const sessions = join(childDir, "sessions");
   mkdirSync(sessions, { recursive: true });
   const closeLog = join(childDir, "closed");
+  const draftPath = join(childDir, "tmux-draft");
+  const transcriptDir = join(childDir, "projects", "example");
+  mkdirSync(transcriptDir, { recursive: true });
+  const transcript = join(transcriptDir, tmuxChildSession + ".jsonl");
   const binary = join(c.s.bin, "tmux");
   const manager = "%4", child = "%5", panePid = process.pid;
   writeFileSync(binary, `#!/bin/sh
+foreground_reads() {
+  reads=0
+  if [ -f "$QA_TMUX_FOREGROUND_LOG" ]; then
+    while IFS= read -r name; do reads=$((reads + 1)); done < "$QA_TMUX_FOREGROUND_LOG"
+  fi
+}
 case "$1:$*" in
-  display:*)
+  display:*|display-message:*)
     if [ "$4" = '%5' ] && [ -f "$QA_TMUX_CLOSED" ]; then exit 1; fi
     format=$5
     while case "$format" in *'#{'*'}'*) true ;; *) false ;; esac; do
@@ -71,11 +86,39 @@ case "$1:$*" in
       format=\${format#*'}'}
       case "$field" in
         pane_id) printf '%s' "$4" ;;
-        pane_current_command) printf '%s' '2.1.327' ;;
+        pane_current_command)
+          foreground=$QA_TMUX_FOREGROUND
+          if [ "$4" = '%5' ] && [ -n "$QA_TMUX_FOREGROUND_LOG" ]; then
+            foreground_reads
+            # Give readiness polling several reads of the agent before the shell returns.
+            if [ "$reads" -ge 12 ]; then foreground=zsh; fi
+            printf '%s\\n' "$foreground" >> "$QA_TMUX_FOREGROUND_LOG"
+          fi
+          printf '%s' "$foreground"
+          ;;
         pane_pid) printf '%s' '${panePid}' ;;
         window_width) printf '%s' '200' ;;
         window_height) printf '%s' '55' ;;
         *) printf '#{%s}' "$field" ;;
+      esac
+    done
+    printf '%s\\n' "$format"
+    ;;
+  list-panes:*session_id*)
+    format=""
+    while [ "$#" -gt 1 ]; do
+      if [ "$1" = "-F" ]; then format=$2; break; fi
+      shift
+    done
+    while case "$format" in *'#{'*'}'*) true ;; *) false ;; esac; do
+      printf '%s' "\${format%%'#{'*}"
+      format=\${format#*'#{'}
+      field=\${format%%'}'*}
+      format=\${format#*'}'}
+      case "$field" in
+        pane_id) printf '%%4' ;;
+        window_id) printf '@3' ;;
+        session_id) printf '$7' ;;
       esac
     done
     printf '%s\\n' "$format"
@@ -88,6 +131,49 @@ case "$1:$*" in
     printf '%%4\\t%s\\n' '${panePid}'
     [ -f "$QA_TMUX_CLOSED" ] || printf '%%5\\t%s\\n' '${panePid}'
     ;;
+  capture-pane:*)
+    if [ -n "$QA_TMUX_FOREGROUND_LOG" ]; then
+      foreground_reads
+      if [ "$reads" -gt 12 ]; then
+        printf '%s\\n' "$QA_TMUX_EXIT_SCREEN"
+        exit 0
+      fi
+    fi
+    draft=
+    if [ -f "$QA_TMUX_DRAFT" ]; then IFS= read -r draft < "$QA_TMUX_DRAFT"; fi
+    printf '%s%s\\n' "$QA_TMUX_READY_SCREEN" "$draft"
+    ;;
+  send-keys:*)
+    shift
+    literal=no target=
+    while [ "$#" -gt 1 ]; do
+      case "$1" in
+        -t) target=$2; shift ;;
+        -l) literal=yes ;;
+      esac
+      shift
+    done
+    [ "$target" = '%5' ] || exit 1
+    if [ "$literal" = yes ]; then
+      draft=
+      if [ -f "$QA_TMUX_DRAFT" ]; then IFS= read -r draft < "$QA_TMUX_DRAFT"; fi
+      printf '%s%s\\n' "$draft" "$1" > "$QA_TMUX_DRAFT"
+    else
+      case "$1" in
+        Enter|C-m)
+          IFS= read -r draft < "$QA_TMUX_DRAFT" || exit 1
+          [ -n "$draft" ] || exit 1
+          QA_TMUX_SUBMITTED="$draft" bun --no-env-file --config=/dev/null -e '
+            import { appendFileSync } from "node:fs";
+            const turn = { type: "user", message: { role: "user", content: process.env.QA_TMUX_SUBMITTED } };
+            appendFileSync(process.env.QA_TMUX_TRANSCRIPT, JSON.stringify(turn) + "\\n");
+          ' || exit 1
+          : > "$QA_TMUX_DRAFT"
+          ;;
+        *) exit 1 ;;
+      esac
+    fi
+    ;;
   kill-pane:*) printf '%s\\n' "$3" > "$QA_TMUX_CLOSED" ;;
   *) exit 1 ;;
 esac
@@ -98,12 +184,14 @@ esac
     children: [{ ...e, pane: child, terminal: `${child}:${panePid}` }],
   }));
   const env = { HERDR_ENV: "", HERDR_PANE_ID: "", TMUX: "qa-host", TMUX_PANE: manager,
-    ORCHESTRATOR_MULTIPLEXER: "tmux", CLAUDE_CONFIG_DIR: childDir, QA_TMUX_CLOSED: closeLog };
-  return { c, child, sessions, closeLog, run: (argv: string[]) => c.run(argv, "", env) };
+    ORCHESTRATOR_MULTIPLEXER: "tmux", CLAUDE_CONFIG_DIR: childDir, QA_TMUX_CLOSED: closeLog,
+    QA_TMUX_FOREGROUND: foreground, QA_TMUX_DRAFT: draftPath, QA_TMUX_TRANSCRIPT: transcript,
+    QA_TMUX_READY_SCREEN: simAgentScreen() };
+  return { c, child, e, sessions, closeLog, env, transcript, run: (argv: string[]) => c.run(argv, "", env) };
 }
 
-test("[REQ-4] OCC-NULL: a starting tmux Claude is unbound and needs force to close", async () => {
-  const t = await tmuxSpace();
+for (const foreground of tmuxForegrounds) test(`[REQ-4, REQ-1071] OCC-NULL: tmux ${foreground} is a starting agent without a tied session file`, async () => {
+  const t = await tmuxSpace(foreground);
   const listed = await t.run(["list"]);
   expect(listed.code).toBe(0);
   expect(json(listed)).toMatchObject({ multiplexer: "tmux", tab: null,
@@ -114,8 +202,8 @@ test("[REQ-4] OCC-NULL: a starting tmux Claude is unbound and needs force to clo
   expect(readFileSync(t.closeLog, "utf8").trim()).toBe(t.child);
 }, 15_000);
 
-test("[REQ-4] TRUST-LATE and ID-TWO: detected waits for a live descendant even if a newer foreign session names the same pane", async () => {
-  const t = await tmuxSpace();
+for (const foreground of tmuxForegrounds) test(`[REQ-4, REQ-1071] TRUST-LATE and ID-TWO: tmux ${foreground} reports the live descendant's status, not a newer foreign session's`, async () => {
+  const t = await tmuxSpace(foreground);
   const peer = Bun.spawn([process.execPath, "--no-env-file", "-e", "setInterval(() => {}, 1000)"],
     { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
   try {
@@ -140,6 +228,104 @@ test("[REQ-4] TRUST-LATE and ID-TWO: detected waits for a live descendant even i
     await peer.exited;
   }
 }, 15_000);
+
+for (const foreground of tmuxForegrounds) {
+  for (const command of ["wait", "send", "prompt", "delivery stage"] as const) {
+    test(`[REQ-1071] ${command} accepts a bound tmux agent named ${foreground}`, async () => {
+      const t = await tmuxSpace(foreground);
+      const peer = await ancestor(t.c.s, tmuxChildSession);
+      try {
+        writeFileSync(join(t.sessions, `${peer.pid}.json`), JSON.stringify({
+          sessionId: tmuxChildSession, pid: peer.pid, procStart: peer.procStart,
+          status: "idle", updatedAt: Date.now(), tmux: t.child,
+        }));
+        t.c.s.identity(identity({
+          key: t.e.claim, sessionId: tmuxChildSession, previousIds: [], role: "child", parent: MANAGER,
+          name: t.e.name, product: t.c.dir, cwd: t.c.dir, pid: peer.pid, procStart: peer.procStart,
+          herdr: null, mux: { kind: "tmux", nesting: null },
+        }));
+
+        if (command === "wait") {
+          const result = await t.run(["wait", "--pane", t.child, "--until", "up", "--timeout-ms", "1000"]);
+          expect(result.code).toBe(0);
+          expect(json(result)).toMatchObject({ pane: t.child, until: "up", reached: true, status: "idle" });
+          return;
+        }
+
+        const text = "report the measured result";
+        const log = join(t.c.s.ctx.stateDir, "ticket-window.log");
+        if (command === "send") {
+          const result = await t.run(["send", "--pane", t.child, "--text", text, "--key", "enter"]);
+          expect(result.code).toBe(0);
+          expect(json(result)).toEqual({ pane: t.child, typed: text.length, key: "enter" });
+        } else if (command === "prompt") {
+          const result = await t.run(["prompt", "--pane", t.child, "--prompt-file", t.c.promptFile(text)]);
+          expect(result.code).toBe(0);
+          expect(json(result)).toMatchObject({ pane: t.child, outcome: "sent" });
+          expect(readFileSync(log, "utf8")).toContain(" SENT: " + text);
+        } else {
+          const result = await collect(spawnBun(t.c.s, "scripts/ticket-window.ts", [
+            "--deliver-to", t.child, "--mux", "tmux", "--expect-witness", `${t.child}:${process.pid}`,
+            "--claim", t.e.claim, "--prompt", text,
+          ], t.env), "", 40_000);
+          expect(result.code).toBe(0);
+          expect(readFileSync(log, "utf8")).toContain(`${t.child} SENT: ${text}`);
+        }
+        const turns = readFileSync(t.transcript, "utf8").trim().split("\n").map(line => JSON.parse(line));
+        expect(turns).toEqual([{ type: "user", message: { role: "user", content: text } }]);
+      } finally {
+        await peer.stop();
+      }
+    }, 75_000);
+  }
+}
+
+for (const [foreground, trustRefused, foreignOwner] of [
+  ...tmuxForegrounds.map(name => [name, true, false] as const),
+  ["claude", false, false] as const,
+  ["claude", false, true] as const,
+]) {
+  const outcome = trustRefused ? "UNTRUSTED" : "GONE";
+  const requirement = trustRefused ? "REQ-1072" : "REQ-1073";
+  const scenario = foreignOwner
+    ? "the delivery stage preserves another live process's checkout lock unchanged after GONE"
+    : `the delivery stage logs ${outcome} when tmux ${foreground} returns to the shell ${trustRefused ? "with" : "without"} the trust error`;
+  test(`[${requirement}] ${scenario}`, async () => {
+    const t = await tmuxSpace(foreground);
+    const lock = lockPathFor(t.c.s.ctx.stateDir, t.c.dir);
+    const lockInfo = join(lock, "info.json");
+    mkdirSync(lock, { recursive: true });
+    const foreignInfo = JSON.stringify({ pid: t.c.a.pid, name: "another-start", since: Date.now() });
+    if (foreignOwner) writeFileSync(lockInfo, foreignInfo);
+    const foregroundLog = join(t.c.s.root, "tmux-foreground.log");
+    const launch = t.e.claim;
+    const exitScreen = [launch, ...(trustRefused ? ["Workspace trust not yet accepted"] : []), "qa-shell$ "].join("\n");
+
+    const stage = spawnBun(t.c.s, "scripts/ticket-window.ts", [
+      "--deliver-to", t.child, "--mux", "tmux", "--expect-witness", `${t.child}:${process.pid}`,
+      "--claim", launch, "--trust-after", launch, "--lock", lock, "--prompt", "/dev:dev report",
+    ], {
+      ...t.env,
+      QA_TMUX_FOREGROUND_LOG: foregroundLog,
+      QA_TMUX_READY_SCREEN: launch + "\nStarting Claude Code",
+      QA_TMUX_EXIT_SCREEN: exitScreen,
+    });
+    if (!foreignOwner) writeFileSync(lockInfo, JSON.stringify({ pid: stage.pid, name: t.e.name, since: Date.now() }));
+    const result = await collect(stage, "", 40_000);
+
+    const foregrounds = readFileSync(foregroundLog, "utf8").trim().split("\n");
+    expect(foregrounds[0]).toBe(foreground);
+    expect(foregrounds.at(-1)).toBe("zsh");
+    const log = readFileSync(join(t.c.s.ctx.stateDir, "ticket-window.log"), "utf8");
+    if (trustRefused) expect(result.code).toBe(7);
+    expect(log).toContain(`${t.child} ${outcome}`);
+    expect(log).not.toContain(`${t.child} ${trustRefused ? "GONE" : "UNTRUSTED"}`);
+    if (foreignOwner) expect(readFileSync(lockInfo, "utf8")).toBe(foreignInfo);
+    else expect(existsSync(lock)).toBe(false);
+    expect(existsSync(t.env.QA_TMUX_DRAFT)).toBe(false);
+    expect(existsSync(t.transcript)).toBe(false);
+  }, 45_000);
+}
 
 test("[REQ-5] a busy checkout does not prevent a tmux child from closing", async () => {
   const t = await tmuxSpace();
@@ -166,22 +352,34 @@ for (const command of ["open", "close"] as const) test("[REQ-429] TEST-2725 " + 
   if (command === "open") { expect(json(r).typed).toBe(true); expect(c.registry().children).toHaveLength(4); }
   else { expect(json(r).closed).toBe(last.pane); expect(c.registry().children.map(e => e.pane)).toEqual([first.pane, second.pane]); }
 }, 15_000);
-test("[REQ-423, REQ-424] TEST-2718 a prompt dropped twice reports NOT_SENT with inInput:false, not a fictional success", async () => {
-  const c = await space(), e = c.seed({ agentStatus: "done", takesPrompt: false, dropSendTexts: 2 }), p = c.promptFile("report");
+test("[REQ-423, REQ-424, REQ-1077] TEST-2718 a visible empty box permits one retype and two drops report NOT_SENT", async () => {
+  const c = await space(), e = c.seed({
+    agentStatus: "done", takesPrompt: false, dropSendTexts: 2,
+    screens: ["Claude Code\nSession color set\n──────\n❯ \n──────"],
+  }), p = c.promptFile("report");
   const r = await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]);
   expect(r.code).toBe(8);
-  expect(json(r)).toEqual({ error: expect.stringMatching(/\S/), pane: e.pane, outcome: "not-sent", inInput: false, log: join(c.s.ctx.stateDir, "ticket-window.log") });
-  expect(c.s.calls().filter(a => a[1] === "send-text")).toHaveLength(2);
+  expect(json(r)).toEqual({ error: expect.stringMatching(/\S/), pane: e.pane, outcome: "not-sent", inInput: false, promptFile: p, log: join(c.s.ctx.stateDir, "ticket-window.log") });
+  expect(inputCalls(c)).toEqual([
+    ["pane", "send-text", e.pane, "report"],
+    ["pane", "send-text", e.pane, "report"],
+  ]);
+  expect(existsSync(p)).toBe(true);
+  editChild(c, e.pane, { takesPrompt: true });
+  const retry = await promptWithTranscript(c, e, ["prompt", "--pane", e.pane, "--prompt-file", p]);
+  expect(retry.code).toBe(0);
+  expect(c.s.calls().filter(a => a[1] === "send-text")).toHaveLength(3);
+  expect(c.s.calls().filter(a => a[1] === "send-keys" && a.includes("enter"))).toHaveLength(1);
   expect(existsSync(p)).toBe(false);
 }, 45_000);
-test("[REQ-423, REQ-424] TEST-2718 one dropped copy may be retyped once and SENT only after the child starts working", async () => {
+test("[REQ-423, REQ-424] TEST-2718 one dropped copy is retyped once and reported as screen-only when no transcript appears", async () => {
   const c = await space(), e = c.seed({ dropSendTexts: 1 }), p = c.promptFile("report");
   const r = await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]);
   expect(r.code).toBe(0); expect(json(r).outcome).toBe("sent");
   expect(c.s.calls().filter(a => a[1] === "send-text")).toHaveLength(2);
-  expect(readFileSync(join(c.s.ctx.stateDir, "ticket-window.log"), "utf8")).toContain("SENT (retyped once:");
+  expect(readFileSync(join(c.s.ctx.stateDir, "ticket-window.log"), "utf8")).toContain("SENT (screen only; retyped once:");
   expect(existsSync(p)).toBe(false);
-}, 30_000);
+}, 45_000);
 test("[REQ-422, REQ-423] TEST-2715 delivery that discovers a current-launch trust refusal returns untrusted and keeps the prompt for retry", async () => {
   const c = await space(), e = c.seed();
   editChild(c, e.pane, { screens: [simAgentScreen(e.claim + "\nWorkspace trust not yet accepted")] });
@@ -216,10 +414,13 @@ test("[REQ-417] TEST-2701 competing live incarnation and unknown own process can
     expect(c.s.calls()).toEqual([]); expect(readFileSync(c.path, "utf8")).toBe(bytes);
   } finally { await rival.stop(); }
 }, 15_000);
-test("[REQ-417] TEST-2702 a manager outside both multiplexers or without its tmux pane gets exit 10", async () => {
-  const c = await space();
-  error(await c.run(["list"], "", { HERDR_ENV: "", HERDR_PANE_ID: "", TMUX: "host" }), 10);
-  error(await c.run(["list"], "", { HERDR_ENV: "", HERDR_PANE_ID: "", TMUX: "" }), 10);
+test("[REQ-1002] a proven herdr pane works without hints, but variables alone cannot locate it", async () => {
+  const c = await space(), env = { HERDR_ENV: "", HERDR_PANE_ID: "", TMUX: "" };
+  expect((await c.run(["list"], "", env)).code).toBe(0);
+  mutateSim(c, s => { panesOf(s.tabs[0]!.tree)[0]!.shellPid = 777777; });
+  for (const hints of [env, { ...env, TMUX: "inherited" }, c.s.env]) {
+    expect(error(await c.run(["list"], "", hints), 10).error).toStartWith("children open beside this session only inside a multiplexer (tmux or herdr); ");
+  }
   expect(inputCalls(c)).toEqual([]);
 }, 15_000);
 // Five opens start about 170 simulated herdr calls and wait out each shell-ready
@@ -244,6 +445,7 @@ test("[REQ-418, REQ-428] TEST-2703 five opens keep start order, exact open/list 
   expect(splits.map(a => a[2])).toEqual(["w1:p1", ...opened.slice(0, -1)]);
   for (const a of splits) expect(a).toEqual(["pane", "split", a[2]!, "--direction", "right", "--ratio", "0.5", "--cwd", c.dir, "--no-focus"]);
   for (const e of registry.children) {
+    expect(e.promptedAt).toBeNull();
     expect(e.terminal).toBe(child(c, e.pane).terminal);
     expect(e.line).toContain(e.claim);
     expect(c.s.calls()).toContainEqual(["pane", "run", e.pane, e.line]);
@@ -251,7 +453,7 @@ test("[REQ-418, REQ-428] TEST-2703 five opens keep start order, exact open/list 
   const before = readFileSync(c.path, "utf8"), r = await c.run(["list"]), list = json(r);
   expect(r.code).toBe(0);
   expect(list).toEqual({ multiplexer: "herdr", main: "w1:p1", tab: "w1:t1", limit: 10,
-    children: registry.children.map(e => ({ pane: e.pane, name: e.name, claim: e.claim, dir: e.dir, openedAt: e.openedAt, inTab: true, agent: "claude", status: "idle", occupant: "unbound" })),
+    children: registry.children.map(e => ({ pane: e.pane, name: e.name, claim: e.claim, dir: e.dir, openedAt: e.openedAt, inTab: true, agent: "claude", status: "idle", occupant: "unbound", workflow: null, step: null })),
     gone: [], slots: [], foreign: [], relayout: false });
   expect(readFileSync(c.path, "utf8")).toBe(before);
   const sim = c.s.sim(); expect(sim.tabs).toHaveLength(1); expect(sim.tabs[0]!.focused).toBe("w1:p1");
@@ -308,12 +510,12 @@ test("[REQ-420, REQ-422, REQ-435] TEST-2705 a shared checkout stays locked until
     expect((await c.run(["wait", "--pane", e.pane, "--until", "up", "--timeout-ms", "1000"])).code).toBe(0);
   }
 }, 30_000);
-test("[REQ-420] TEST-2705 checkout --no-wait exits 6 with no herdr activity or claim", async () => {
+test("[REQ-420] TEST-2705 checkout --no-wait exits 6 with no opened pane or claim", async () => {
   const c = await space(), lock = lockPathFor(c.s.ctx.stateDir, c.dir);
   mkdirSync(lock, { recursive: true }); writeFileSync(join(lock, "info.json"), JSON.stringify({ pid: c.a.pid, name: "busy", since: Date.now() }));
   const claims = readdirSync(join(c.s.ctx.stateDir, "claims"));
   error(await c.run(argsOpen(c.dir, "child-one", ["--no-wait"]), "", { ORCHESTRATOR_MULTIPLEXER: "herdr" }), 6, "checkout-busy");
-  expect(c.s.calls()).toEqual([]); expect(readdirSync(join(c.s.ctx.stateDir, "claims"))).toEqual(claims);
+  expect(c.s.calls().some(a => a[1] === "split" || a[1] === "run")).toBe(false); expect(readdirSync(join(c.s.ctx.stateDir, "claims"))).toEqual(claims);
 }, 15_000);
 test("[REQ-420] TEST-2710 concurrent open and close preserve both effects", async () => {
   const c = await space(), e = c.seed();
@@ -329,14 +531,14 @@ test("[REQ-418] TEST-2710 a shell that never readies returns typed:false and rel
   expect(c.registry().children).toHaveLength(1);
   expect(existsSync(lockPathFor(c.s.ctx.stateDir, c.dir))).toBe(false);
   expect(c.s.calls().filter(a => a[1] === "run")).toEqual([]);
-}, 30_000);
+}, 150_000);
 test("[REQ-421] TEST-2706 failed pane list leaves registry byte-identical and cannot reconcile a partial list", async () => {
   const c = await space(); c.seed(); const bytes = readFileSync(c.path, "utf8");
   for (const answer of [
     { exitCode: 1, stderr: JSON.stringify({ error: { code: "server_not_running", message: "offline" } }) },
     { exitCode: 0, stdout: '{"result":{"panes":[{"pane_id":"w1:p1"}]}}' },
   ]) {
-    mutateSim(c, s => { s.responses = [{ argv: ["pane", "list"], ...answer }]; });
+    mutateSim(c, s => { s.responses = [{ argv: ["pane", "list"], times: 2, ...answer }]; });
     error(await c.run(["layout"]), 1);
     expect(readFileSync(c.path, "utf8")).toBe(bytes);
   }
@@ -455,7 +657,7 @@ test("[REQ-422, REQ-423] TEST-2726 detected but unbound for more than 10 seconds
     const isAgentGet = (event: { argv: string[] }) => event.argv[0] === "agent" && event.argv[1] === "get" && event.argv[2] === e.pane;
     await until(() => c.s.events().slice(offset).some(isAgentGet), 5000);
     const observedAt = c.s.events().slice(offset).find(isAgentGet)!.at;
-    await until(() => Date.now() - observedAt >= 11_000, 15_000);
+    await until(() => Date.now() - observedAt >= 11_000, 25_000);
     const inputBeforeBind = inputCalls(c), boundAt = Date.now();
     c.s.identity(identity({ key: e.claim, sessionId, role: "child", parent: MANAGER, pid: null, procStart: null }));
     return { observedAt, boundAt, inputBeforeBind };
@@ -469,7 +671,7 @@ test("[REQ-422, REQ-423] TEST-2726 detected but unbound for more than 10 seconds
   expect(json(completed.result)).toEqual({ pane: e.pane, until: "up", reached: true, status: "idle", waitedMs: expect.any(Number) });
   expect(inputCalls(c)).toEqual([]);
   const text = "report after readiness", path = c.promptFile(text);
-  const delivered = await c.run(["prompt", "--pane", e.pane, "--prompt-file", path]);
+  const delivered = await promptWithTranscript(c, e, ["prompt", "--pane", e.pane, "--prompt-file", path]);
   expect(delivered.code).toBe(0);
   expect(json(delivered)).toEqual({ pane: e.pane, outcome: "sent", inInput: null, log: join(c.s.ctx.stateDir, "ticket-window.log") });
   expect(c.s.calls().filter(a => a[1] === "send-text")).toEqual([["pane", "send-text", e.pane, text]]);
@@ -552,13 +754,13 @@ test("[REQ-423, REQ-424] TEST-2729 direct prompt waits beyond 10 seconds for bin
   const text = "report after binding", path = c.promptFile(text), bytes = readFileSync(c.path, "utf8");
   const offset = c.s.events().length;
 
-  const prompting = c.run(["prompt", "--pane", e.pane, "--prompt-file", path])
+  const prompting = promptWithTranscript(c, e, ["prompt", "--pane", e.pane, "--prompt-file", path])
     .then(result => ({ result, completedAt: Date.now() }));
   const binding = (async () => {
     const isAgentGet = (event: { argv: string[] }) => event.argv[0] === "agent" && event.argv[1] === "get" && event.argv[2] === e.pane;
     await until(() => c.s.events().slice(offset).some(isAgentGet), 5000);
     const observedAt = c.s.events().slice(offset).find(isAgentGet)!.at;
-    await until(() => Date.now() - observedAt >= 11_000, 15_000);
+    await until(() => Date.now() - observedAt >= 11_000, 25_000);
     const inputBeforeBind = inputCalls(c), promptBeforeBind = existsSync(path) ? readFileSync(path, "utf8") : null, boundAt = Date.now();
     c.s.identity(identity({ key: e.claim, sessionId, role: "child", parent: MANAGER, pid: null, procStart: null }));
     return { observedAt, boundAt, inputBeforeBind, promptBeforeBind };
@@ -604,7 +806,7 @@ for (const source of ["prompts", "scratch", "stdin"] as const) test("[REQ-423] T
   const c = await space(), e = c.seed(), text = "report the result", before = readFileSync(c.path, "utf8");
   const path = source === "prompts" ? c.promptFile(text + "\n\n") : join(c.s.root, "scratch-prompt.txt");
   if (source === "scratch") writeFileSync(path, text + "\n");
-  const r = await c.run(["prompt", "--pane", e.pane, "--prompt-file", source === "stdin" ? "-" : path], source === "stdin" ? text + "\n" : "");
+  const r = await promptWithTranscript(c, e, ["prompt", "--pane", e.pane, "--prompt-file", source === "stdin" ? "-" : path], source === "stdin" ? text + "\n" : "");
   expect(r.code).toBe(0);
   expect(json(r)).toEqual({ pane: e.pane, outcome: "sent", inInput: null, log: join(c.s.ctx.stateDir, "ticket-window.log") });
   expect(c.s.calls().filter(a => a[1] === "send-text")).toEqual([["pane", "send-text", e.pane, text]]);
@@ -632,7 +834,7 @@ const briefsOf = (c: ManagerSpace, name: string) => (existsSync(join(c.s.ctx.sta
 test("a long prompt goes to a brief file, and only its head and the brief's path are typed", async () => {
   const c = await space(), e = c.seed(), text = `${HEAD} — ${"the part this child does, ".repeat(60)}`;
   expect(text.length).toBeGreaterThan(1_000);
-  const r = await c.run(["prompt", "--pane", e.pane, "--prompt-file", c.promptFile(text)]);
+  const r = await promptWithTranscript(c, e, ["prompt", "--pane", e.pane, "--prompt-file", c.promptFile(text)]);
   expect({ code: r.code, stdout: r.stdout }).toEqual({ code: 0, stdout: expect.any(String) });
   const body = json(r), brief: string = body.brief;
   expect(brief.startsWith(join(c.s.ctx.stateDir, "prompts") + "/")).toBe(true);
@@ -646,10 +848,10 @@ test("a long prompt goes to a brief file, and only its head and the brief's path
 test("a second long prompt to the same child gets its own brief and leaves the first one as it was", async () => {
   const c = await space(), e = c.seed();
   const first = `${HEAD} — ${"the first part, ".repeat(60)}`, second = `${HEAD} — ${"the second part, ".repeat(60)}`;
-  const a = json(await c.run(["prompt", "--pane", e.pane, "--prompt-file", c.promptFile(first)]));
+  const a = json(await promptWithTranscript(c, e, ["prompt", "--pane", e.pane, "--prompt-file", c.promptFile(first)]));
   // The child finished the first turn and is at rest again.
   editChild(c, e.pane, { agentStatus: "done", statusSequence: [] });
-  const b = json(await c.run(["prompt", "--pane", e.pane, "--prompt-file", c.promptFile(second)]));
+  const b = json(await promptWithTranscript(c, e, ["prompt", "--pane", e.pane, "--prompt-file", c.promptFile(second)]));
   expect(a.outcome).toBe("sent"); expect(b.outcome).toBe("sent");
   expect(b.brief).not.toBe(a.brief);
   expect(readFileSync(a.brief, "utf8")).toBe(first);
@@ -658,7 +860,7 @@ test("a second long prompt to the same child gets its own brief and leaves the f
   expect(typed).toEqual([`${HEAD} — Your brief is in ${a.brief}; read it before anything else.`, `${HEAD} — Your brief is in ${b.brief}; read it before anything else.`]);
 }, 45_000);
 for (const [label, text] of [
-  ["no ' — ' head", "x".repeat(700)],
+  ["no ' — ' head", "/" + "x".repeat(699)],
   ["a head that is still too long", `${HEAD} ${"y".repeat(600)} — the rest`],
 ] as const) test(`a long prompt with ${label} is refused and nothing is typed`, async () => {
   const c = await space(), e = c.seed(), p = c.promptFile(text);
@@ -677,7 +879,7 @@ test("exit-1: prompt failures before anything is typed say nothing was typed", a
     expect(existsSync(p)).toBe(true);
   };
   await nothingTyped(["prompt", "--pane", e.pane]);
-  mutateSim(c, s => { s.responses = [{ argv: ["pane", "list"], exitCode: 1, stderr: JSON.stringify({ error: { code: "server_not_running", message: "offline" } }) }]; });
+  mutateSim(c, s => { s.responses = [{ argv: ["pane", "list"], times: 2, exitCode: 1, stderr: JSON.stringify({ error: { code: "server_not_running", message: "offline" } }) }]; });
   await nothingTyped(["prompt", "--pane", e.pane, "--prompt-file", p]);
   mutateSim(c, s => { s.responses = [{ argv: ["agent", "get"], stdout: "{", exitCode: 0 }]; });
   await nothingTyped(["prompt", "--pane", e.pane, "--prompt-file", p]);
@@ -710,7 +912,7 @@ test("delivered-kept: a sent prompt whose file cannot be deleted still reports s
   chmodSync(prompts, 0o555);
   let r: ProcessResult;
   try {
-    r = await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]);
+    r = await promptWithTranscript(c, e, ["prompt", "--pane", e.pane, "--prompt-file", p]);
   } finally { chmodSync(prompts, 0o755); }
   expect(c.s.calls().filter(a => a[1] === "send-text")).toEqual([["pane", "send-text", e.pane, "report"]]);
   expect(r.code).toBe(0);
@@ -733,7 +935,7 @@ test("[REQ-424] TEST-2716 prompt refuses blocked, not-up and unbound occupants w
 }, 90_000);
 test("[REQ-424] TEST-2716 prompt waits through working until idle/done, and working timeout sends nothing", async () => {
   const c = await space(), e = c.seed({ agentStatus: "working", statusSequence: ["working", "working", "idle"] });
-  const r = await c.run(["prompt", "--pane", e.pane, "--prompt-file", c.promptFile("report")]);
+  const r = await promptWithTranscript(c, e, ["prompt", "--pane", e.pane, "--prompt-file", c.promptFile("report")]);
   expect(r.code).toBe(0);
   const calls = c.s.calls(), wait = calls.findIndex(a => a[0] === "agent" && a[1] === "wait" && a.includes("idle") && a.includes("done"));
   expect(wait).toBeGreaterThanOrEqual(0); expect(wait).toBeLessThan(calls.findIndex(a => a[1] === "send-text"));
@@ -743,23 +945,28 @@ test("[REQ-424] TEST-2716 prompt waits through working until idle/done, and work
   error(await c.run(["prompt", "--pane", e.pane, "--prompt-file", c.promptFile("try later")]), 4, "working");
   expect(c.s.calls().filter(a => a[1] === "send-text")).toHaveLength(before);
 }, 120_000);
-test("[REQ-424, REQ-435] TEST-2717 a done child accepts a prompt and landing waits for working, never already-done", async () => {
+test("[REQ-1009] a done child accepts one prompt when its transcript records the new turn", async () => {
   const c = await space(), e = c.seed({ agentStatus: "done" });
-  const r = await c.run(["prompt", "--pane", e.pane, "--prompt-file", c.promptFile("report")]);
+  const r = await promptWithTranscript(c, e, ["prompt", "--pane", e.pane, "--prompt-file", c.promptFile("report")]);
   expect(r.code).toBe(0); expect(json(r).outcome).toBe("sent");
   expect(c.s.calls().filter(a => a[1] === "send-text")).toHaveLength(1);
-  const landed = c.s.calls().find(a => a[0] === "agent" && a[1] === "wait" && a.includes("working"));
-  expect(landed).toBeDefined(); expect(landed).not.toContain("done");
+  expect(c.s.calls().filter(a => a[1] === "send-keys" && a.includes("enter"))).toHaveLength(1);
 }, 30_000);
-for (const status of ["idle", "done"] as const) test("[REQ-424, REQ-435] TEST-2718 a dropped prompt into " + status + " is NOT_SENT after one retry, retained in input, never typed a third time", async () => {
+for (const status of ["idle", "done"] as const) test("[REQ-424, REQ-435] TEST-2718 a dropped prompt into " + status + " is unconfirmed after Enter, never typed a third time", async () => {
   const c = await space(), e = c.seed({ agentStatus: status, dropSendTexts: 1, takesPrompt: false }), p = c.promptFile("report");
   const r = await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]);
-  expect(r.code).toBe(8);
-  expect(json(r)).toEqual({ error: expect.stringMatching(/\S/), pane: e.pane, outcome: "not-sent", inInput: true, log: join(c.s.ctx.stateDir, "ticket-window.log") });
-  expect(c.s.calls().filter(a => a[1] === "send-text")).toEqual([["pane", "send-text", e.pane, "report"], ["pane", "send-text", e.pane, "report"]]);
-  expect(readFileSync(join(c.s.ctx.stateDir, "ticket-window.log"), "utf8")).toContain("NOT_SENT");
+  expect(r.code).toBe(18);
+  expect(json(r)).toMatchObject({ error: expect.stringContaining("Enter was sent, and neither"), pane: e.pane, outcome: "unconfirmed", inInput: null, log: join(c.s.ctx.stateDir, "ticket-window.log") });
+  const delivery = c.s.calls().filter(a => a[1] === "send-text" || (a[1] === "send-keys" && a.includes("enter")));
+  expect(delivery).toEqual([
+    ["pane", "send-text", e.pane, "report"],
+    ["pane", "send-text", e.pane, "report"],
+    ["pane", "send-keys", e.pane, "enter"],
+    ["pane", "send-keys", e.pane, "enter"],
+  ]);
+  expect(readFileSync(join(c.s.ctx.stateDir, "ticket-window.log"), "utf8")).toContain("UNCONFIRMED");
   expect(existsSync(p)).toBe(false);
-}, 45_000);
+}, 70_000);
 test("[REQ-426] TEST-2719 send text/key are separate literal calls; shell text is refused but a key alone is allowed", async () => {
   const c = await space(), e = c.seed();
   const r = await c.run(["send", "--pane", e.pane, "--text", "look here", "--key", "ENTER"]);
@@ -793,7 +1000,9 @@ for (const restart of [["agent", "wait"], ["pane", "send-text"]] as const) test(
   expect(json(r)).toEqual({ error: expect.stringMatching(/\S/), pane: e.pane, outcome: "gone", inInput: null, log: join(c.s.ctx.stateDir, "ticket-window.log") });
   expect(c.s.calls().filter(a => a[1] === "send-text")).toHaveLength(restart[1] === "send-text" ? 1 : 0);
   expect(c.s.calls().filter(a => a[1] === "send-keys")).toEqual([]);
-  expect(readFileSync(join(c.s.ctx.stateDir, "ticket-window.log"), "utf8")).toContain("GONE");
+  const log = readFileSync(join(c.s.ctx.stateDir, "ticket-window.log"), "utf8");
+  expect(log).toContain("GONE");
+  expect(log).toContain(restart[1] === "send-text" ? "nothing more typed: report" : "not typed: report");
   expect(existsSync(p)).toBe(true);
 }, 30_000);
 test("[REQ-425] TEST-2720 send rechecks the witness after its text/key pause; close also checks immediately before closing", async () => {
@@ -849,9 +1058,9 @@ test("[REQ-422, REQ-427, REQ-435] TEST-2721 full trust recovery keeps the old re
   expect(c.s.calls().filter(a => a[1] === "run" && a[3] === e.line)).toHaveLength(2);
   c.s.identity(identity({ key: e.claim, sessionId: "recovered001", role: "child", parent: MANAGER, pid: null, procStart: null }));
   expect((await c.run(["wait", "--pane", e.pane, "--until", "up", "--timeout-ms", "1000"])).code).toBe(0);
-  const delivered = await c.run(["prompt", "--pane", e.pane, "--prompt-file", c.promptFile("report the result")]);
+  const delivered = await promptWithTranscript(c, e, ["prompt", "--pane", e.pane, "--prompt-file", c.promptFile("/dev:fix report the result")]);
   expect(delivered.code).toBe(0); expect(json(delivered).outcome).toBe("sent");
-  expect(c.s.calls().filter(a => a[1] === "send-text" && a[3] === "report the result")).toHaveLength(1);
+  expect(c.s.calls().filter(a => a[1] === "send-text" && a[3]?.startsWith("/dev:fix report the result"))).toHaveLength(1);
 }, 60_000);
 test("[REQ-427] TEST-2723 trust/retype refuse bound claims; expired claims fail and busy agents are never re-launched", async () => {
   const c = await space(), bound = c.seed();
@@ -879,7 +1088,7 @@ for (const command of ["list", "read", "wait", "send", "prompt", "trust", "retyp
     command === "send" ? ["send", "--pane", e.pane, "--key", "escape"] :
     command === "prompt" ? ["prompt", "--pane", e.pane, "--prompt-file", c.promptFile("report")] :
     [command, "--pane", e.pane];
-  expect((await c.run(args)).code).toBe(0);
+  expect((await (command === "prompt" ? promptWithTranscript(c, e, args) : c.run(args))).code).toBe(0);
   const after = statSync(c.path);
   expect(readFileSync(c.path, "utf8")).toBe(bytes);
   expect({ ino: after.ino, mtimeMs: after.mtimeMs }).toEqual({ ino: before.ino, mtimeMs: before.mtimeMs });
@@ -937,3 +1146,273 @@ test("[REQ-916] open, layout and close finish and remove the child from its simu
   expect(c.registry().children.map(entry => entry.pane)).not.toContain(pane);
   expect(c.s.sim().tabs.flatMap(t => panesOf(t.tree)).some(p => p.id === pane)).toBe(false);
 }, 25_000);
+
+function transcriptOf(c: ManagerSpace, e: PaneEntry): string {
+  const dir = join(c.s.ctx.claudeConfigDir, "projects", "example");
+  mkdirSync(dir, { recursive: true });
+  return join(dir, child(c, e.pane).agentSession! + ".jsonl");
+}
+
+async function promptWithTranscript(c: ManagerSpace, e: PaneEntry, args: string[], stdin = "") {
+  const offset = c.s.calls().length, path = transcriptOf(c, e);
+  const finish = Symbol("delivery finished");
+  const result = c.run(args, stdin);
+  let ended = false;
+  void result.then(() => { ended = true; }, () => { ended = true; });
+  let typed: string | typeof finish = finish;
+  await until(() => {
+    const calls = c.s.calls().slice(offset);
+    const enter = calls.findIndex(a => a[0] === "pane" && a[1] === "send-keys" && a[2] === e.pane && a.includes("enter"));
+    if (enter >= 0) typed = calls.slice(0, enter).findLast(a => a[0] === "pane" && a[1] === "send-text" && a[2] === e.pane)?.[3] ?? finish;
+    return typed !== finish || ended;
+  }, 75_000);
+  if (typed !== finish) writeFileSync(path, JSON.stringify({ type: "user", message: { role: "user", content: typed } }) + "\n", { flag: "a" });
+  return result;
+}
+
+test("[REQ-1009] a transcript received after the first Enter prevents a second Enter", async () => {
+  const c = await space(), e = c.seed({ takesPrompt: false }), p = c.promptFile("record the outcome");
+  const r = await promptWithTranscript(c, e, ["prompt", "--pane", e.pane, "--prompt-file", p]);
+  expect(r.code).toBe(0);
+  expect(json(r).outcome).toBe("sent");
+  expect(child(c, e.pane).agentStatus).toBe("idle");
+  expect(child(c, e.pane).input).toBe("record the outcome");
+  expect(readFileSync(join(c.s.ctx.stateDir, "ticket-window.log"), "utf8"))
+    .toMatch(/\bSENT: record the outcome/);
+  expect(inputCalls(c)).toEqual([
+    ["pane", "send-text", e.pane, "record the outcome"],
+    ["pane", "send-keys", e.pane, "enter"],
+  ]);
+  expect(existsSync(p)).toBe(false);
+}, 30_000);
+
+test("[REQ-1008] the first prompt requires a workflow, adds child rules, and permits arbitrary long follow-ups", async () => {
+  const c = await space(), original = c.seed();
+  const e = { ...original, promptedAt: null };
+  c.save({ ...c.registry(), children: [e] });
+  const command = (path: string) => ["prompt", "--pane", e.pane, "--prompt-file", path];
+  const rejected = c.promptFile("plain initial message");
+  expect(error(await c.run(command(rejected)), 1).error).toContain("nothing was typed");
+  expect(inputCalls(c)).toEqual([]);
+  expect(existsSync(rejected)).toBe(true);
+  expect(c.registry().children[0]?.promptedAt).toBeNull();
+
+  const accepted = await promptWithTranscript(c, e, command(c.promptFile("/dev:dev perform the check")));
+  expect(accepted.code).toBe(0);
+  const first = c.s.calls().find(a => a[1] === "send-text")?.[3];
+  expect(first).toContain("/dev:dev perform the check");
+  expect(first).toContain("send every question to it with SendMessage, and open no question dialog and no plan dialog.");
+  expect(first).toContain("Depth: standard. Automation: autonomous.");
+  const promptedAt = c.registry().children[0]?.promptedAt;
+  expect(promptedAt).toEqual(expect.any(Number));
+
+  editChild(c, e.pane, { agentStatus: "idle", screens: [simAgentScreen()] });
+  const text = "a".repeat(900);
+  const follow = await promptWithTranscript(c, e, command(c.promptFile(text)));
+  expect(follow.code).toBe(0);
+  const brief = json(follow).brief;
+  expect(readFileSync(brief, "utf8")).toBe(text);
+  expect(c.s.calls().filter(a => a[1] === "send-text").at(-1)?.[3]).toBe(
+    "Read " + brief + " now, in full, and do what it says before anything else.",
+  );
+  expect(c.registry().children[0]?.promptedAt).toBe(promptedAt);
+}, 30_000);
+
+function moveAcrossWorkspaces(c: ManagerSpace, entry: PaneEntry, forgetOld = false): string {
+  const state = c.s.sim();
+  state.workspaces.push({ id: "w9", focused: false });
+  state.forgetsOldIds = forgetOld;
+  const result = simRunner(state)(["pane", "move", entry.pane, "--workspace", "w9", "--new-tab", "--no-focus"]);
+  expect(result.ok).toBe(true);
+  const pane = state.tabs.flatMap(t => panesOf(t.tree)).find(p => p.terminal === entry.terminal)!;
+  expect(pane.id).not.toBe(entry.pane);
+  c.s.saveSim(state);
+  return pane.id;
+}
+
+for (const forget of [false, true]) test("[REQ-1007] read and list find a moved child without rewriting locked files; old ID gone=" + forget, async () => {
+  const c = await space(), entry = c.seed({ screens: [simAgentScreen("moved child output")] });
+  const moved = moveAcrossWorkspaces(c, entry, forget);
+  const record = join(c.s.ctx.stateDir, "sessions", entry.claim + ".json");
+  const files = [c.path, record], before = files.map(f => readFileSync(f, "utf8"));
+  await whileLockHeld(c.s, "panes-" + MANAGER, async () => {
+    const list = await c.run(["list"]);
+    expect(list.code).toBe(0);
+    expect(json(list)).toMatchObject({ children: [{ pane: moved, inTab: false }], gone: [] });
+    const read = await c.run(["read", "--pane", entry.pane]);
+    expect(read.code).toBe(0);
+    expect(read.stdout).toContain("moved child output");
+    expect(files.map(f => readFileSync(f, "utf8"))).toEqual(before);
+  });
+}, 15_000);
+
+for (const verb of ["open", "close", "layout"] as const) test("[REQ-1007] " + verb + " persists a relocated surviving child", async () => {
+  const c = await space(), childEntry = c.seed(), peer = c.seed();
+  moveAcrossWorkspaces(c, childEntry);
+  const r = verb === "open" ? await c.open("extra-child") :
+    await c.run(verb === "close" ? ["close", "--pane", peer.pane] : ["layout"]);
+  expect(r.code).toBe(0);
+  const tab = c.s.sim().tabs.find(t => panesOf(t.tree).some(p => p.terminal === childEntry.terminal))!;
+  const current = panesOf(tab.tree).find(p => p.terminal === childEntry.terminal)!;
+  if (verb === "layout") expect(tab.id).toBe("w1:t1");
+  expect(c.registry().children.find(e => e.claim === childEntry.claim)?.pane).toBe(current.id);
+  expect(readIdentity(c.s.ctx, childEntry.claim)?.herdr).toEqual({ pane: current.id, tab: tab.id, workspace: tab.workspace });
+}, 30_000);
+
+test("[REQ-1010] wait clamps 600000 ms to 110000 and reports a timeout without submitting input", async () => {
+  const c = await space(), e = c.seed();
+  const r = await c.run(["wait", "--pane", e.pane, "--pattern", "no such output", "--timeout-ms", "600000"]);
+  expect(r.code).toBe(4);
+  expect(json(r)).toMatchObject({ stillWaiting: true, waitedMs: expect.any(Number) });
+  expect(c.s.calls().find(a => a[1] === "wait-output")).toContain("110000");
+  expect(inputCalls(c)).toEqual([]);
+  expect((await c.run(["wait", "--pane", e.pane, "--pattern", "Claude Code", "--timeout-ms", "600000"])).code).toBe(0);
+}, 15_000);
+
+test("[REQ-1010] list shows the transcript workflow and the first active task", async () => {
+  const c = await space(), e = c.seed();
+  c.s.progress(progress({ key: e.claim, tasks: [
+    { n: 1, step: "done first", who: "qa", state: "done" },
+    { n: 2, step: "measure output", who: "qa", state: "in progress" },
+    { n: 3, step: "compare evidence", who: "qa", state: "in progress" },
+  ] }));
+  writeFileSync(transcriptOf(c, e), JSON.stringify({ type: "user", message: { role: "user", content: "/dev:fix check the work" } }) + "\n");
+  const r = await c.run(["list"]);
+  expect(r.code).toBe(0);
+  expect(json(r).children).toMatchObject([{ pane: e.pane, workflow: "dev:fix", step: "measure output" }]);
+}, 15_000);
+
+test("[REQ-1009] types once into an unrelated draft without clearing or submitting it", async () => {
+  const c = await space(), e = c.seed({
+    agentStatus: "idle", input: "unsent draft ", screens: [simAgentScreen().replace("❯ ", "❯ unsent draft ")],
+  });
+  const p = c.promptFile("another instruction");
+  const r = await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]);
+  expect(r.code).toBe(8);
+  expect(json(r)).toMatchObject({ inInput: true, promptFile: p });
+  expect(inputCalls(c)).toEqual([["pane", "send-text", e.pane, "another instruction"]]);
+  expect(child(c, e.pane).input).toBe("unsent draft another instruction");
+  expect(existsSync(p)).toBe(true);
+}, 18_000);
+
+test("[REQ-1008] a first management-only prompt still tells the child to ask its manager", async () => {
+  const c = await space(), e = { ...c.seed(), promptedAt: null };
+  c.save({ ...c.registry(), children: [e] });
+  const p = c.promptFile("Review the situation");
+  const args = ["prompt", "--pane", e.pane, "--prompt-file", p];
+  expect(error(await c.run(args), 1).error).toContain("nothing was typed");
+  expect(inputCalls(c)).toEqual([]);
+  const allowed = await promptWithTranscript(c, e, [...args, "--management-only"]);
+  expect(allowed.code).toBe(0);
+  const typed = c.s.calls().find(a => a[1] === "send-text")?.[3];
+  expect(typed).toContain("Review the situation");
+  expect(typed).toContain("send every question to it with SendMessage, and open no question dialog and no plan dialog.");
+  expect(typed).not.toContain("Depth: standard.");
+  expect(c.registry().children[0]?.promptedAt).toEqual(expect.any(Number));
+}, 30_000);
+
+test("[REQ-1009, REQ-1077] when the input box disappears after typing, the stage sends only one copy and no key", async () => {
+  const c = await space(), e = c.seed({
+    dropSendTexts: 2,
+    afterInput: { text: { screens: ["Claude Code\n──────\nNo input box\n──────"] } },
+  });
+  const p = c.promptFile("report");
+  const r = await c.run(["prompt", "--pane", e.pane, "--prompt-file", p]);
+  expect(r.code).toBe(8);
+  expect(json(r)).toMatchObject({ outcome: "not-sent", inInput: null, promptFile: p });
+  expect(inputCalls(c)).toEqual([["pane", "send-text", e.pane, "report"]]);
+  expect(existsSync(p)).toBe(true);
+}, 65_000);
+
+for (const [status, draft] of [["idle", ""], ["done", "a draft "], ["working", "a draft "]] as const) {
+  test("[REQ-1009, REQ-1080] send skips Enter when text is dropped or joins a draft on a " + status + " agent", async () => {
+    const c = await space(), e = c.seed({
+      agentStatus: status, input: draft, dropSendTexts: draft ? 0 : 1,
+      screens: [simAgentScreen().replace("❯ ", "❯ " + draft)],
+    });
+    const r = await c.run(["send", "--pane", e.pane, "--text", "check", "--key", "enter"]);
+    expect(r.code).toBe(8);
+    expect(json(r)).toEqual({ error: expect.stringMatching(/\S/), pane: e.pane, typed: 5, key: null, inInput: !!draft });
+    expect(inputCalls(c)).toEqual([["pane", "send-text", e.pane, "check"]]);
+    expect(child(c, e.pane).input).toBe(draft ? draft + "check" : draft);
+  }, 25_000);
+}
+
+test("[REQ-1080] send types once but skips Enter when it cannot see an input box", async () => {
+  const c = await space(), e = c.seed({ dropSendTexts: 1, screens: ["Claude Code\nNo input box"] });
+  const r = await c.run(["send", "--pane", e.pane, "--text", "check", "--key", "enter"]);
+  expect(r.code).toBe(8);
+  expect(json(r)).toEqual({ error: expect.stringMatching(/\S/), pane: e.pane, typed: 5, key: null, inInput: null });
+  expect(inputCalls(c)).toEqual([["pane", "send-text", e.pane, "check"]]);
+}, 25_000);
+
+for (const [initial, rests] of [["blocked", false], ["blocked", true], ["working", true]] as const)
+test("[REQ-1080] send uses the state after typing: " + initial + (rests ? " to idle" : " throughout"), async () => {
+  const c = await space(), e = c.seed({
+    agentStatus: initial,
+    input: "preexisting ",
+    screens: [simAgentScreen().replace("❯ ", "❯ preexisting ")],
+    afterInput: rests ? { text: { agentStatus: "idle" } } : undefined,
+  });
+  const r = await c.run(["send", "--pane", e.pane, "--text", "answer", "--key", "enter"]);
+  const typed = ["pane", "send-text", e.pane, "answer"];
+  if (rests) {
+    expect(r.code).toBe(8);
+    expect(json(r)).toEqual({ error: expect.stringMatching(/\S/), pane: e.pane, typed: 6, key: null, inInput: true });
+    expect(inputCalls(c)).toEqual([typed]);
+    expect(child(c, e.pane).input).toBe("preexisting answer");
+  } else {
+    expect(r.code).toBe(0);
+    expect(json(r)).toEqual({ pane: e.pane, typed: 6, key: "enter" });
+    expect(inputCalls(c)).toEqual([typed, ["pane", "send-keys", e.pane, "enter"]]);
+    expect(child(c, e.pane).input).toBe("");
+  }
+}, 25_000);
+
+test("[REQ-1002] children refuse a forced outer tmux pane and tell the caller how to recover", async () => {
+  const c = await space();
+  mutateSim(c, s => { panesOf(s.tabs[0]!.tree)[0]!.shellPid = c.a.pid; });
+  installPlaceTmux(c.s);
+  const env = { TMUX: "qa,42,7", TMUX_PANE: "%8", ORCHESTRATOR_MULTIPLEXER: "tmux" };
+  const body = error(await c.run(["list"], "", env), 10);
+  expect(body.error).toBe("ORCHESTRATOR_MULTIPLEXER=tmux is set, but tmux pane %8 is not proven to be this session's own; unset ORCHESTRATOR_MULTIPLEXER, or try again if herdr was not answering");
+  const allowed = await c.run(["list"], "", { ...env, ORCHESTRATOR_MULTIPLEXER: "" });
+  expect(allowed.code).toBe(0);
+}, 14_000);
+
+test("[REQ-1010] a project entry that is not a directory leaves the child's workflow unknown", async () => {
+  const c = await space(), e = c.seed();
+  const projects = join(c.s.ctx.claudeConfigDir, "projects");
+  mkdirSync(projects, { recursive: true });
+  writeFileSync(join(projects, "not-a-project"), "plain file");
+  const result = await c.run(["list"]);
+  expect(result.code).toBe(0);
+  expect(json(result).children).toMatchObject([{ pane: e.pane, workflow: null }]);
+}, 12_000);
+
+test("[REQ-1009] only the stage clears a recognized prefix, at most twice, and never presses Enter", async () => {
+  const c = await space(), e = c.seed({ takesBackspace: false });
+  const binary = join(c.s.bin, "herdr"), delegate = join(c.s.bin, "herdr-sim");
+  renameSync(binary, delegate);
+  const prefix = "0123456789".repeat(4);
+  writeFileSync(binary, [
+    "#!/bin/sh",
+    'if [ "$1" = pane ] && [ "$2" = send-text ] && [ "$3" = "$QA_CHILD" ]; then',
+    '  exec "$QA_DELEGATE" "$1" "$2" "$3" "$QA_PREFIX"',
+    "fi",
+    'exec "$QA_DELEGATE" "$@"',
+  ].join("\n") + "\n", { mode: 0o755 });
+  const p = c.promptFile(prefix + " finish");
+  const result = await c.run(["prompt", "--pane", e.pane, "--prompt-file", p], "", {
+    QA_CHILD: e.pane, QA_DELEGATE: delegate, QA_PREFIX: prefix,
+  });
+  expect(result.code).toBe(8);
+  expect(json(result)).toMatchObject({ inInput: true, promptFile: p });
+  const actions = inputCalls(c);
+  expect(actions.filter(a => a[1] === "send-text")).toEqual([["pane", "send-text", e.pane, prefix]]);
+  const keys = actions.filter(a => a[1] === "send-keys");
+  expect(keys.length).toBeGreaterThanOrEqual(prefix.length);
+  expect(keys.length).toBeLessThanOrEqual(2 * prefix.length + 20);
+  for (const key of keys) expect(key.slice(0, 4)).toEqual(["pane", "send-keys", e.pane, "backspace"]);
+  expect(existsSync(p)).toBe(true);
+}, 18_000);

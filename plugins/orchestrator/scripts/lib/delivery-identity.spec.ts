@@ -46,7 +46,7 @@ test("TEST-2 [REQ-2] both full 40-character ends must be inside the last input b
   expect(inputHolds(`${tail}\n${box}${head} middle ${tail.slice(0, -1)}`, prompt)).toBe("partial");
   expect(inputHolds(`${head}\n${box}${head.slice(1)} middle ${tail}`, prompt)).toBe("partial");
   expect(inputHolds(`${box}${prompt}\nanswer\n${box}`, prompt)).toBe("none");
-  expect(inputHolds(prompt, prompt)).toBe("none");
+  expect(inputHolds(prompt, prompt)).toBe("unseen");
 });
 
 function transport(mux: "tmux" | "herdr", screen: string, status: "working" | "done") {

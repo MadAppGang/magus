@@ -46,12 +46,25 @@ is skipped.
    and type `/orchestrator:triage`. That session is triage from then on.
 2. Ask triage to start a ticket, or run `/orchestrator:start-ticket <ref>` yourself in the
    triage session. It reads the ticket, picks the window colour from its labels (bug red, feature green,
-   improvement blue), opens a new tmux window or herdr tab with a worktree, types
-   `/orchestrator:manager <id> <url> — <title>` into the new Claude Code session there, and
-   sets the ticket in progress.
+   improvement blue), opens a new tmux window or herdr tab with a worktree, types the ticket's
+   workflow into the new Claude Code session there, and sets the ticket in progress. The prompt is
+   `/dev:fix <id> <url> — <title>` for a bug, and
+   `/dev:dev <id> <url> — <title>. Automation: autonomous.` for a feature or an improvement. A
+   ticket with no kind label is not started: triage asks you once which kind it is and sets the
+   label first.
 3. When a ticket needs work in another repo, its manager opens a child beside itself, in a
-   pane of its tmux window or herdr tab, with `/orchestrator:child`. You
-   do not start children yourself.
+   pane of its tmux window or herdr tab, and gives it a workflow and its part as the first
+   prompt. You do not start children yourself.
+
+A started session is not told its role by a skill: the SessionStart hook puts the rules of its
+role into its first context, with the paths of the full skill and of the shared rules.
+`/orchestrator:manager` and `/orchestrator:child` are for a session you start by hand, and for one
+that manages or reads and changes no code.
+
+**Running a script.** The commands below are written the way the sessions run them, with
+`${CLAUDE_PLUGIN_ROOT}` for this plugin's folder. In a terminal of your own, put the folder in its
+place. `--cwd`, `--env-file=/dev/null` and `--config=/dev/null` keep Bun from reading the `.env` and
+`bunfig.toml` of the folder you are in; a relative path you pass still counts from that folder.
 
 Starts are one at a time per checkout: the window runs `git pull --ff-only`, the optional
 `magus sync` and the worktree creation on the same main checkout. The launcher holds a
@@ -83,7 +96,7 @@ start, plus the manager assigning the issue to itself.
 window name, so every level agrees on them:
 
 ```
-bun scripts/ticket-ref.ts '<ref>' [--labels <comma-separated>] [--words "<w1 w2 …>"] [--dir <checkout>]
+bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/ticket-ref.ts" '<ref>' [--labels <comma-separated>] [--words "<w1 w2 …>"] [--dir <checkout>]
 ```
 
 It prints `{tracker, id, slug, repo, number, colour, name}`; `colour` and `name` are `null`
@@ -98,21 +111,44 @@ not recognise.
 
 Two separate facts decide where things open, and they are never merged.
 
-**Where this session lives** is always detected. It decides the session's record, the band's
-Jump and Show, the herdr sidebar, and where this session's children open. The first row that
-matches decides:
+**Where this session lives** is always detected, from the pane that runs it now. It decides the
+session's record, the band's Jump and Show, the herdr sidebar, and where this session's children
+open. The variables a multiplexer sets in a pane never change when the pane moves, and a process
+started elsewhere can carry another pane's, so a variable only says which pane to look at first.
+The pane is proven when its shell is an ancestor of this process, and its tab, window and
+workspace come from what the multiplexer answers now. When panes of both host it, one multiplexer
+runs inside the other, and the nearer pane is the place. When that is a tmux pane whose window is in
+several sessions and `TMUX` names none of them, the place is `unreadable`, never the herdr pane
+around it. Otherwise the first line that gives a pane decides:
 
-| Condition | This session is |
+1. herdr's variables are set: the panes that carry this session's id and the pane `HERDR_PANE_ID`
+   names, until one hosts this process. This is also the answer for herdr inside tmux.
+2. `TMUX_PANE` is set: that tmux pane, when it hosts this process. This is also the answer for a
+   tmux inside herdr. When herdr's variables are set and herdr gave no usable answer for line 1,
+   it is not taken: it may be the pane around herdr. When herdr runs inside that tmux pane, every
+   herdr pane is asked first, as in line 3, and the tmux pane is not taken.
+3. herdr is installed: every other herdr pane, as in line 1.
+4. The one herdr pane that carries this session's id, when its processes could not be read. When the
+   pane `TMUX_PANE` names hosts this process or could not be read either, this one is not taken, and
+   the place is `unreadable`.
+
+When no line gives a pane, the place is one of:
+
+| Place | Means |
 |---|---|
-| `ORCHESTRATOR_MULTIPLEXER=tmux` | tmux; an error when `TMUX` is unset |
-| `ORCHESTRATOR_MULTIPLEXER=herdr` | herdr; an error when `HERDR_PANE_ID` is unset |
-| `ORCHESTRATOR_MULTIPLEXER` set to anything else | an error |
-| `HERDR_ENV=1` with `HERDR_PANE_ID` set, and herdr does not deny hosting this process | herdr, also when it runs inside tmux |
-| `TMUX` set | tmux, also when herdr variables were inherited from a herdr around that tmux |
-| otherwise | an error: not inside tmux or herdr |
+| `none` | in neither tmux nor herdr |
+| `unknown` | in one of them, but not which pane |
+| `unreadable` | a call failed or ran out of time before anything was proven, or the nearest pane is a tmux one whose session is not known |
 
-herdr's answer is checked against this process's ancestors. When herdr cannot say (a timeout,
-a blocked socket), the variables are trusted.
+It is never guessed from the focused workspace. A failed read leaves the place the session's record
+already holds, and the next command that finds the pane corrects it. So a pane you move to another
+tab or workspace is followed.
+
+`ORCHESTRATOR_MULTIPLEXER=tmux` or `herdr` forces that one; an unset `TMUX` or `HERDR_PANE_ID` is
+then an error, and so is any other value. It does not change which pane is the nearer one: when the
+forced pane is the outer of two nested ones, or herdr could not be read to rule that out for tmux,
+new ticket windows still open there, but it is not stored as the session's place, and `title` and
+`child-pane` refuse it.
 
 **Where a new ticket window opens** is what the stored choice is for, and only in the
 ambiguous cases. It does not move children:
@@ -123,21 +159,21 @@ ambiguous cases. It does not move children:
 | herdr inside tmux | set | what is stored |
 | herdr inside tmux | none | herdr tabs, and triage asks once |
 | herdr | ignored | herdr tabs |
-| tmux, herdr installed | `herdr` | herdr tabs; this session's own children stay in this tmux window |
+| tmux, herdr installed | `herdr` | refused with exit 11: this session has no herdr workspace. Start from a herdr tab, or store `tmux` |
 | tmux, herdr installed | `tmux` | tmux windows |
 | tmux, herdr installed | none | tmux windows, and triage asks once |
 | tmux, herdr not installed | ignored | tmux windows; nothing is asked |
 
 Only triage asks, once per user, and stores the answer. A manager reads where it runs and
-never asks. With a stored `herdr` from a plain tmux session, the tab opens in the workspace
-`HERDR_WORKSPACE_ID` names, else in herdr's focused workspace; with no herdr server answering,
-the start exits 1 and says so.
+never asks. The tab opens in the workspace this session's own pane is in, and the window in its
+own tmux session. herdr inside tmux with `tmux` stored opens the window in the tmux around it, and
+exits 11 when that session cannot be found.
 
 The answer lives in `config.json` in the state directory, and `scripts/orch-config.ts` reads
 and writes it:
 
 ```
-bun scripts/orch-config.ts multiplexer [--set herdr|tmux | --claim-question]
+bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-config.ts" multiplexer [--set herdr|tmux | --claim-question]
 ```
 
 It prints `session`, `windows`, `stored`, `storedError`, `herdrInstalled` and `config`, with
@@ -153,24 +189,27 @@ its tmux window, or of its herdr tab. One script does it under both, `scripts/ch
 Only the live owner of a manager record may run it; a child is refused by the guard as well.
 
 ```
-bun scripts/child-pane.ts <command> …
+bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/child-pane.ts" <command> …
 ```
 
 | Command | Does |
 |---|---|
 | `open --name <slug> --colour <c> [--dir <main checkout>] [--ticket '<id>'] [--ticket-url <url>] [--model M] [--effort E] [--launch <cmd>] [--past-limit] [--no-wait]` | Checks the checkout, opens a pane, lays out the window or tab and types the child's launch line. Takes the checkout's start lock, held until Claude Code is up |
-| `wait --pane <p> [--until up\|detected\|idle\|working\|blocked\|done \| --pattern <text> …] [--timeout-ms N]` | Waits for an agent state or for text on the screen. At most 110 s per call. `done` is herdr's only |
-| `prompt --pane <p> --prompt-file <path\|->` | Delivers a one-line prompt under the same rules as a ticket start. The file must sit outside every checkout. A prompt over 600 characters is written once, to a file of its own, `prompts/<child name>.<epoch ms>.brief.txt` (with a `-<n>` suffix after the time if that name is taken), and only its head (the text before the first " — ") is typed, with the brief's path. A prompt with no such head, or with a head too long to type, is refused with exit 1 and nothing typed. A prompt file in the prompts directory is deleted once the prompt is sent; if that fails, the result still reports the delivery, and `promptFileKept` names the file and why |
+| `wait --pane <p> [--until up\|detected\|idle\|working\|blocked\|done \| --pattern <text> …] [--timeout-ms N]` | Waits for an agent state or for text on the screen. At most 110 s per call: a longer `--timeout-ms` is cut to that, and the answer says `stillWaiting: true` when only the time ran out. `done` is herdr's only |
+| `prompt --pane <p> --prompt-file <path\|-> [--management-only]` | Delivers a one-line prompt under the same rules as a ticket start. The first prompt to a child must start with `/dev:dev`, `/dev:fix` or `/dev:debug`, unless `--management-only` is given; the script adds, before its first " — ", the sentence that names this manager as the one who answers questions, and for `/dev:dev` also `Depth: standard.` and `Automation: autonomous.` when the prompt names none. Later prompts need no workflow. The file must sit outside every checkout. A prompt over 600 characters is written once, to a file of its own, `prompts/<child name>.<epoch ms>.brief.txt` (with a `-<n>` suffix after the time if that name is taken). Then only the head of a first prompt, the text before the first " — ", is typed with the brief's path, and a later prompt becomes one line that tells the child to read the file. A first prompt, or one that starts with `/`, with no such head or with a head too long to type, is refused with exit 1 and nothing typed. A prompt file in the prompts directory is deleted once Enter was sent (exits 0 and 18) and kept after any other exit; if deleting it fails, the result still reports the delivery, and `promptFileKept` names the file and why |
 | `send --pane <p> [--text <t> \| --text-file <path\|->] [--key <name>]` | Types into a running agent, or sends one key. Text over 600 characters is refused with exit 1 and nothing typed; no brief is written, since `send` is for keys and short answers |
 | `trust --pane <p>` | Types a plain `claude`, to accept the trust dialog |
 | `retype --pane <p>` | Types the child's launch line again |
 | `read --pane <p> [--lines N]` | Prints the screen as text |
-| `list` | The children and their agent states; `relayout` is true when a pane closed behind its back |
+| `list` | The children and their agent states, with the `workflow` each was last asked to run and `step`, the step in progress in its own task table, each null when unknown; `relayout` is true when a pane closed behind its back |
 | `close --pane <p> [--force]` | Closes the pane and re-lays the window or tab. A pane running another agent is never closed |
-| `layout` | Re-applies the layout now |
+| `layout` | Brings children whose pane was moved to another tab back, and re-applies the layout now |
 
 Each prints one JSON document on stdout (`read` prints text); a failure is
 `{"error":"<sentence>", …}`. `open` and `list` name the `multiplexer`.
+
+A child whose pane was moved keeps its place in the list: `open`, `close` and `layout` write its
+new pane id, and its old id on a command line still means it until then.
 
 A pane counts as the child's only while it shows the witness it had when it opened: herdr's
 terminal id, or tmux's pane id with the pid of the pane's own process. The witness is read
@@ -186,21 +225,24 @@ other start), and to a new process once the recorded one no longer runs.
 | Exit | Meaning |
 |---|---|
 | `0` | Done, including an `open` or `close` whose layout was refused or failed with nothing stranded |
-| `1` | Bad input, a multiplexer error, the registry could not be read or written, a shell never ready, a claim expired, a registry of children opened under the other multiplexer, `wait --until done` under tmux, `prompt`: a prompt over 600 characters with no `<command> — ` head, or a head too long to type; `send`: text over 600 characters. From `prompt` and `send`, an error that says `nothing was typed` left the pane untouched; any other from `prompt` may come after the prompt was typed |
+| `1` | Bad input, a multiplexer error, the registry could not be read or written, a shell never ready, a claim expired, a registry of children opened under the other multiplexer, `wait --until done` under tmux, `prompt`: a first prompt that starts with no workflow and no `--management-only`, a first or a slash prompt over 600 characters with no `<command> — ` head, or a head too long to type; `send`: text over 600 characters. From `prompt` and `send`, an error that says `nothing was typed` left the pane untouched; any other from `prompt` may come after the prompt was typed |
 | `2` | `open`: the checkout is off its default branch |
 | `3` | `open`: the worktree exists, or a live child already has that name |
-| `4` | `wait`, `prompt`: timeout. From `wait --until up`, `status: "unbound"` means Claude Code is up but has not bound the child's claim; `unboundMs` says for how long, counted only while it is named, past `starting` and not `blocked`. `bind` says what the store shows: `claimFile` (whether the claim file exists), `claimAgeMs` (its age, null without one), `record` (whether a record exists for the claim) and `attempt` (the SessionStart hook's last breadcrumb for the claim, `{ sessionId, result, reason, at }`, or null). The error says the same in words: the hook's reason when it left a breadcrumb (`no-claim-env`, `claim-unreadable`, `claim-missing`, `record-exists`, `bad-session-id`, `owner-live`), else that the hook has not run for the claim. From 45 s without a breadcrumb, the error says the session-record hook never ran for the claim and asks whether the orchestrator plugin is loaded in the directory the child runs in (its worktree for the default launch); a slow start may still bind |
-| `5` | The pane is gone, or its witness changed; no further input was sent |
+| `4` | `wait`, `prompt`: timeout. `wait` adds `stillWaiting: true` and `waitedMs`: only this call's time ran out, so the same call may run again. From `wait --until up`, `status: "unbound"` means Claude Code is up but has not bound the child's claim; `unboundMs` says for how long, counted only while it is named, past `starting` and not `blocked`. `bind` says what the store shows: `claimFile` (whether the claim file exists), `claimAgeMs` (its age, null without one), `record` (whether a record exists for the claim) and `attempt` (the last breadcrumb a hook left for the claim, `{ sessionId, result, reason, at }`, or null). The error says the same in words: the hook's reason when it left a breadcrumb (`no-claim-env`, `claim-unreadable`, `claim-missing`, `record-exists`, `bad-session-id`, `owner-live`), else that the hook has not run for the claim. From 45 s without a breadcrumb, the error says the session-record hook never ran for the claim and asks whether the orchestrator plugin is loaded in the directory the child runs in (its worktree for the default launch); a slow start may still bind. From `prompt`: nothing was typed, and the prompt file is kept |
+| `5` | The pane is gone, or its witness changed; or, for `prompt`, another Claude Code session runs in it. No further input was sent |
 | `6` | A lock stayed busy for 120 s (`status: "checkout-busy"` for the checkout's); nothing was created |
 | `7` | `wait --until up`, `prompt`: the checkout is untrusted |
-| `8` | `prompt`: not sent |
+| `8` | `prompt`, and `send` of a text with `--key enter` to an agent in any state but `blocked` and `starting`, a working one too: the input box did not hold the whole line and nothing beside it, so Enter was not sent, and nobody should press it. A beginning of the line, at least 40 characters and alone in the box, is cleared, and no other text. `inInput` says what is there now. `false`: the box is empty, and the same command may run once more. `true`: text is left: somebody's own draft, this line behind such a draft, a part of this line, or only Claude Code's hint. `null`: the screen showed no input box, or could not be read. After `true` or `null`, press no key, clear nothing and type nothing: read the pane, and tell the user that the line may stand behind their own draft. For `prompt`, `promptFile` names the kept prompt file when it is in the prompts directory |
 | `9` | Not a manager, or not the record's live owner |
-| `10` | This session runs in neither tmux nor herdr, its own pane is unknown (`TMUX_PANE` or `HERDR_PANE_ID`), or `ORCHESTRATOR_MULTIPLEXER` forces the outer of two nested multiplexers |
+| `10` | This session runs in neither tmux nor herdr, its own pane is unknown or could not be read, or `ORCHESTRATOR_MULTIPLEXER` forces a multiplexer whose pane is not proven to be this session's own; the error then says to unset it |
 | `11` | Not a child pane of this manager |
 | `12` | `open`: 10 children are open and `--past-limit` was not given |
 | `13` | The pane's state does not allow it; `status` says which: `not-up`, `blocked`, `working`, `other-agent`, `unbound`, `busy` or `bound`. `prompt` gives `unbound` after 60 s, with the same `bind` facts and error as `wait --until up` |
 | `14` | The layout left a pane outside the herdr tab; `layout.error` names the command that puts it back |
 | `15` | `layout`: refused for panes the orchestrator did not open |
+| `16` | `prompt`: another delivery for that pane is running (`outcome: "duplicate"`); nothing was typed |
+| `17` | `prompt`: the delivery was stopped by `--cancel-deliver` (`outcome: "cancelled"`); nothing was typed |
+| `18` | `prompt`: Enter was sent, and neither the child's transcript nor its screen shows the prompt (`outcome: "unconfirmed"`). Also when the delivery was stopped at its limit of 480 s after it had begun to type; the prompt may then stand in the input box without its Enter. Never send it again and press no key: read the pane |
 
 **The layout.** After every open and close the window or tab is laid out as main-columns: the
 manager full height on the left, the children in columns of two, in the order they started.
@@ -246,17 +288,21 @@ its manager's window or session, so it never opens one.
 git pull --ff-only && { magus sync, when magus is installed } && <launch>
 ```
 
-Inside tmux it opens a window in the current session; inside herdr, a tab in the current
-workspace that does not take focus. When both are in play, "Choosing the multiplexer" above
+Inside tmux it opens a window in this session's own tmux session; inside herdr, a tab in this
+session's own workspace. Neither takes the focus. When both are in play, "Choosing the multiplexer" above
 says which. By default `<launch>` starts Claude Code in a new worktree named after the ticket:
 
 ```
-ORCHESTRATOR_CLAIM='l-<id>' CLAUDE_WT_NAME=<name> CLAUDE_WT_COLOUR=<colour> claude -w <name> -n <name> [--model M] [--effort E] '/color <colour>'
+ORCHESTRATOR_CLAIM='l-<id>' CLAUDE_WT_NAME=<name> CLAUDE_WT_COLOUR=<colour> claude -w <name> -n <name> --plugin-dir <folder> … [--model M] [--effort E] '/color <colour>'
 ```
 
+The `--plugin-dir` folders are this plugin and every plugin it depends on, so the session has them
+whatever the repo installs. They are typed without quotes: a folder whose path holds a space, a
+quote, `~` or `$` is refused with exit 1 before anything opens, and so is a missing dependency.
+
 **The launch claim.** Before it types or prints a line, the launcher writes a one-shot claim
-under a fresh launch id: the new session's role (manager for a window, child for
-`--print-line`), its name, its ticket, its parent (the launching session's own record) and
+under a fresh launch id: the new session's role (manager for a window, child for a line that
+`child-pane.ts` asks for), its name, its ticket, its parent (the launching session's own record) and
 the product. The line carries only `ORCHESTRATOR_CLAIM='l-<id>'`, plus
 `ORCHESTRATOR_STATE_DIR` when that is set. The first Claude Code session that starts with
 that id binds itself to the claim and becomes that role in the family. A session nested
@@ -270,36 +316,48 @@ called as:
 <launch> <name> <colour> [-- <claude flags>]
 ```
 
-The flags after `--` are the `--model` and `--effort` the start asked for, if any. The
+The flags after `--` are the `--plugin-dir` folders, and the `--model` and `--effort` the start
+asked for, if any. The
 command must start Claude Code in a worktree named `<name>`, and must type no prompt itself:
 the launcher's second stage waits for Claude Code to come up and types the prompt.
 
 | Flag or variable | Does |
 |---|---|
-| `--name <name>`, `--colour <colour>` | The window, worktree and branch name, and its colour. Required |
-| `--prompt "<text>"` | The prompt typed once Claude Code is up |
+| `--name <name>`, `--colour <colour>` | The window, worktree and branch name, and its colour. Required. The colour comes from the ticket's kind label, so a start with no colour, or with `null`, is refused and says to set a label |
+| `--prompt "<text>"` | The prompt typed once Claude Code is up. It must start with `/dev:dev`, `/dev:fix` or `/dev:debug` |
+| `--management-only` | The session runs no workflow, so any prompt, or none, is accepted |
+| `--ticket-text-file <file>` | A file with the ticket's text in the tracker. It is copied to `briefs/<claim>.md` in the state directory, and the new session's brief names that copy |
 | `--ticket '<id>'`, `--ticket-url '<url>'` | The ticket the new session works, recorded in its claim. Single-quote them: an unquoted `#123` starts a shell comment. A bare number becomes `owner/repo#N` from the checkout's origin. A child started by a manager carries the manager's own ticket, whichever repo it runs in; a `--ticket` naming another ticket is refused |
 | `--also-ticket '<id>,<id>'` | Further tickets a manager works on the same branch, up to 5, each in the `--ticket` form. Recorded in the claim, so the manager may comment on them as on its own ticket. Needs `--ticket`; a child keeps none |
 | `--dir <checkout>` | Start at another repo's main checkout instead of the current one |
-| `--session <name>` | The tmux session to open the window in. tmux only |
+| `--session <name>` | The tmux session to open the window in, created when it is missing. Without the flag the window opens in the caller's own session, and none is ever created. tmux only |
 | `--model <id>`, `--effort <level>` | Passed to Claude Code |
 | `--launch <command>` | Your own launch command, as above |
-| `--print-line` | Check the checkout, write the child's claim, and print the child line as JSON `{dir, branch, name, colour, line, claim}`, where `line` is `cd '<checkout>' && git pull --ff-only && { magus sync, when magus is installed } && <launch>`. Opens nothing, takes no lock, needs no multiplexer. Not combinable with `--prompt`, `--session`, `--no-wait` or `--dry-run` |
 | `--no-wait` | Return without waiting for a busy lock |
 | `--dry-run` | Print what it would do, including the commands, without opening anything or writing a claim (the line shows `ORCHESTRATOR_CLAIM='l-dry-run'`) |
 
-The environment variables it reads are in "Environment variables" below.
+The environment variables it reads are in "Environment variables" below. `--print-line` is
+internal: it is how `child-pane.ts` gets a child's line, and the guard refuses it in a manager's or
+child's Bash call.
 
 The JSON a start prints names the `multiplexer`, the tmux `session` and `window` or the
-herdr `tab`, the `pane`, the `dir`, whether it typed the line, and the `log`.
+herdr `workspace` and `tab`, `via` (how this session's own pane was found: `process`, `session` or
+`variable`; null with `--session`), the `pane`, the `dir`, whether it typed the line, and the `log`.
 
 | Exit | Meaning |
 |---|---|
-| `0` | Opened, would open (`--dry-run`), or line printed (`--print-line`) |
-| `1` | Bad input, not inside tmux or herdr, `--session` under herdr, a tmux, herdr or git error, or the claim could not be written (nothing is typed or printed then) |
+| `0` | Opened, or would open (`--dry-run`) |
+| `1` | Bad input, no colour, a prompt that starts with no workflow, an unreadable `--ticket-text-file`, a plugin folder of the launch line that is missing or needs quotes, not inside tmux or herdr, `--session` under herdr, a tmux, herdr or git error, or the claim could not be written (nothing is typed or printed then) |
 | `2` | The main checkout is off its default branch |
-| `3` | The worktree already exists |
+| `3` | The worktree already exists. This and `2` are checked again once the checkout's lock is held, with `--session` too |
 | `6` | Another start in the same checkout still holds the lock |
+| `11` | Which pane this session runs in is unknown or could not be read, or the stored multiplexer has no place for this session. The place is read again after a wait for the checkout's lock, so this exit can also come then (`after waiting for the checkout's lock: …`). Nothing was opened |
+
+A start that opened nothing leaves no claim and no copy of the ticket's text, whatever its exit.
+
+The detached second stage that types the prompt has exits of its own: `0` sent or ready, `1`
+`FAILED`, `4` `TIMEOUT`, `5` `GONE`, `7` `UNTRUSTED`, `8` `NOT_SENT`, `9` `DUPLICATE`, `10`
+`CANCELLED`, `18` `UNCONFIRMED`.
 
 ### State
 
@@ -309,7 +367,7 @@ set, else in `~/.claude/orchestrator/`:
 | Path | Contents |
 |---|---|
 | `ticket-window.log` | Per start from the second stage: `STARTED (pid N)` first, then a `WAITING <s>s: <why>` line 10 s in and every 30 s while it waits, then one outcome: `SENT`, `READY`, `TIMEOUT`, `GONE`, `UNTRUSTED`, `FAILED`, `DUPLICATE`, `CANCELLED`, or one of the outcomes below |
-| `deliveries/` | One lock, one record and at most one cancel marker per pane with a prompt being delivered: the lock keeps a second delivery from typing into the same pane, and the record says whether the prompt was typed, for `--cancel-deliver`. `orch-state prune` removes any older than 24 hours |
+| `deliveries/` | One lock, one record and at most one cancel marker per terminal with a prompt being delivered. They are named by what stays when the pane moves: herdr's terminal id, or tmux's pane id and pane process; by the pane id when that is not known. The lock keeps a second delivery from typing into the same terminal. The record says whether the prompt was typed, for `--cancel-deliver`, and after `NOT_SENT` whether text is left in the input box. `orch-state prune` removes any older than 24 hours |
 | `locks/<checkout>` | The per-checkout start lock. A lock whose holder died, or older than 16 minutes, clears itself |
 | `claims/<launch id>.json` | A launch claim, written once by the launcher; deleted by `orch-state prune` after 24 hours |
 | `sessions/<key>.json` | A session's identity: role, name, ticket, parent, product (the main checkout of the repository git finds at its cwd, from any worktree or subdirectory, else the cwd), its session id and process. Written when the session binds, and once more when `register` fills in a missing ticket |
@@ -317,13 +375,15 @@ set, else in `~/.claude/orchestrator/`:
 | `tracker-ids/<key>.json` | A manager's own tickets and their sub-issues as its Linear reads showed them: key, UUID, parent and when. Written only by the `PostToolUse` hook, read by the guard, removed with the record |
 | `by-session/<session id>` | The key a session id belongs to, so a resumed session finds its record |
 | `config.json` | The per-user answer to where new ticket windows open. Written only by `orch-config.ts --set`, never pruned |
+| `briefs/` | `<key>.json`: which session last got the start brief of that record, so the next prompt gives it to one that did not. `<launch id>.md`: the ticket's text a start was given. Removed with the record |
+| `plugin-root.json` | The folder and version of the newest installed copy of this plugin a session has started with. A session whose own copy an update removed uses that folder |
 | `panes/<key>.json` | A herdr manager's child panes. Written only by `child-pane.ts`; removed with the manager's record |
 | `prompts/` | Prompt files for herdr children, deleted after delivery, and `<child name>.<epoch ms>.brief.txt` briefs for prompts too long to type, one per delivery, so a later prompt never replaces a brief the child has not read. The briefs are kept for the child to read. `orch-state prune` removes any file older than 24 hours |
 | `cleanup.log` | One line per action of `orch-state cleanup` and `prune`: `<time> REMOVED\|KEPT\|FAILED <kind> <target>: <why>`. Append-only |
 | `cleanup.stamp` | Touched by every cleanup run; the SessionStart hook starts one only when it is older than 15 minutes |
 | `cleanup-state.json` | The reasons each kept worktree was kept last time, so an unchanged one is logged once. Written only by a cleanup run that completed |
 | `locks/cleanup` | Held by the one cleanup that runs; another exits at once, before it reads anything. A lock whose holder died is taken over by one process at a time (`locks/cleanup.takeover`) |
-| `locks/rec-<key>` | Held for a moment by every change to that session's identity, progress and tracker ids, so two writers at once both keep their change. A command waits 5 s for it, a hook 1 s, and a session start that has still to bind 2 s; one that cannot get it writes nothing. `cleanup` waits 1 s and `prune` tries once, and both keep a record they cannot lock |
+| `locks/rec-<key>` | Held for a moment by every change to that session's identity, progress and tracker ids, so two writers at once both keep their change. A command waits 5 s for it, and a hook 1 s at most; one that cannot get it writes nothing. `cleanup` waits 1 s and `prune` tries once, and both keep a record they cannot lock |
 | `locks/panes-<key>` | Held by a `child-pane.ts open`, `close` or `layout` of that manager while it changes the pane list. `cleanup` and `prune` try it once before they remove that list, and leave it when it is busy |
 | `locks/hold-<hash>` | Held for a moment while one session takes a hold on a name, so two sessions never take the same name at once |
 
@@ -334,18 +394,26 @@ a temporary file that is renamed over the old one, so a reader always sees a who
 takes no lock. A `progress` or `tracker-ids` file that cannot be parsed reads as empty; the
 next write keeps it beside the new one as `<file>.damaged.<epoch ms>`.
 
-`SENT` means Claude Code took the prompt: after Enter, the prompt's first 40 characters show on
-screen above the input box, under tmux and herdr alike. A changed screen, or herdr reporting
-the agent working, is not enough on its own. Enter is pressed only once the input box holds
-both the first and the last 40 characters of the typed line. Every typed prompt is at most
+`SENT` means Claude Code took the prompt. After Enter the stage reads the session's own transcript
+for up to 23 s: the prompt counts when one user turn begins with the whole typed line. The transcript is
+found through the record the session bound to its launch claim, which the stage waits for up to
+20 s before it types; without that record it types all the same. When the transcript does not show
+the prompt, the screen judges, and the line says `SENT (screen only)`: the prompt's first 40
+characters show above the input box, under tmux and herdr alike. A changed screen, or herdr
+reporting the agent working, is not enough on its own. Enter is pressed only once the input box
+begins with the first 40 characters of the typed line, holds them no second time, and ends with its
+last 40. Both waits together can add up to 43 s to a start. Every typed prompt is at most
 600 characters: a longer one is written whole to `prompts/delivery-<pane key>.<epoch ms>.brief.txt`
 and only its head (the text before the first " — ") is typed with the brief's path, logged as a
 `BRIEF:` line. The other prompt outcomes:
 
-- `SENT (retyped once: the first copy was dropped)`: none of the first copy reached the input box, so it was typed once more.
+- `SENT (needed a second Enter)`: the transcript did not show the prompt, it still stood whole in the input box, and the session was not blocked, so one more Enter sent it. With no transcript the note reads `SENT (screen only; needed a second Enter)`.
+- `SENT (retyped once: the first copy was dropped)`: the input box was on screen and held none of the first copy, so it was typed once more.
 - `TIMEOUT … when the prompt was due`: Claude Code was up but not ready again within 30 s, so nothing was typed. Check the pane and send the prompt again.
-- `NOT_SENT`: nothing was submitted, and it is never typed again; send the prompt by hand. The reason says which: the input box did not hold the whole prompt (it was cleared and Enter was never pressed), the prompt is over the 600-character limit with no head short enough to type ("nothing was typed"), or after Enter its head never showed above the input box.
-- `FAILED`: tmux or herdr gave no usable answer for 30 s in a row, a send failed on a pane that is still there, or the stage stopped on an error. Nothing more is typed and the prompt file is kept; read the pane, then send the prompt again.
+- `NOT_SENT`: Enter was never pressed. The reason says why: the input box did not hold the whole prompt and nothing beside it; the screen showed no input box, looked at again for a few seconds, so whether the prompt arrived is not known and no second copy is typed; the first copy never reached the box and the session was not at rest for a second one; or the prompt is over the 600-character limit with no head short enough to type ("nothing was typed"). A beginning of the prompt, at least 40 characters and alone in the box, is cleared; any other text stays, because it may be somebody's own draft, with the prompt behind it. Read the pane. With an empty input box, send the prompt by hand, once. With text in it, or no input box on screen, press no key, type and clear nothing, and tell the user that the prompt may stand behind their draft.
+- `UNCONFIRMED`: Enter was pressed, and neither the transcript nor the screen shows the prompt. It is never typed again, by the stage or by hand, and nobody presses Enter: read the pane.
+- `GONE`: the pane closed, Claude Code ended, or another Claude Code session runs in the pane ("another session runs in the pane"). Before the text and before each Enter, the session id the pane reports must be one the launch claim's record names, its current or an earlier one; another id is asked about again for up to 30 s, because a `/clear` changes it before the record follows. With no id reported, or no record, this is not checked. Nothing more is typed; the line says whether the prompt was typed.
+- `FAILED`: tmux or herdr gave no usable answer for 30 s in a row, a send failed on a pane that is still there, the stage could not note that it begins to type ("nothing typed"), or it stopped on an error. Nothing more is typed and the prompt file is kept. If the line says the prompt was not typed, send it once; otherwise read the pane first.
 - `DUPLICATE`: another delivery with a prompt for that pane was running, so this one typed nothing (exit 9).
 - `CANCELLED`: `--cancel-deliver` stopped the stage before anything was typed (exit 10).
 
@@ -358,18 +426,25 @@ an idle one with no input box. `child-pane.ts` applies the same rule before it d
 colour acknowledgement is waited for only on the first delivery into a new pane. The screen
 does not have to stay still, so a status band or a status line with a clock does not hold the
 prompt back. Reads and pane checks that get no usable answer are retried; after the prompt was
-typed, a screen that still cannot be read ends as `NOT_SENT` and is never typed into again.
+typed, a screen that still cannot be read is never typed into again: the outcome is `NOT_SENT`
+before Enter, and `UNCONFIRMED` after it when the transcript does not show the prompt either.
 
-**Sending a waiting prompt by hand.** Run
-`bun scripts/ticket-window.ts --cancel-deliver <pane>`. It asks the pane's stage to stop
+**Sending a waiting prompt by hand.** This is for the triage session or the user. The guard refuses
+it to a manager or child: a manager waits for `child-pane.ts prompt` to answer. Run
+
+```
+bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/ticket-window.ts" --cancel-deliver <pane>
+```
+
+It asks the pane's stage, found also after the pane moved, to stop
 before it types, waits for it to exit (up to 45 s), and answers from the stage's own final
-record:
+record. With no stage running, the answer has `running: false` and comes from the pane's last record:
 
 | Exit | Answer | Do |
 |---|---|---|
-| 0 | `typed: false`, or `running: false` | type the prompt into the pane by hand, once |
+| 0 | `typed: false`; or `running: false` when the last stage typed nothing, or the pane was identified and has no record | type the prompt into the pane by hand, once, when its input box is empty |
 | 3 | `typed: true` with its outcome | do not type it again; read the pane |
-| 4 | stopped without a result, or did not stop in 45 s | read the pane before typing anything |
+| 4 | stopped without a result, also an earlier stage whose record never ended; did not stop in 45 s; or `running: false` when the multiplexer did not identify the pane and no record names its id, as the pane may have moved after a delivery | read the pane before typing anything |
 
 Never `kill` the second stage: a killed process can leave a multiplexer call it started still
 running, which can put a second copy into the pane.
@@ -417,14 +492,19 @@ process has ended shows as `done` or `gone`, never as working.
 
 **What the session itself is told.** The panel's states are shown to you, not to the model,
 so two hooks tell an orchestrated session about its own row. At every start and after every
-compaction, the SessionStart hook adds the panel's legend and the session's own row (its
-role, ticket, state, tasks, dependencies and holds) to its context. While the session's
-record is blocked, a UserPromptSubmit hook adds to each of your prompts that its row shows
+compaction, the SessionStart hook adds the session's start brief to its context: for a manager or
+child the rules of its role (the part of its skill between the `role-rules` marks, at most 6000
+characters with the paths it names), then for every role the panel's legend and the session's own
+row (its role, ticket, state, tasks, dependencies and holds). A session that did not get the brief
+at its start gets it with its next prompt, from the UserPromptSubmit hook. While the session's
+record is blocked, that hook also adds to each of your prompts that its row shows
 `needs you`, with the reason it recorded and the `orch-state unblock` command to run once you
-have answered. A session that owns no record is told nothing, with one exception: one whose
-record could not be written as it started (another process kept it locked or changed it, or
-the write failed) is told that it has no role yet and must run its role skill again before
-any tracker call.
+have answered. A session that owns no record is told nothing, with one exception: one that had a
+record to bind and could not (another process kept it locked, the write failed, or its launch
+claim is missing or cannot be read) is told that it has no role yet, with the full
+`orch-state register --role <role>` command to run before any tracker call. A launched session is
+also bound again with its next prompt, before the turn starts, so its role, its brief and the guard
+are there from its first turn on. A session started inside one that holds the record is told nothing.
 
 ## The status record and `orch-state`
 
@@ -432,7 +512,7 @@ any tracker call.
 it; you rarely need to.
 
 ```
-bun scripts/orch-state.ts <verb> [flags]
+bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-state.ts" <verb> [flags]
 ```
 
 | Verb | Does | Called by |
@@ -443,6 +523,7 @@ bun scripts/orch-state.ts <verb> [flags]
 | `block "<reason>"`, `unblock` | the session needs you | any level |
 | `hold "<what>" [--wait [--timeout 90]]`, `release "<what>"` | the session is using a shared environment, such as a test server. The name is the text before the colon (`dev cloud: apply` holds `dev cloud`), and one live session of the product or of the family holds it at a time. A gone session's hold does not block, and neither does a hold a resumed session took before it was resumed: it holds the name again only by running `hold` again. `--wait` retries every 5 seconds until the timeout | any level |
 | `done` | the session finished, after its final report | manager, child |
+| `title "<words>"` | names this session's own tab or window `<ticket>-<words>`: lower-case letters and digits, the last words dropped over 48 characters. The session keeps the name others address it by | manager |
 | `show [--table]` | prints the record, or its task table | anyone |
 | `prune [--days 7]` | deletes records of sessions gone that long with their pane registries (never a record whose worktree is still on disk, nor one on the parent chain of a live session), aliases that name no record, files kept for a record that is gone (tracker ids, a leftover progress file, damaged copies), claims, prompt and delivery files older than 24 hours, and stale temporary files; logs each to `cleanup.log`. A record another process is writing at that moment is kept | anyone |
 | `cleanup [--dry-run] [--json] [--background]` | removes what ended sessions left behind (see [Ended sessions](#ended-sessions)), then prunes. `--dry-run` prints `WOULD REMOVE` and `WOULD KEEP` lines and writes nothing anywhere; a worktree only a squash or rebase merge could clear is `WOULD CHECK`, because that proof writes objects. `--json` prints the report as one JSON line, `ok: false` when an item failed; `--background` is what the SessionStart hook starts. A foreground run with a `FAILED` item exits 4 | the hook, every 15 minutes at most; triage runs `--dry-run` in its status round |
@@ -454,14 +535,14 @@ on stderr).
 | Exit | Meaning |
 |---|---|
 | `0` | Done |
-| `1` | Bad input: an unknown verb or flag, a bad dependency kind, a `pr:` that is not a full URL, a table with no rows, a role change, or another live triage owning the product |
+| `1` | Bad input: an unknown verb or flag, a bad dependency kind, a `pr:` that is not a full URL, a table with no rows, a role change, another live triage owning the product, or a `title` with no words, no ticket in the record, from a child, or that the multiplexer did not carry out, or one that `ORCHESTRATOR_MULTIPLEXER` points at the outer of two nested multiplexers |
 | `2` | `CLAUDE_CODE_SESSION_ID` is not set |
 | `3` | This session owns no record; run its role skill, or `register --role <role>`. Also: another live process of the same session holds the record, or the command cannot find the Claude Code process it runs under while the record's holder is live; it then writes nothing |
 | `4` | The write failed; the message names the path. Also when another call held the record for 5 seconds (`another call is writing this record; nothing was changed; run it again`). For `cleanup`: an item failed, and its `FAILED` line says what was not read or not removed |
 | `5` | `hold` only: another live session of the product or of the family holds that name. The message names it (name, role, record, session, since, its text) and nothing was written. Run `dep add session:<holder>`, tell the holder once by SendMessage, and go on; or run `hold` with `--wait` |
 
 **How a session gets its role.** A launched manager or child binds to its launch claim as it
-starts. Each role skill also runs `register` as it loads, so triage (which no launcher
+starts, or with its next prompt when that failed, and the hook then gives it the rules of that role. Each role skill also runs `register` as it loads, so triage (which no launcher
 starts) and a manager or child you started by hand get a record too. That runs through a
 `` !`…` `` line in the skill, which Claude Code runs without asking in auto mode and asks
 about once in default mode; when it does not run, the skill's Step 0 has the same command
@@ -477,8 +558,8 @@ own record:
 
 | Session | Refused | Allowed |
 |---|---|---|
-| **Manager** | `/orchestrator:start-ticket`; the launcher in ticket mode; creating, deleting or transferring a ticket; editing a title or description; every label change; any write to another ticket; any `gh issue` write without `-R <owner/repo>`, or with `GH_REPO` set | On its own ticket, and on each ticket its launch bound with `--also-ticket`: state, assignee, comments, and attached links or files. On a Linear sub-issue of one: comments. Reads of any ticket. The launcher with `--print-line` or `--dry-run`, and `child-pane.ts`, to start a child |
-| **Child** | Every tracker write, comments included, every launcher call, and `child-pane.ts` | Reads |
+| **Manager** | `/orchestrator:start-ticket`; the launcher, except as a `--dry-run`; `tmux` and `herdr` commands that open or move a pane, tab, window or session; creating, deleting or transferring a ticket; editing a title or description; every label change; any write to another ticket; any `gh issue` write without `-R <owner/repo>`, or with `GH_REPO` set | On its own ticket, and on each ticket its launch bound with `--also-ticket`: state, assignee, comments, and attached links or files. On a Linear sub-issue of one: comments. Reads of any ticket. The launcher as a `--dry-run`, which opens nothing, and `child-pane.ts`, to start a child |
+| **Child** | Every tracker write, comments included, every launcher call, `child-pane.ts`, and the same `tmux` and `herdr` commands | Reads |
 | **Triage**, or a session with no record | Nothing | Everything |
 
 A refusal names triage as the route, and the field, flag or tool that decided it. Progress
@@ -499,8 +580,8 @@ allowed form: `gh issue view|list|status`, `gh label list|view`, any `gh pr` com
 `gh api` as a GET (no `-X` other than GET, no `-f`, `-F` or `--input`), and for a manager
 also `gh issue comment|edit|close|reopen` on its own ticket with `-R <owner/repo>` (comment:
 `--body`, `--body-file`, `--attach`; edit: the assignee flags only; close and reopen:
-`--comment`, and `--reason completed` or `not planned`), and the launcher with
-`--print-line` or a `--dry-run`. A loop, a condition, a group, a variable as the command, a
+`--comment`, and `--reason completed` or `not planned`), and the launcher as a
+`--dry-run`. A loop, a condition, a group, a variable as the command, a
 pager or editor variable in front, or a wrapper such as `env`, `time` or `timeout` is
 refused unread. The other parts of the line pass, so `cd ../app && gh issue view 7` and
 `gh issue view 7 | head` work. A heredoc under a quoted delimiter that only feeds a command
@@ -516,6 +597,18 @@ driver or a configuration value, and `orch-state`. `cp` and `mv` pass only when 
 keeps a name the guard knows (its destination names the launcher or `child-pane.ts`, or is a
 directory written with a trailing `/`), and with no flag but `-p`, `-f`, `-n`, `-i` or `-v`:
 a copy under another name could run later unseen. Every other command is not touched.
+
+**Opening panes.** A manager's children open through `child-pane.ts` and ticket windows through
+triage, so that each lands beside its session and is recorded. So the hook refuses, for a manager
+or child, `tmux new-window`, `split-window`, `new-session`, `new-pane`, `break-pane`,
+`join-pane` and `move-pane` with their short forms, and `herdr tab create`, `pane split`, `pane move`,
+`agent start`, `workspace create`, `worktree create` and `worktree open`. It sees them in `$(…)` and
+backticks, in `if`, `for` and `{ …; }`, in a `function`, behind `time`, `timeout`, `nohup`,
+`nice`, `caffeinate` and `env`, with `$HERDR_BIN_PATH` as the command, and after a `;`
+given to tmux. A private server is left alone (`tmux -L <name>`,
+`tmux -S <path>`, `herdr --session <name>`) when its name is written out, not in a variable, and is
+neither the default one nor the one this session runs in. A command that only mentions the words
+passes, and one hidden inside `bash -c` is not seen.
 
 Tracker MCP servers are recognised by name: every write of a Linear, Jira, YouTrack,
 Shortcut, ClickUp or Asana server, and the issue, label, project and milestone writes of a
@@ -597,8 +690,9 @@ with `herdr pane report-metadata --source orchestrator`: a title (`<role> · <ti
 name>`, plus `· blocked` when it needs you) and a label for each state herdr shows, for
 example `idle=<ticket> 3/5 · waits <PR URL>`. Only the session that owns the record publishes,
 after each `orch-state` write and when it starts; when it ends, the title and labels are
-cleared. It publishes when the session lives in herdr, as "Choosing the multiplexer" decides.
-A failed publish never fails the command.
+cleared. It publishes when the session lives in herdr, as "Choosing the multiplexer" decides,
+and only to the pane that call or start found it in: when the pane cannot be found, `herdr` in the
+answer is `skipped` and the record is written all the same. A failed publish never fails the command.
 
 ## The workbook
 
@@ -644,14 +738,14 @@ the workbook (for example `prod..main`), and says whether anything in it is unpr
 | `ORCHESTRATOR_MULTIPLEXER` | launcher, hooks, `orch-state`, `orch-config`, `child-pane` | `tmux` or `herdr` overrides detection and the stored choice; any other value is an error |
 | `ORCHESTRATOR_CLAIM` | hooks, `orch-state` | Set by the launcher on the line it types: the launch claim the new session binds to. Never set it yourself |
 | `ORCHESTRATOR_CLEANUP` | hooks | `off` stops the SessionStart hook from starting `orch-state cleanup --background`. That run also does the pruning, so with `off` nothing is swept automatically: old records, aliases, claims, prompts and temporary files stay until you run `orch-state cleanup` or `orch-state prune` by hand |
-| `TMUX` | launcher, hooks, `orch-state`, `orch-config`, `child-pane` | tmux detection |
-| `TMUX_PANE` | `child-pane`, hooks | In a tmux manager, the main pane its children open beside; set by tmux. Unset or naming no pane, `child-pane` exits 10 |
+| `TMUX` | launcher, hooks, `orch-state`, `orch-config`, `child-pane` | tmux detection; its third field picks the session when the pane's window is linked into several |
+| `TMUX_PANE` | launcher, hooks, `orch-state`, `orch-config`, `child-pane` | The tmux pane to check first; set by tmux. It counts only when that pane hosts this process |
 | `HERDR_BIN_PATH` | launcher, hooks, `orch-config`, `child-pane`, band | The herdr binary, as an absolute path; looked for before `PATH` and `~/.local/bin/herdr` |
-| `HERDR_ENV`, `HERDR_PANE_ID` | launcher, hooks, `orch-state`, `orch-config`, `child-pane` | herdr detection, checked against the pane's process tree; the pane to publish to; in a herdr manager also the main pane |
+| `HERDR_ENV`, `HERDR_PANE_ID` | launcher, hooks, `orch-state`, `orch-config`, `child-pane` | herdr detection, and the herdr pane to check first. It counts only when that pane hosts this process |
 | `HERDR_SOCKET_PATH` | `orch-config`, `child-pane`, hooks | Where terminal-slot records are found, and whether a herdr server can be there at all |
-| `HERDR_WORKSPACE_ID` | launcher | The workspace a new ticket tab opens in when this tmux runs inside herdr |
 | `XDG_STATE_HOME` | `child-pane` | Where terminal-slot records are found. Default `~/.local/state` |
-| `CLAUDE_CODE_SESSION_ID` | `orch-state`, hooks | The session a call belongs to, set by Claude Code |
+| `CLAUDE_CODE_SESSION_ID` | launcher, `child-pane`, `orch-state`, `orch-config`, hooks | The session a call belongs to, set by Claude Code; also used to find the herdr pane that carries it |
+| `PWD` | every script | The folder a script was called from, since `--cwd` makes the plugin's folder its own |
 | `CLAUDE_CONFIG_DIR` | `orch-state`, hooks, band | Where Claude Code's session files are. Default `~/.claude` |
 
 ## Ended sessions

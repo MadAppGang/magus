@@ -11,13 +11,13 @@ allowed-tools: Bash(bun:*)
 
 This line registers the session as the product's triage when the skill loads:
 
-!`bun --env-file=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-state.ts" register --role triage`
+!`bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-state.ts" register --role triage`
 
 Its output is one JSON line with `"ok":true`. If you see the command text instead of that
 output, or an error, run it once yourself with Bash:
 
 ```
-bun --env-file=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-state.ts" register --role triage
+bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-state.ts" register --role triage
 ```
 
 Exit 1 naming a live session and pid: another triage already runs for this product. Tell the
@@ -53,7 +53,7 @@ line.
 You are the only session that asks this, and it is asked once per user. Run:
 
 ```
-bun --env-file=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-config.ts" multiplexer
+bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-config.ts" multiplexer
 ```
 
 - `windows.note` set: tell the user once.
@@ -62,7 +62,7 @@ bun --env-file=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-config.ts" multiple
 - `windows.ask` set: claim the question, so that two triage sessions do not both ask:
 
   ```
-  bun --env-file=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-config.ts" multiplexer --claim-question
+  bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-config.ts" multiplexer --claim-question
   ```
 
   `question` `pending` or `null`: carry on without asking. `question` `owned`: explain both
@@ -70,14 +70,14 @@ bun --env-file=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-config.ts" multiple
 
   | Option | What it means |
   |---|---|
-  | `herdr` | New ticket windows open as herdr tabs |
+  | `herdr` | New ticket windows open as herdr tabs, in this session's own workspace. From a session in tmux alone, with no herdr around it, a start is refused until you run it from a herdr tab |
   | `tmux` | New ticket windows open as tmux windows |
 
   Say this under both: a manager's children open where that manager runs, whatever is
   answered here. Then store the answer and read the fresh `windows` it prints:
 
   ```
-  bun --env-file=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-config.ts" multiplexer --set <herdr or tmux>
+  bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-config.ts" multiplexer --set <herdr or tmux>
   ```
 
   Exit 1 from `--set`: report its message once and carry on. A `note` in its output: tell the
@@ -179,7 +179,7 @@ enough.
   part is an overlap: name the parts and say which can go last. Say whether you compared
   files or only scope.
 - **"Status" or "progress".** The block, with what changed since last time. Then run
-  `bun --env-file=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-state.ts" cleanup --dry-run`
+  `bun --cwd "${CLAUDE_PLUGIN_ROOT}" --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/orch-state.ts" cleanup --dry-run`
   and name every `WOULD KEEP worktree` line: the worktree and why it is kept. Those
   worktrees belong to ended sessions and stay until the user decides; never remove one
   without the user's yes. A `WOULD CHECK worktree` line is one the next real run removes
@@ -264,8 +264,10 @@ workbook, ask the user once and write it there.
 
 Use the Skill tool with `orchestrator:start-ticket` and the ticket reference as the user or
 the tracker gives it (`ABC-123`, `#123`, `owner/repo#123` or a URL). Only you start ticket
-sessions. One start at a time per checkout: finish one before the next. It sets the ticket
-in progress and reports in four lines. After that the window belongs to the user: do not
+sessions. One start at a time per checkout: finish one before the next. The new session
+starts in its workflow, `/dev:dev` or `/dev:fix`, which the ticket's kind label decides, so a
+ticket with no kind label gets one first: ask the user once which kind it is. The start sets the
+ticket in progress and reports in four lines. After that the window belongs to the user: do not
 poll it.
 
 If the ticket overlaps running work, first put the details at the top of the ticket: what

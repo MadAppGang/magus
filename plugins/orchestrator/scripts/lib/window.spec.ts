@@ -9,7 +9,6 @@ import {
   buildLaunch,
   buildChildLine,
   parseHerdrPaneState,
-  herdrFocusedWorkspace,
   buildHerdrTabCreate,
   parseHerdrTabCreate,
   herdrPaneOfTab,
@@ -21,6 +20,7 @@ import {
   isClaudeForeground,
   promptStillInInput,
   lockIsStale,
+  NO_KIND_LABEL,
 } from "./window";
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -598,10 +598,11 @@ describe("checkout locks and state-directory paths", () => {
 });
 
 describe("pane foreground and unsubmitted-input predicates", () => {
-  test("TEST-19 [REQ-19] accepts only a trimmed three-number Claude foreground version", () => {
-    const valid = ["2.1.300", " \t10.42.0\n", "0.0.0", "02.001.300"];
+  test("TEST-19 [REQ-1070] accepts only trimmed claude or a three-number Claude foreground version", () => {
+    const valid = ["claude", " \tclaude\n", "2.1.300", " \t10.42.0\n", "0.0.0", "02.001.300"];
     const invalid = [
-      "", " \n", "zsh", "node", "claude", "2.1", "2.1.300.4",
+      "", " \n", "Claude", "claude-code", "claudish", "/usr/local/bin/claude", "claude -p",
+      "zsh", "node", "2.1", "2.1.300.4",
       "v2.1.300", "2.1.300-beta", "x2.1.300", "2x1x300",
       "2.1.300 busy", "2.\n1.300",
     ];
@@ -1116,10 +1117,6 @@ describe("witnessed delivery arguments and launch-scoped trust", () => {
     });
     for (const text of ["{", "", "null", "{}", '{"error":{"code":"pane_not_found"}}']) expect(parseHerdrPaneState(text)).toBeNull();
     expect(parseHerdrPaneState('{"result":{"pane":{}}}')).toEqual({ terminal: null, agent: null, status: null });
-    const raw = readFileSync(join(import.meta.dir, "testdata", "herdr-workspace-list.json"), "utf8");
-    const expected = JSON.parse(raw).result.workspaces.find((w: { focused: boolean }) => w.focused)?.workspace_id ?? null;
-    expect(herdrFocusedWorkspace(raw)).toBe(expected);
-    expect(herdrFocusedWorkspace("{")).toBeNull();
   });
   test("[REQ-422, REQ-427] TEST-2721 a stale refusal before the latest launch never blocks trust recovery", () => {
     const error = "Workspace trust not yet accepted", claim = "l-launch";
@@ -1288,4 +1285,37 @@ describe("stale-lock decisions", () => {
       })).toBe(true);
     }
   });
+});
+
+test("[REQ-1053] carries each plugin directory unquoted in both default and custom launches", () => {
+  const a = join(tmpdir(), "example", "plugin"), b = join(tmpdir(), "example", "dependency");
+  const spec = { name: "review", colour: "blue" as const, pluginDirs: [a, b], model: "model-2", effort: "high" };
+  const dirs = " --plugin-dir " + a + " --plugin-dir " + b;
+  const options = " --model model-2 --effort high";
+  expect(buildLaunch(spec)).toContain("claude -w review -n review" + dirs + options + " '/color blue'");
+  expect(buildLaunch({ ...spec, launch: "wt" })).toBe("wt review blue --" + dirs + options);
+  const bad = a + " folder";
+  expect(() => buildLaunch({ ...spec, pluginDirs: [a, bad] })).toThrow(
+    'the plugin folder "' + bad + '" cannot go in the launch line: it contains " "',
+  );
+});
+
+test("[REQ-1060] parses the new mode-specific flags without requiring a workflow at parse time", () => {
+  const claim = "l-abcdefgh";
+  const delivery = ["--deliver-to", "w1:pA", "--mux", "herdr", "--prompt", "hello"];
+  expect(parseArgs([...delivery, "--claim", claim], {})).toMatchObject({ ok: true, args: { mode: "deliver", claim } });
+  for (const invalid of ["not-a-claim", "l-abcdefg", "l-" + "a".repeat(73)])
+    expectParseError([...delivery, "--claim", invalid]);
+  expect(parseArgs(startArgv("--dry-run"), {})).toMatchObject({ ok: true, args: { mode: "start", dryRun: true } });
+  const flags = ["--management-only", "--ticket-text-file", "./text.md"];
+  expect(parseArgs(startArgv(...flags), {})).toMatchObject({
+    ok: true, args: { mode: "start", managementOnly: true, ticketTextFile: "./text.md" },
+  });
+  expectParseError(startArgv("--print-line", "--management-only"));
+  expectParseError(startArgv("--print-line", "--ticket-text-file", "./text.md"));
+  expectParseError(startArgv("--claim", claim));
+  expectParseError([...delivery, "--management-only"]);
+  expect(parseArgs(["--name", "review"], {})).toEqual({ ok: false, error: NO_KIND_LABEL });
+  expect(parseArgs(["--name", "review", "--colour", "null"], {})).toEqual({ ok: false, error: NO_KIND_LABEL });
+  expect(parseArgs(["--name", "review", "--print-line"], {})).toEqual({ ok: false, error: "--colour is required" });
 });

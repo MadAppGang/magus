@@ -4,11 +4,15 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
   readRecord, readIdentity, readProgress, ownedKey, aliasKey, writableKey, readClaim,
+  moveRecord, moveRegistryEntry, notePluginRoot, pluginRootPath, recordedPlace,
   bindSession, updateProgress, writeClaim, fillTicket, prune, ownPid, identityLive,
   claudeConfigDirOf, pruneNow, liveHolders, takeHold, holdLockPath, identityLiveIn, productOf, type BindInput,
   withLock, updateJson, updateJsonLocked, LockBusy, DamagedFile, HOOK_LOCK_WAIT_MS, CLI_LOCK_WAIT_MS, BIND_LOCK_WAIT_MS,
 } from "./record-store";
 import { spawnWriter, storePrelude, waitForMarker, whileLockHeld } from "./lock-process-testdata";
+import { until } from "./child-process-testdata";
+import { panesOf, simTab } from "./testdata/herdr-sim";
+import { followMove } from "./place-record";
 import { parseTrackerIds, trackerIdsPath, readTrackerIds } from "./tracker-ids";
 import { parseRecord, renderTasksTable, type OrchestratorIdentity } from "./state-core";
 import { sandbox, actualStart, ancestor, runBun, spawnBun, spawnEval, collect, script, type Sandbox } from "./process-testdata";
@@ -857,21 +861,53 @@ describe("exclusive holds", () => {
       expect(readProgress(s.ctx, MANAGER).holds.map(h => h.what)).toEqual(["dev cloud: first", "dev cloud: second"]);
     });
 
-    test("hold --wait is granted once the holder releases", async () => {
+    test("[REQ-1012] hold --wait reports to the caller's pane after the holder releases", async () => {
       const s = space();
       caller(s);
       holder(s, true, [{ what: "dev cloud: theirs", since: NOW - 5 }]);
-      const started = Date.now();
-      const p = spawnBun(s, "scripts/orch-state.ts", ["hold", "dev cloud: mine", "--wait", "--timeout", "30"], { CLAUDE_CODE_SESSION_ID: SELF });
-      const done = collect(p, "", 40_000);
-      await Bun.sleep(1500);
-      expect(readProgress(s.ctx, MANAGER).holds).toEqual([]);
-      s.progress(progress({ key: CHILD, holds: [], rev: 2, updatedAt: NOW }));
+      const sim = simTab(["w1:p1"]);
+      panesOf(sim.tabs[0]!.tree)[0]!.shellPid = process.pid;
+      s.installHerdr({ sim });
+      const started = performance.now();
+      const p = spawnBun(s, "scripts/orch-state.ts", ["hold", "dev cloud: mine", "--wait", "--timeout", "10"], {
+        CLAUDE_CODE_SESSION_ID: SELF, HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1",
+      });
+      const done = collect(p, "", 14_000);
+      try {
+        await until(() => readIdentity(s.ctx, MANAGER)?.herdr?.pane === "w1:p1", 4000);
+        // The first place is stored before the hold attempt. Keep the rival in
+        // place through that attempt; the retry is silent.
+        await Bun.sleep(1500);
+        expect(p.exitCode).toBeNull();
+        expect(readProgress(s.ctx, MANAGER).holds).toEqual([]);
+        const simLock = s.env.QA_HERDR_STATE + ".lock";
+        await until(() => {
+          try { mkdirSync(simLock); return true; }
+          catch (e) { if ((e as NodeJS.ErrnoException).code === "EEXIST") return false; throw e; }
+        }, 3000);
+        try {
+          const next = s.sim(), tab = next.tabs[0]!;
+          next.workspaces.push({ id: "w9", focused: false });
+          tab.workspace = "w9";
+          tab.id = "w9:t1";
+          tab.focused = "w9:p1";
+          panesOf(tab.tree)[0]!.id = "w9:p1";
+          s.saveSim(next);
+        } finally { rmSync(simLock, { recursive: true, force: true }); }
+      } finally {
+        s.progress(progress({ key: CHILD, holds: [], rev: 2, updatedAt: NOW }));
+        await done;
+      }
       const r = await done;
+      const elapsed = performance.now() - started;
       expect(r.code).toBe(0);
-      expect(Date.now() - started).toBeLessThan(15_000);
+      expect(elapsed).toBeGreaterThanOrEqual(4000);
+      expect(elapsed).toBeLessThan(15_000);
       expect(readProgress(s.ctx, MANAGER).holds.map(h => h.what)).toEqual(["dev cloud: mine"]);
-    }, 45_000);
+      expect(readIdentity(s.ctx, MANAGER)?.herdr).toEqual({ pane: "w9:p1", tab: "w9:t1", workspace: "w9" });
+      expect(s.reports()).toHaveLength(1);
+      expect(s.reports()[0]).toContain("w9:p1");
+    }, 18_000);
 
     test("hold --wait times out with exit 5", async () => {
       const s = space();
@@ -1115,8 +1151,8 @@ test("[REQ-918] prune keeps a locked record and removes only orphan sidecars and
   for (const path of [orphanIds, orphanDamage, orphanProgress, old]) expect(existsSync(path)).toBe(false);
 }, 15_000);
 
-test("[REQ-928] the unbound hook lock wait constant is 2 s", () => {
-  expect<number>(BIND_LOCK_WAIT_MS).toBe(2000);
+test("[REQ-928] the SessionStart bind lock wait constant is 1 s", () => {
+  expect<number>(BIND_LOCK_WAIT_MS).toBe(1000);
 });
 
 test("[REQ-928] a claim derives the cwd product before even a zero-wait busy lock attempt", async () => {
@@ -1126,10 +1162,7 @@ test("[REQ-928] a claim derives the cwd product before even a zero-wait busy loc
   const git = join(s.bin, "git");
   const marker = join(s.root, "git-read");
   rmSync(git, { force: true });
-  writeFileSync(git, "#!" + process.execPath + " --no-env-file\n" +
-    'import { writeFileSync } from "node:fs";\n' +
-    'writeFileSync(process.env.QA_GIT_MARKER, process.argv.slice(2).join(" "));\n' +
-    'process.exit(1);\n');
+  writeFileSync(git, '#!/bin/sh\nprintf "%s" "$*" > "$QA_GIT_MARKER"\nexit 1\n');
   chmodSync(git, 0o755);
   const params = input(s, { claimId: c.key, waitMs: 0 });
 
@@ -1155,12 +1188,15 @@ test("[REQ-928] register reads product before locking and shares one wait budget
   const other = identity({ key: CHILD, sessionId: "old00001", pid: null, procStart: null });
   s.identity(other);
   const selected = join(s.root, "product-read");
+  const aliasReady = join(s.root, "alias-ready");
   const firstReady = join(s.root, "register-lock-ready");
   const first = spawnWriter(s, storePrelude(s) + `
     store.withLock(ctx, ${JSON.stringify("rec-" + newKey)}, 0, () => {
       mark(${JSON.stringify(firstReady)});
       wait(${JSON.stringify(selected)});
-      Bun.sleepSync(1100);
+      const releaseAt = performance.now() + 1100;
+      wait(${JSON.stringify(aliasReady)});
+      Bun.sleepSync(Math.max(0, releaseAt - performance.now()));
     });
   `);
   try {
@@ -1185,6 +1221,7 @@ test("[REQ-928] register reads product before locking and shares one wait budget
       try {
         await waitForMarker(selected, 900);
         s.alias(SELF, CHILD);
+        writeFileSync(aliasReady, "");
         const firstExit = await first.result;
         const result = await writer.result;
         expect(firstExit.code).toBe(0);
@@ -1354,3 +1391,211 @@ test("[REQ-931] a dry prune reports aliases and tracker IDs beside a record it w
   expect(result.sidecars).toEqual([`tracker-ids/${MANAGER}.json`]);
   expect(stateListing(s.ctx.stateDir)).toEqual(before);
 });
+
+const previousPlace = {
+  herdr: { pane: "w1:p1", tab: "w1:t1", workspace: "w1" },
+  mux: { kind: "herdr", nesting: null },
+} as const;
+const movedPlace = { ...previousPlace, herdr: { pane: "w9:p7", tab: "w9:t3", workspace: "w9" } };
+
+test("[REQ-1005] keep preserves both stored fields, while a new claim has no place yet", () => {
+  const s = space();
+  const i = ownIdentity(s);
+  s.identity({ ...i, ...previousPlace });
+  const patch = { herdr: "keep", mux: "keep" } as const;
+  bindSession(s.ctx, input(s, { ...patch, self: { pid: i.pid!, procStart: i.procStart } }));
+  expect(readIdentity(s.ctx, MANAGER)).toMatchObject(previousPlace);
+  s.claim(claim({ key: CHILD, parent: MANAGER, role: "child", product: s.root }));
+  bindSession(s.ctx, input(s, { ...patch, sessionId: "fresh001", claimId: CHILD }));
+  expect(readIdentity(s.ctx, CHILD)).toMatchObject({ herdr: null, mux: null });
+});
+
+test("[REQ-1005] a record move succeeds under a held pane registry lock and is false when unchanged or missing", () => {
+  const s = space();
+  s.identity(identity({ ...previousPlace }));
+  const move = { key: MANAGER, to: movedPlace, now: NOW + 1, waitMs: 0 };
+  expect(withLock(s.ctx, "panes-" + MANAGER, 0, () => moveRecord(s.ctx, move))).toBe(true);
+  expect(readIdentity(s.ctx, MANAGER)).toMatchObject(movedPlace);
+  expect(moveRecord(s.ctx, move)).toBe(false);
+  expect(moveRecord(s.ctx, { ...move, key: CHILD })).toBe(false);
+});
+
+test("[REQ-1005] a registry move needs both the claim and the matching terminal witness", () => {
+  const s = space(), dir = join(s.ctx.stateDir, "panes"), path = join(dir, MANAGER + ".json");
+  mkdirSync(dir, { recursive: true });
+  const base = { name: "child", dir: s.root, openedAt: NOW, line: "launch child", promptedAt: null };
+  const child = { ...base, pane: "w1:p2", terminal: "term-child", claim: CHILD };
+  const peer = { ...base, pane: "w1:p3", terminal: "term-peer", claim: "l-external0000", name: "peer" };
+  const registry = { schema: 1, manager: MANAGER, mux: "herdr", main: "w1:p1", mainTerminal: "term-main", children: [child, peer], ended: [] };
+  writeFileSync(path, JSON.stringify(registry));
+  const move = { parent: MANAGER, key: CHILD, witness: peer.terminal, pane: "w9:p4", now: NOW, waitMs: 0 };
+  expect(moveRegistryEntry(s.ctx, move)).toBe(false);
+  expect(readFileSync(path, "utf8")).toBe(JSON.stringify(registry));
+  expect(moveRegistryEntry(s.ctx, { ...move, witness: child.terminal })).toBe(true);
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ ...registry, children: [{ ...child, pane: move.pane }, peer] });
+});
+
+test("[REQ-1006] a newer cache root remains after an older root arrives", () => {
+  const s = space();
+  const cache = join(s.ctx.claudeConfigDir, "plugins", "cache", "market", "orchestrator");
+  const old = join(cache, "9.9.4"), next = join(cache, "9.10.0");
+  for (const root of [old, next]) mkdirSync(root, { recursive: true });
+  expect(notePluginRoot(s.ctx, { root: next, version: "9.10.0", waitMs: 0 })).toBe(true);
+  expect(notePluginRoot(s.ctx, { root: old, version: "9.9.4", waitMs: 0 })).toBe(false);
+  expect(notePluginRoot(s.ctx, { root: s.root, version: "10.0.0", waitMs: 0 })).toBe(false);
+  expect(JSON.parse(readFileSync(pluginRootPath(s.ctx), "utf8"))).toEqual({ schema: 1, root: next, version: "9.10.0" });
+});
+
+test("[REQ-1005] a move competing with a ticket fill keeps both changes", async () => {
+  const s = space(), ready = join(s.root, "ticket-read"), release = join(s.root, "release-fill");
+  const ticket = { id: "DEMO-7", url: null };
+  s.identity(identity({ ticket: null, ...previousPlace }));
+  const writer = spawnWriter(s, storePrelude(s) + `
+    store.fillTicket(ctx, ${JSON.stringify(MANAGER)}, ${JSON.stringify(ticket)}, ${NOW}, 5_000, {
+      afterRead: () => { mark(${JSON.stringify(ready)}); wait(${JSON.stringify(release)}); },
+    });
+  `);
+  const move = { key: MANAGER, to: movedPlace, now: NOW + 1, waitMs: 0 };
+  try {
+    await waitForMarker(ready);
+    expect(() => moveRecord(s.ctx, move)).toThrow(LockBusy);
+    expect(readIdentity(s.ctx, MANAGER)).toMatchObject({ ...previousPlace, ticket: null });
+  } finally {
+    writeFileSync(release, "");
+    expect((await writer.result).code).toBe(0);
+  }
+  expect(moveRecord(s.ctx, move)).toBe(true);
+  expect(readIdentity(s.ctx, MANAGER)).toMatchObject({ ...movedPlace, ticket });
+});
+
+test("[REQ-1006] the plugin-root note honors a busy lock, and can be written after release", async () => {
+  const s = space();
+  const root = join(s.ctx.claudeConfigDir, "plugins", "cache", "market", "orchestrator", "9.10.0");
+  mkdirSync(root, { recursive: true });
+  const next = { root, version: "9.10.0", waitMs: 0 };
+  await whileLockHeld(s, "plugin-root", async () => {
+    expect(() => notePluginRoot(s.ctx, next)).toThrow(LockBusy);
+    expect(existsSync(pluginRootPath(s.ctx))).toBe(false);
+  });
+  expect(notePluginRoot(s.ctx, next)).toBe(true);
+});
+
+test("[REQ-1011] prune removes orphan notes and expired orphan text, not recent or owned text", () => {
+  const s = space(), now = Date.now(), day = 86_400_000;
+  ownIdentity(s);
+  const dir = join(s.ctx.stateDir, "briefs");
+  mkdirSync(dir, { recursive: true });
+  const recent = "l-000000007777", old = "l-000000008888";
+  const note = (key: string) => join(dir, key + ".json");
+  const text = (key: string) => join(dir, key + ".md");
+  for (const key of [MANAGER, old, recent]) {
+    writeFileSync(note(key), JSON.stringify({ schema: 1, key, session: SELF, at: now }));
+    writeFileSync(text(key), "saved launch text");
+  }
+  for (const key of [MANAGER, old]) utimesSync(text(key), new Date(now - day - 1000), new Date(now - day - 1000));
+  prune(s.ctx, { days: 7, now });
+  expect(existsSync(note(MANAGER))).toBe(true);
+  expect(existsSync(note(old))).toBe(false);
+  expect(existsSync(note(recent))).toBe(false);
+  expect(existsSync(text(MANAGER))).toBe(true);
+  expect(existsSync(text(old))).toBe(false);
+  expect(existsSync(text(recent))).toBe(true);
+});
+
+test("[REQ-1005] a busy identity lock does not prevent registry repair, and the next move repairs the identity", async () => {
+  const s = space(), dir = join(s.ctx.stateDir, "panes"), path = join(dir, MANAGER + ".json");
+  const entry = { pane: "w1:p2", terminal: "term-a", claim: CHILD, name: "child", dir: s.root, openedAt: NOW, line: "launch" };
+  const oldPlace = { ...previousPlace, herdr: { ...previousPlace.herdr, pane: entry.pane } };
+  s.identity(identity({ key: CHILD, role: "child", parent: MANAGER, ...oldPlace }));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path, JSON.stringify({ schema: 1, mux: "herdr", manager: MANAGER, main: "w1:p1", mainTerminal: "term-main", children: [entry], ended: [] }));
+  const newPlace = { ok: true, mux: "herdr", pane: "w9:p7", terminal: entry.terminal, tab: "w9:t3", workspace: "w9", via: "process", nesting: null, forced: false } as const;
+  const warnings: string[] = [];
+  await whileLockHeld(s, "rec-" + CHILD, async () => {
+    followMove(s.ctx, CHILD, newPlace, msg => warnings.push(msg));
+    expect(readIdentity(s.ctx, CHILD)?.herdr).toEqual(oldPlace.herdr);
+    expect(JSON.parse(readFileSync(path, "utf8")).children).toEqual([{ ...entry, pane: newPlace.pane }]);
+    expect(warnings).toEqual([expect.stringContaining("the new place is not in this session's record yet:")]);
+  });
+  followMove(s.ctx, CHILD, newPlace, msg => warnings.push(msg));
+  expect(readIdentity(s.ctx, CHILD)?.herdr).toEqual(movedPlace.herdr);
+  expect(warnings).toHaveLength(1);
+}, 15_000);
+
+test("[REQ-1005] a variable-only forced place never overwrites recorded placement", () => {
+  const base = { ok: true, mux: "tmux", pane: "%8", window: "@4", session: "$7", forced: true, nesting: null } as const;
+  expect(recordedPlace({ ...base, via: "variable" })).toBe("keep");
+  expect(recordedPlace({ ...base, via: "process" })).toMatchObject({ herdr: null, mux: expect.any(Object) });
+});
+
+test("[REQ-1011] an existing PID with no readable start time counts as live", () => {
+  const s = space(), start = actualStart(process.pid);
+  const i = identity({ pid: process.pid, procStart: start });
+  expect(identityLive(s.ctx, i)).toBe(true);
+  expect(identityLive(s.ctx, { ...i, procStart: start + " different" })).toBe(false);
+  expect(identityLive(s.ctx, i, null, Date.now() - 1)).toBe(true);
+});
+
+test("[REQ-1011] a stalled ps call respects both the default cap and an earlier absolute deadline", async () => {
+  const s = space(), validStart = actualStart(process.pid);
+  rmSync(join(s.bin, "ps"));
+  writeFileSync(join(s.bin, "ps"), '#!/bin/sh\nexec sleep 8\n', { mode: 0o755 });
+  const i = identity({ pid: process.pid, procStart: validStart });
+  s.identity(i);
+  s.alias(SELF, MANAGER);
+  const child = spawnEval(s, storePrelude(s) + `
+    const identity = store.readIdentity(ctx, ${JSON.stringify(MANAGER)});
+    const observe = (fn) => {
+      const start = performance.now();
+      const value = fn();
+      return { value, elapsed: performance.now() - start };
+    };
+    const slow = observe(() => store.processStarts([identity.pid]).size);
+    const short = observe(() => store.processStarts([identity.pid], Date.now() + 50).size);
+    const live = observe(() => store.identityLive(ctx, identity, null, Date.now() + 50));
+    const own = observe(() => store.ownPid(ctx.claudeConfigDir, Date.now() + 50));
+    const writable = observe(() => store.writableKey(ctx, identity.sessionId, null, Date.now() + 50));
+    console.log(JSON.stringify({ slow, short, live, own, writable }));
+  `);
+  const result = await collect(child, "", 4500);
+  expect(result.code).toBe(0);
+  const { slow, short, live, own, writable } = JSON.parse(result.stdout);
+  expect(slow.value).toBe(0);
+  expect(slow.elapsed).toBeLessThan(1500);
+  expect(short.value).toBe(0);
+  expect(live.value).toBe(true);
+  expect(own.value).toBeNull();
+  expect(writable.value.ok).toBe(false);
+  for (const { elapsed } of [short, live, own, writable]) expect(elapsed).toBeLessThan(500);
+}, 6500);
+
+test("[REQ-1011] product lookup falls back to cwd when Git exceeds either deadline", async () => {
+  const s = space();
+  const project = join(s.root, "repository"), sub = join(project, "source");
+  mkdirSync(join(project, ".git"), { recursive: true });
+  mkdirSync(sub);
+  const git = join(s.bin, "git");
+  rmSync(git, { force: true });
+  writeFileSync(git, [
+    "#!/bin/sh",
+    'if [ -n "$QA_SLOW_GIT" ]; then exec sleep 8; fi',
+    'printf "%s\\n" "$QA_COMMON_DIR"',
+  ].join("\n"), { mode: 0o755 });
+  const command = (budget: number | null) => `
+    import { productOf } from ${JSON.stringify(script("scripts/lib/record-store.ts"))};
+    const started = performance.now();
+    const result = productOf(${JSON.stringify(sub)}, ${budget === null ? "undefined" : "Date.now() + " + budget});
+    console.log(JSON.stringify({ result, elapsed: performance.now() - started }));
+  `;
+  const env = { QA_COMMON_DIR: join(project, ".git") };
+  const control = await collect(spawnEval(s, command(null), env), "", 2800);
+  expect(control.code).toBe(0);
+  expect(JSON.parse(control.stdout).result).toBe(project);
+  for (const [budget, cap] of [[null, 1500], [50, 500]] as const) {
+    const child = await collect(spawnEval(s, command(budget), { ...env, QA_SLOW_GIT: "1" }), "", 2800);
+    expect(child.code).toBe(0);
+    const observed = JSON.parse(child.stdout);
+    expect(observed.result).toBe(sub);
+    expect(observed.elapsed).toBeLessThan(cap);
+  }
+}, 6500);

@@ -2,12 +2,12 @@
 // Resolves a ticket reference to its tracker, its window name and its colour.
 //
 // Usage:
-//   bun ticket-ref.ts <ref> [--labels <comma-separated>] [--words "<w1 w2 …>"] [--dir <checkout>]
+//   ticket-ref.ts <ref> [--labels <comma-separated>] [--words "<w1 w2 …>"] [--dir <checkout>]
 //
 //   <ref>     #N, owner/repo#N, a github.com issue URL, a linear.app issue URL, or a key like ABC-123
 //   --labels  the ticket's labels; picks the colour (red, green or blue)
 //   --words   2 to 4 title words; with them the window name is printed
-//   --dir     the checkout whose `origin` remote names "this repo"; defaults to the current directory
+//   --dir     the checkout whose `origin` remote names "this repo"; defaults to the caller's directory
 //
 // Prints one JSON object: {tracker, id, slug, repo, number, colour, name}.
 // `colour` is null when no labels were given or none matched; `name` is null
@@ -19,7 +19,8 @@
 //   0  resolved
 //   1  bad input or an unrecognised reference
 
-import { resolve } from "node:path";
+import { dirname } from "node:path";
+import { callerCwd, callerPath } from "./lib/caller-cwd.ts";
 import { buildTicketName, colourForLabels, parseTicketRef, repoFromRemoteUrl } from "./lib/ticket.ts";
 
 const ACCEPTED = "#N, owner/repo#N, https://github.com/<owner>/<repo>/issues/N, https://linear.app/<workspace>/issue/ABC-123, or ABC-123";
@@ -77,7 +78,8 @@ function originRepo(dir: string): string | null {
 }
 
 const args = parseCli(process.argv.slice(2));
-const dir = args.dir !== undefined ? resolve(args.dir) : process.cwd();
+const pluginRoot = dirname(import.meta.dir);
+const dir = args.dir !== undefined ? callerPath(args.dir, process.env, process.cwd(), pluginRoot) : callerCwd(process.env, process.cwd(), pluginRoot);
 const thisRepo = originRepo(dir);
 
 const ticket = parseTicketRef(args.ref, thisRepo);

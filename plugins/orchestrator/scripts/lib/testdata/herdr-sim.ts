@@ -11,8 +11,14 @@ export interface SimPane {
   shellPid?: number; foregroundPids?: number[];
   screens?: string[]; statusSequence?: string[]; dropSendTexts?: number;
   takesPrompt?: boolean; shellAfterQuitMs?: number;
+  /** A successful submission can append a user turn to a test-owned transcript. */
+  transcriptOnEnter?: string;
+  /** One-shot pane changes applied before the corresponding input call returns. */
+  afterInput?: Partial<Record<"text" | "enter", Partial<Pick<SimPane, "agentSession" | "agentStatus" | "screens">>>>;
   onRun?: { append?: string; agent?: boolean; agentAfterMs?: number; agentSession?: string }[];
   agentReadyAt?: number; shellReadyAt?: number; input?: string;
+  /** Backspace deletes the last character of the input box; unset, the box keeps its text. */
+  takesBackspace?: boolean;
   /** Rows on screen; herdr refuses an `agent read` of more lines than this while the agent works. */
   rows?: number;
 }
@@ -25,7 +31,14 @@ export interface SimState {
   failArgv?: string[];
   workspaces: { id: string; focused: boolean }[];
   /** `focused` is the tab's own remembered pane, reported whether or not the user is looking at the tab. */
-  tabs: { id: string; workspace: string; tree: SimNode; focused: string; zoomed?: boolean }[];
+  tabs: { id: string; workspace: string; tree: SimNode; focused: string; zoomed?: boolean; label?: string }[];
+  /**
+   * A pane that moves to another workspace gets a new id. Its old ids, each with the pane's
+   * terminal: they still resolve, and `pane list` never shows them.
+   */
+  oldIds?: Record<string, string>;
+  /** Old ids do not resolve: `pane_not_found`. */
+  forgetsOldIds?: boolean;
   /** The tab the user is looking at; unset means the first tab of the focused workspace. */
   focusedTab?: string;
   callCounts?: Record<string, number>;
@@ -51,10 +64,11 @@ export function simRestart(state: SimState): void {
   let n = 1;
   for (const tab of state.tabs) {
     const focused = panesOf(tab.tree).find(p => p.id === tab.focused);
-    for (const p of panesOf(tab.tree)) { p.id = "w1:p" + (n++).toString(36).toUpperCase(); p.terminal = "term_" + state.nextTerminal++; }
+    for (const p of panesOf(tab.tree)) { p.id = tab.workspace + ":p" + (n++).toString(36).toUpperCase(); p.terminal = "term_" + state.nextTerminal++; }
     tab.focused = focused?.id ?? panesOf(tab.tree)[0]!.id;
   }
   state.nextPane = n;
+  delete state.oldIds;
 }
 function boxes(node: SimNode, area: Rect, out: Map<string, Rect>): void {
   if ("pane" in node) { out.set(node.pane.id, { ...area }); return; }
@@ -127,6 +141,13 @@ function layout(state: SimState, t: Tab) {
     workspace_id: t.workspace, focused_pane_id: t.focused, zoomed: t.zoomed === true,
     panes: panesOf(t.tree).map(p => ({ pane_id: p.id, focused: p.id === t.focused, rect: rects.get(p.id) })), splits: [] };
 }
+function applyInputChange(p: SimPane, kind: "text" | "enter"): void {
+  const change = p.afterInput?.[kind];
+  if (change) {
+    delete p.afterInput![kind];
+    Object.assign(p, change);
+  }
+}
 function currentScreen(p: SimPane, consume = false): string {
   refresh(p);
   const screen = p.screens?.[0] ?? "user@host % ";
@@ -166,21 +187,25 @@ export function simRunner(state: SimState, opts: { failOn?: (args: readonly stri
     if (noun === "pane" && verb === "list")
       return success(id, "pane_list", { panes: state.tabs.flatMap(t => panesOf(t.tree).map(p => paneBody(t, p))) });
     if (noun === "tab" && verb === "create") {
-      const workspace = value(args, "--workspace") ?? "w1";
-      const p: SimPane = { id: "w1:p" + (state.nextPane++).toString(36).toUpperCase(), terminal: "term_" + state.nextTerminal++, cwd: value(args, "--cwd"), screens: ["user@host % "] };
-      const t: Tab = { id: nextTab(), workspace, focused: p.id, tree: { pane: p } };
+      const workspace = value(args, "--workspace") ?? state.workspaces.find(w => w.focused)?.id ?? "w1";
+      if (!state.workspaces.some(w => w.id === workspace)) return failure(id, "workspace_not_found", "workspace target " + workspace + " not found");
+      const p: SimPane = { id: nextPane(workspace), terminal: "term_" + state.nextTerminal++, cwd: value(args, "--cwd"), screens: ["user@host % "] };
+      const t: Tab = { id: nextTab(workspace), workspace, focused: p.id, tree: { pane: p }, label: value(args, "--label") ?? "test" };
       state.tabs.push(t);
-      return success(id, "tab_created", { tab: { tab_id: t.id, workspace_id: workspace, focused: false, label: value(args, "--label") ?? "test", number: state.tabs.length, pane_count: 1, agent_status: "unknown" }, root_pane: paneBody(t, p) });
+      return success(id, "tab_created", { tab: { tab_id: t.id, workspace_id: workspace, focused: false, label: t.label, number: state.tabs.length, pane_count: 1, agent_status: "unknown" }, root_pane: paneBody(t, p) });
     }
-    if (noun === "tab" && verb === "get") {
+    if (noun === "tab" && (verb === "get" || verb === "rename")) {
       const t = state.tabs.find(t => t.id === args[2]);
       if (!t) return failure(id, "tab_not_found", "tab target " + args[2] + " not found");
-      return success(id, "tab_info", { tab: { tab_id: t.id, workspace_id: t.workspace, focused: userTab(state) === t.id, label: "test",
+      if (verb === "rename") t.label = args.slice(3).join(" ");
+      return success(id, "tab_info", { tab: { tab_id: t.id, workspace_id: t.workspace, focused: userTab(state) === t.id, label: t.label ?? "test",
         number: state.tabs.filter(x => x.workspace === t.workspace).indexOf(t) + 1, pane_count: panesOf(t.tree).length, agent_status: "unknown" } });
     }
     const pid = value(args, "--pane") ?? args[2];
-    const tab = state.tabs.find(t => panesOf(t.tree).some(p => p.id === pid));
-    const p = tab && panesOf(tab.tree).find(p => p.id === pid);
+    const moved = state.forgetsOldIds ? undefined : state.oldIds?.[pid ?? ""];
+    const named = (p: SimPane) => p.id === pid || (moved !== undefined && p.terminal === moved);
+    const tab = state.tabs.find(t => panesOf(t.tree).some(named));
+    const p = tab && panesOf(tab.tree).find(named);
     if (!tab || !p) return failure(id, "pane_not_found", "pane target " + pid + " not found");
     refresh(p);
     if (noun === "pane" && verb === "get") return success(id, "pane_info", { pane: paneBody(tab, p) });
@@ -192,7 +217,7 @@ export function simRunner(state: SimState, opts: { failOn?: (args: readonly stri
         foreground_process_group_id: foreground[0], foreground_processes: foreground.map(pid => ({ pid, argv0: pid === shell ? "zsh" : "claude", name: pid === shell ? "zsh" : "2.1.321" })) } });
     }
     if (noun === "pane" && verb === "split") {
-      const newPane: SimPane = { id: "w1:p" + (state.nextPane++).toString(36).toUpperCase(),
+      const newPane: SimPane = { id: nextPane(tab.workspace),
         terminal: "term_" + state.nextTerminal++, cwd: value(args, "--cwd"), screens: ["user@host % "], ...state.splitQueue?.shift() };
       const direction = value(args, "--direction") === "down" ? "down" : "right";
       tab.tree = insert(tab.tree, p.id, newPane, direction, Number(value(args, "--ratio") ?? 0.5));
@@ -204,13 +229,19 @@ export function simRunner(state: SimState, opts: { failOn?: (args: readonly stri
       if (targetTab === tab) return success(id, "pane_move", { move_result: { changed: false, reason: "same_tab", pane: paneBody(tab, p) } });
       if (!args.includes("--new-tab") && (!targetTab || !panesOf(targetTab.tree).some(x => x.id === value(args, "--target-pane"))))
         return failure(id, "pane_not_found", "target not found");
-      const oldTab = tab.id;
+      const workspace = targetTab?.workspace ?? value(args, "--workspace") ?? tab.workspace;
+      if (!state.workspaces.some(w => w.id === workspace)) return failure(id, "workspace_not_found", "workspace target " + workspace + " not found");
+      const oldTab = tab.id, oldId = p.id;
       const left = remove(tab.tree, p.id);
       if (left) { tab.tree = left; if (tab.focused === p.id) tab.focused = panesOf(left)[0]!.id; }
       else state.tabs.splice(state.tabs.indexOf(tab), 1);
+      if (workspace !== tab.workspace) {
+        (state.oldIds ??= {})[oldId] = p.terminal;
+        p.id = nextPane(workspace);
+      }
       let dest = targetTab, created: unknown;
       if (!dest) {
-        dest = { id: nextTab(), workspace: tab.workspace, tree: { pane: p }, focused: p.id };
+        dest = { id: nextTab(workspace), workspace, tree: { pane: p }, focused: p.id };
         state.tabs.push(dest); created = { tab_id: dest.id, workspace_id: dest.workspace, focused: false, pane_count: 1 };
       } else {
         dest.tree = insert(dest.tree, value(args, "--target-pane")!, p, value(args, "--split") === "down" ? "down" : "right",
@@ -218,7 +249,7 @@ export function simRunner(state: SimState, opts: { failOn?: (args: readonly stri
         if (args.includes("--focus")) { dest.focused = p.id; focusTab(state, dest); }
       }
       return success(id, "pane_move", { move_result: { changed: true, pane: paneBody(dest, p), previous_tab_id: oldTab,
-        focused_pane_id: dest.focused, previous_pane_id: p.id, previous_workspace_id: tab.workspace, ...(created ? { created_tab: created } : {}), ...(!left ? { closed_tab_id: oldTab } : {}),
+        focused_pane_id: dest.focused, previous_pane_id: oldId, previous_workspace_id: tab.workspace, ...(created ? { created_tab: created } : {}), ...(!left ? { closed_tab_id: oldTab } : {}),
         target_layout: layout(state, dest), ...(left ? { source_layout: layout(state, tab) } : {}) } });
     }
     if (noun === "pane" && verb === "zoom") { const changed = tab.zoomed === true; tab.zoomed = false; return success(id, "pane_zoom", { zoom: { changed, focus_changed: false, focused_pane_id: tab.focused, layout: layout(state, tab), pane_id: p.id, zoom_changed: changed, zoomed: false } }); }
@@ -275,25 +306,39 @@ export function simRunner(state: SimState, opts: { failOn?: (args: readonly stri
         if (i >= 0) lines[i] += text; else lines.push(text);
         p.screens = [lines.join("\n")];
       }
+      applyInputChange(p, "text");
       return success(id, "pane_send_text", { pane_id: p.id });
     }
     if (noun === "pane" && verb === "send-keys") {
+      if (args[3] === "backspace" && p.takesBackspace && p.input) {
+        p.input = p.input.slice(0, -1);
+        const lines = currentScreen(p).split("\n");
+        const i = lines.findLastIndex(line => line.trimStart().startsWith("❯"));
+        if (i >= 0) { lines[i] = lines[i]!.slice(0, -1); p.screens = [lines.join("\n")]; }
+      }
       if (args[3] === "enter" && p.input) {
         if (p.input === "/quit") {
           p.agentStatus = "unknown"; p.shellReadyAt = Date.now() + (p.shellAfterQuitMs ?? 0);
           p.screens = [currentScreen(p) + "\nKeep worktree\nWorktree removed\nuser@host % "]; p.input = "";
         } else if (p.takesPrompt !== false) {
+          if (p.transcriptOnEnter) {
+            appendFileSync(p.transcriptOnEnter, JSON.stringify({ type: "user", message: { role: "user", content: p.input } }) + "\n");
+          }
           p.agentStatus = "working"; p.screens = [currentScreen(p) + "\nWorking…\n❯ "]; p.input = "";
         }
       }
+      if (args[3] === "enter") applyInputChange(p, "enter");
       return success(id, "pane_send_keys", { pane_id: p.id });
     }
     if (noun === "pane" && verb === "report-metadata") return success(id, "pane_metadata", {});
     return failure(id, "unsupported_test_command", args.join(" "));
   }
-  function nextTab(): string {
-    let i = 1; while (state.tabs.some(t => t.id === "w1:t" + i)) i++;
-    return "w1:t" + i;
+  function nextTab(workspace: string): string {
+    let i = 1; while (state.tabs.some(t => t.id === workspace + ":t" + i)) i++;
+    return workspace + ":t" + i;
+  }
+  function nextPane(workspace: string): string {
+    return workspace + ":p" + (state.nextPane++).toString(36).toUpperCase();
   }
   return run;
 }

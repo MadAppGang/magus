@@ -26,6 +26,8 @@ export const PROGRESS_FIRST_MS = 10_000;
 export const PROGRESS_EVERY_MS = 30_000;
 /** After the prompt is typed, a read that fails for a reason other than a gone pane is retried this long. */
 export const POST_TYPE_READ_RETRY_MS = 30_000;
+/** After the prompt is typed, a screen on which no input box is found is looked at again this long. */
+export const UNSEEN_BOX_WAIT_MS = 5_000;
 /** The pause between two tries of a transient read or pane check. */
 export const RETRY_PAUSE_MS = 1_000;
 /** Before anything is typed, a pane check with no usable answer is retried this long before FAILED. */
@@ -160,26 +162,91 @@ function lastInputLine(lines: readonly string[]): number {
   return -1;
 }
 
-export type InputHold = "whole" | "partial" | "none";
+/** What `text` holds once Claude Code's wrapping and frame are left out. */
+function bare(text: string): string {
+  return text.replace(LAYOUT_CHARS, "");
+}
+
+/** A line drawn across the pane: box-drawing characters at both ends, with at most a name between them. */
+function isDrawnLine(line: string): boolean {
+  return /^\s*[─-╿]{3,}(?:.*[─-╿])?\s*$/.test(line);
+}
 
 /**
- * How much of `line` Claude Code's input box shows: both its first and its last
- * EVIDENCE_CHARS characters ("whole"), one of them ("partial"), or neither
- * ("none", also when the screen has no input box). The box is everything from
- * the last `❯` line down; a long line wraps inside it, so both sides are
- * compared with whitespace and box-drawing characters removed.
+ * Claude Code's input box, without its glyph, or null when the screen shows
+ * none. It is the `❯` line right under a drawn line, down to the next drawn
+ * line. A submitted prompt in the scrollback and the options of a dialog start
+ * with `❯` too, but do not stand there. Only a screen with no drawn line at
+ * all is read from its last `❯` line to its end; `closed` is false then,
+ * because more than the box may follow.
+ */
+function inputBox(screen: string): { lines: string[]; closed: boolean } | null {
+  const lines = screen.split("\n");
+  const boxOf = (from: number, to: number | undefined, closed: boolean) => {
+    const [first = "", ...rest] = lines.slice(from, to);
+    return { lines: [first.trimStart().slice(INPUT_GLYPH.length), ...rest], closed };
+  };
+  const drawn = lines.flatMap((line, i) => (isDrawnLine(line) ? [i] : []));
+  if (drawn.length === 0) {
+    const at = lastInputLine(lines);
+    return at < 0 ? null : boxOf(at, undefined, false);
+  }
+  for (let i = drawn.length - 2; i >= 0; i--) {
+    const from = drawn[i]! + 1;
+    if (lines[from]!.trimStart().startsWith(INPUT_GLYPH)) return boxOf(from, drawn[i + 1], true);
+  }
+  return null;
+}
+
+/**
+ * Whether Claude Code's input box is empty; a hint in it counts as text. Null
+ * when the screen shows no input box, which on a screen with no drawn lines
+ * means no `❯` line among the last INPUT_TAIL_LINES.
+ */
+export function inputBoxEmpty(screen: string): boolean | null {
+  const box = inputBox(screen);
+  if (box === null || (!box.closed && !inputBoxShown(screen))) return null;
+  return bare(box.closed ? box.lines.join("") : box.lines[0]!) === "";
+}
+
+export type InputHold = "whole" | "partial" | "none" | "unseen";
+
+/**
+ * How much of `line` Claude Code's input box shows. "whole": the box begins
+ * with the line's first EVIDENCE_CHARS characters, holds them no more often
+ * than the line does, and ends with its last EVIDENCE_CHARS; in a box whose end
+ * is not drawn, the last ones only have to be there. Only then may Enter go:
+ * text in front of the line or after it, or a second copy, would be submitted
+ * with it. "partial": either end is there. "none": a box is there and holds
+ * neither. "unseen": the screen shows no input box, so where the line went is
+ * not known. A long line wraps in the box, so both sides are compared with
+ * whitespace and box-drawing characters removed.
  */
 export function inputHolds(screen: string, line: string): InputHold {
-  const lines = screen.split("\n");
-  const at = lastInputLine(lines);
-  if (at < 0) return "none";
-  const box = lines.slice(at).join("\n").trimStart().slice(INPUT_GLYPH.length).replace(LAYOUT_CHARS, "");
-  const head = line.slice(0, EVIDENCE_CHARS).replace(LAYOUT_CHARS, "");
-  const tail = line.slice(-EVIDENCE_CHARS).replace(LAYOUT_CHARS, "");
-  const hasHead = box.includes(head);
-  const hasTail = box.includes(tail);
-  if (hasHead && hasTail) return "whole";
-  return hasHead || hasTail ? "partial" : "none";
+  const box = inputBox(screen);
+  if (box === null) return "unseen";
+  const head = bare(line.slice(0, EVIDENCE_CHARS));
+  if (head === "") return "none";
+  const tail = bare(line.slice(-EVIDENCE_CHARS));
+  const text = bare(box.lines.join(""));
+  const copies = (where: string): number => where.split(head).length - 1;
+  const ends = box.closed ? text.endsWith(tail) : text.includes(tail);
+  if (text.startsWith(head) && copies(text) === copies(bare(line)) && ends) return "whole";
+  return text.includes(head) || text.includes(tail) ? "partial" : "none";
+}
+
+/**
+ * Whether the text in Claude Code's input box is a beginning of `line` of at
+ * least EVIDENCE_CHARS characters, or all of it, and nothing else, so that
+ * clearing the box takes no other text. False for a shorter piece, which a
+ * person may have typed, and for the line's end alone, which may stand behind
+ * something.
+ */
+export function inputIsPartOf(screen: string, line: string): boolean {
+  const box = inputBox(screen);
+  if (box === null || line.length < EVIDENCE_CHARS) return false;
+  const text = bare(box.lines.join(""));
+  return text.startsWith(bare(line.slice(0, EVIDENCE_CHARS))) && bare(line).startsWith(text);
 }
 
 /** The screen above Claude Code's input box: every line before the last `❯` line; the whole screen when it has none. */
@@ -208,7 +275,7 @@ export function progressDue(clock: ProgressClock, now: number): boolean {
 // --- delivery files -----------------------------------------------------------------
 
 /**
- * The file-name key for a pane: every character outside [A-Za-z0-9] as `_<hex>`
+ * The file-name key for a pane id or a witness: every character outside [A-Za-z0-9] as `_<hex>`
  * (two digits; a character above U+00FF as `__<six digits>`), so two panes never
  * share a key. `w9:pFM` → `w9_3apFM`, `%12` → `_2512`.
  */
@@ -225,14 +292,23 @@ export function deliveryKey(pane: string): string {
   return key;
 }
 
-/** `<stateDir>/deliveries/<key>.lock/`, `<key>.cancel` and `<key>.json`. */
-export function deliveryPaths(stateDir: string, pane: string): { lock: string; cancel: string; state: string } {
-  const base = join(stateDir, "deliveries", deliveryKey(pane));
+/**
+ * `<stateDir>/deliveries/<key>.lock/`, `<key>.cancel` and `<key>.json`. `name`
+ * is the pane's witness, which stays while the pane moves and its id changes,
+ * or the pane id for a stage that was given no witness.
+ */
+export function deliveryPaths(stateDir: string, name: string): { lock: string; cancel: string; state: string } {
+  const base = join(stateDir, "deliveries", deliveryKey(name));
   return { lock: `${base}.lock`, cancel: `${base}.cancel`, state: `${base}.json` };
 }
 
 export type DeliveryPhase = "waiting" | "typing" | "typed" | "ended";
-export type DeliveryState = { schema: 1; pane: string; pid: number; phase: DeliveryPhase; typed: boolean; outcome: string | null; at: number };
+/**
+ * `inInput`: whether text was left in the input box after a line that was not
+ * sent, null when no box could be read. Only a stage that typed and did not
+ * press Enter writes it.
+ */
+export type DeliveryState = { schema: 1; pane: string; pid: number; phase: DeliveryPhase; typed: boolean; outcome: string | null; inInput?: boolean | null; at: number };
 
 const PHASES: ReadonlySet<string> = new Set<DeliveryPhase>(["waiting", "typing", "typed", "ended"]);
 
@@ -250,7 +326,18 @@ export function parseDeliveryState(text: string | null): DeliveryState | null {
   if (r.schema !== 1) return null;
   if (typeof r.pane !== "string" || !Number.isInteger(r.pid) || typeof r.phase !== "string" || !PHASES.has(r.phase)) return null;
   if (typeof r.typed !== "boolean" || (r.outcome !== null && typeof r.outcome !== "string") || typeof r.at !== "number") return null;
-  return { schema: 1, pane: r.pane, pid: r.pid as number, phase: r.phase as DeliveryPhase, typed: r.typed, outcome: r.outcome as string | null, at: r.at };
+  const inInput = typeof r.inInput === "boolean" || r.inInput === null ? { inInput: r.inInput } : {};
+  return { schema: 1, pane: r.pane, pid: r.pid as number, phase: r.phase as DeliveryPhase, typed: r.typed, outcome: r.outcome as string | null, ...inInput, at: r.at };
+}
+
+/**
+ * What a stage that was stopped at its time limit, `pid`, had done, from its
+ * own record. "untyped" only when the record says so: a send that had begun,
+ * or no record of that stage, counts as typed.
+ */
+export function stoppedStage(state: DeliveryState | null, pid: number): "untyped" | "typed" {
+  if (state === null || state.pid !== pid || state.typed || state.phase === "typing") return "typed";
+  return "untyped";
 }
 
 /** The pid a cancel marker names, or null when it names none. A stage obeys only a marker naming its own pid. */
@@ -277,9 +364,34 @@ export function lockInfoPid(text: string | null): number | null {
 
 export type CancelAnswer = { code: 0 | 3 | 4; view: Record<string, unknown> };
 
-/** No live stage holds the pane: nothing to cancel; `last` is the latest stage's outcome, if any. */
-export function notRunningAnswer(pane: string, last: DeliveryState | null): CancelAnswer {
-  return { code: 0, view: { pane, running: false, last: last?.outcome ?? null } };
+function typedAlready(outcome: string | null): string {
+  return `the prompt was already typed (${outcome ?? "no outcome"}): do not type it again; read the pane`;
+}
+
+/**
+ * No live stage holds the pane, so there is nothing to cancel, but the last
+ * one's record, `last`, still says whether the prompt may be typed by hand.
+ * `witnessRead`: the multiplexer named the pane's witness. Without it, a missing
+ * record proves nothing: a pane that moved after its delivery has another id
+ * than the record names.
+ */
+export function notRunningAnswer(pane: string, last: DeliveryState | null, witnessRead = true): CancelAnswer {
+  const view = { pane, running: false, last: last?.outcome ?? null };
+  if (last === null && !witnessRead) {
+    return {
+      code: 4,
+      view: {
+        ...view,
+        error: "the multiplexer did not name the pane's witness, and no delivery record names the pane",
+        message: "a delivery may have typed before the pane's id changed: read the pane before typing anything",
+      },
+    };
+  }
+  if (last === null) return { code: 0, view };
+  if (last.phase !== "ended") {
+    return { code: 4, view: { ...view, error: "the last delivery stopped without a result", message: "it may have typed: read the pane before typing anything" } };
+  }
+  return last.typed ? { code: 3, view: { ...view, typed: true, message: typedAlready(last.outcome) } } : { code: 0, view };
 }
 
 /**
@@ -294,7 +406,7 @@ export function cancelAnswer(pane: string, holder: number, state: DeliveryState 
     }
     return {
       code: 3,
-      view: { pane, cancelled: false, typed: true, outcome: own.outcome, message: `the prompt was already typed (${own.outcome ?? "no outcome"}): do not type it again; read the pane` },
+      view: { pane, cancelled: false, typed: true, outcome: own.outcome, message: typedAlready(own.outcome) },
     };
   }
   if (stopped) {

@@ -6,9 +6,11 @@
 //
 // <launch> defaults to a Claude Code session in a new worktree named --name:
 //
-//   CLAUDE_WT_NAME=<name> CLAUDE_WT_COLOUR=<colour> claude -w <name> -n <name> [--model M] [--effort E] '/color <colour>'
+//   CLAUDE_WT_NAME=<name> CLAUDE_WT_COLOUR=<colour> claude -w <name> -n <name> --plugin-dir <dir> … [--model M] [--effort E] '/color <colour>'
 //
-// --launch, or ORCHESTRATOR_LAUNCH, replaces it with `<launch> <name> <colour> [-- <claude flags>]`.
+// The --plugin-dir folders are this plugin and everything it depends on, so the
+// session has them whatever its repo installs. --launch, or ORCHESTRATOR_LAUNCH, replaces the
+// default with `<launch> <name> <colour> -- <claude flags>`.
 //
 // Either launch is preceded by `ORCHESTRATOR_CLAIM='l-<id>'` (and
 // `ORCHESTRATOR_STATE_DIR='<dir>'` when that is set here). Before the line is
@@ -20,49 +22,54 @@
 // a nested session that inherits the variable finds it taken and binds nothing.
 //
 // Usage:
-//   bun ticket-window.ts --name <slug> --colour <colour> [--prompt <text>]
+//   ticket-window.ts --name <slug> --colour <colour> --prompt <text>
 //       [--dir <main checkout>] [--session <tmux session>] [--ticket <id>] [--ticket-url <url>]
-//       [--also-ticket <id>[,<id>…]]
+//       [--also-ticket <id>[,<id>…]] [--ticket-text-file <file>] [--management-only]
 //       [--model <id>] [--effort <level>] [--launch <command>] [--no-wait] [--dry-run]
-//   bun ticket-window.ts --print-line --name <slug> --colour <colour>
-//       [--dir <main checkout>] [--ticket <id>] [--ticket-url <url>] [--also-ticket <id>[,<id>…]]
-//       [--model <id>] [--effort <level>] [--launch <command>]
 //
 //   --name        lower-case letters, digits, . _ -; starts with a letter or digit; at most 48 characters
-//   --colour      (or --color) red blue green yellow purple orange pink cyan default
+//   --colour      (or --color) red blue green yellow purple orange pink cyan default; it comes from
+//                 the ticket's kind label, so without one the start is refused
 //   --ticket      the ticket the session works: '#229', '229', 'owner/repo#229', 'ABC-7' (quote it:
 //                 an unquoted # starts a shell comment); a bare number becomes owner/repo#N from
 //                 the checkout's origin
 //   --ticket-url  the ticket's https URL
 //   --also-ticket further tickets a manager works on the same branch, up to 5, comma-separated, each
 //                 in the --ticket form; recorded in the claim, so the manager may comment on them too
-//   --prompt     typed into Claude Code once it is up, by a detached second stage
+//   --ticket-text-file  the ticket's text in the tracker; copied to <state dir>/briefs/<claim>.md,
+//                 which the session's brief names
+//   --prompt      typed into Claude Code once it is up, by a detached second stage; starts with
+//                 /dev:dev, /dev:fix or /dev:debug
+//   --management-only  the session runs no workflow, so any prompt, or none, is accepted
 //   --dir         a repo's main checkout; defaults to the main checkout of the current directory
-//   --session     tmux only: session for the new window; defaults to the current one; created when missing
+//   --session     tmux only: session for the new window; defaults to the current one; one named here is created when missing
 //   --no-wait     exit 6 at once when another start in the same checkout holds the lock
 //   --dry-run     print what would be done, with the commands; opens nothing, takes no lock and
 //                 writes no claim (the line shows ORCHESTRATOR_CLAIM='l-dry-run')
-//   --print-line  run the checkout checks, write the child's claim and print, as JSON, the line
-//                 that starts a child session in another pane: cd '<dir>' && git pull --ff-only
-//                 && { magus sync, where magus is installed } && <launch>, with the claim id.
-//                 Opens nothing, takes no lock, needs no multiplexer
 //
 // The multiplexer: ORCHESTRATOR_MULTIPLEXER=tmux|herdr decides when set. Else
-// the ticket opens where this session runs (herdr when HERDR_ENV=1 and
-// HERDR_PANE_ID are set and that pane hosts this process, else tmux when TMUX
-// is set), unless the answer stored by orch-config.ts picks the other one in an
-// ambiguous case: herdr inside tmux, or tmux with herdr installed. Under herdr
-// the ticket opens in a new tab, without taking the focus: in the caller's
-// workspace, or from tmux in HERDR_WORKSPACE_ID, else the focused workspace.
+// the ticket opens where this session runs, found by the pane that hosts this
+// process (lib/mux/place.ts), unless the answer stored by orch-config.ts picks
+// the other one in an ambiguous case: herdr inside tmux, or tmux with herdr
+// installed. The window opens in the caller's own tmux session and the tab in
+// the caller's own herdr workspace, without taking the focus. A place that is
+// not known is refused, never guessed: the focused workspace may be another
+// project's. A tmux caller has no herdr workspace, so there a stored choice of
+// herdr is refused too. `via` in the output says how the place was found.
 //
 // Exit codes:
-//   0  opened (or, with --dry-run, would open; with --print-line, printed)
-//   1  bad input, not inside tmux or herdr, --session under herdr, a tmux, herdr or git error,
-//      no herdr server for a stored herdr choice, or the claim could not be
-//      written (nothing is typed or printed then)
+//   0  opened (or, with --dry-run, would open)
+//   1  bad input, no colour, a prompt that starts with no workflow, an unreadable
+//      --ticket-text-file, a plugin of the launch line that is missing or whose path needs
+//      quotes, not inside tmux or herdr, --session under herdr, a tmux, herdr or git error, or the
+//      claim could not be written (nothing is typed then)
 //   2  the main checkout is not on its default branch (the worktree would start from it)
-//   3  the worktree already exists
+//   3  the worktree already exists. This and 2 are checked again once the checkout's lock is held
 //   6  the checkout's lock is busy (--no-wait, or 16 minutes of waiting)
+//  11  which pane this runs in is not known, so neither is where to open. Read again after waiting
+//      for the checkout's lock
+//
+// A start that opened nothing leaves no claim and no copy of the ticket's text.
 //
 // One start at a time per checkout: `git pull`, `magus sync` and the worktree
 // creation all touch the same main checkout. A lock directory under the state
@@ -71,18 +78,26 @@
 // TIMEOUT, GONE, UNTRUSTED or FAILED. The second stage records one outcome per start in
 // ticket-window.log in the same directory:
 //
-//   SENT                          the prompt landed: its head shows above the input box
-//   SENT (needed a second Enter)  it landed after one more Enter
+//   SENT                          the session's transcript holds the prompt
+//   SENT (screen only)            only the screen shows it taken: its head is above the input box
+//   SENT (needed a second Enter)  it landed after one more Enter; "screen only; …" where that holds too
 //   SENT (retyped once: …)        none of the first copy reached the input box; a second copy was typed
-//   NOT_SENT                      the input box did not hold the whole prompt (cleared, Enter never
-//                                 pressed), the prompt is over the 600-character inline limit even
-//                                 with its brief moved to a file, or the screen never showed it taken;
-//                                 never typed again
+//   NOT_SENT                      Enter was never pressed: the input box did not hold the whole prompt and
+//                                 nothing beside it, or the first copy never reached it and the session was
+//                                 not ready for a second one within 30 s. A beginning of the prompt, at
+//                                 least 40 characters and alone in the box, is cleared; any other text
+//                                 there is left alone, also the prompt behind a person's draft. Also when
+//                                 no input box was on the screen after typing, which gets no key. Also a
+//                                 prompt over the 600-character inline limit even with its brief moved to a file
+//   UNCONFIRMED                   Enter was pressed, and neither the transcript nor the screen shows
+//                                 the prompt taken: read the pane, never type it again
 //   READY                         Claude Code is up; there was no prompt to type
-//   TIMEOUT, GONE, UNTRUSTED      Claude Code never came up in the pane, or GONE: the pane closed
+//   TIMEOUT, GONE, UNTRUSTED      Claude Code never came up in the pane, or GONE: the pane closed, or
+//                                 another session ran in it for 30 s
 //   TIMEOUT (… when the prompt was due)  Claude Code was up but not ready again within 30 s; not typed
 //   FAILED                       the multiplexer gave no usable answer for 30 s, a send failed on a
-//                                 pane still there, or the stage stopped on an error; nothing more is typed
+//                                 pane still there, the stage could not note that it begins to type, or
+//                                 it stopped on an error; nothing more is typed
 //   DUPLICATE                    another delivery with a prompt for the same pane is running; not typed
 //   CANCELLED                    stopped by --cancel-deliver before anything was typed
 //
@@ -94,43 +109,62 @@
 // command defined as a shell function in the user's rc file works too.
 //
 // Internal: --deliver-to <pane> --mux tmux|herdr --prompt <text> [--lock <dir>]
-// [--trust-after <text>] [--expect-witness <w>] [--past-start] runs the second
-// stage. A refusal to start counts only after the last occurrence of
+// [--trust-after <text>] [--expect-witness <w>] [--claim <id>] [--past-start] runs
+// the second stage. A refusal to start counts only after the last occurrence of
 // --trust-after on screen. With --expect-witness, the pane must still show that
 // witness (herdr's terminal id, or tmux `<pane_id>:<pane_pid>`) before every
 // input, and an agent must still run in it before the prompt and its Enter;
 // otherwise nothing more is sent. --past-start: the session is past its
-// start-up, so the colour acknowledgement is not waited for. The prompt is
+// start-up, so it has 30 s to be ready, not 15 minutes, and the colour
+// acknowledgement is not waited for. --claim: the id the
+// session was launched with; the record bound to it names the session, whose
+// transcript then shows whether the prompt was taken. With no such record within
+// 20 s the prompt is typed all the same and only the screen judges. Before the
+// prompt and each Enter, a session id the multiplexer reports for the pane must
+// be that record's current or a previous one. The prompt is
 // typed only into an agent that is ready: at rest (idle or done) for 2 s with
 // its input box shown, or reported working for 10 s while three reads over 5 s
 // show an empty input box and no "esc to interrupt"; blocked never. A prompt
 // over 600 characters is written whole to <state dir>/prompts/delivery-<pane
 // key>.<epoch ms>.brief.txt and only its head (the text before " — ") is typed
 // with the brief's path. A stage with a prompt holds the pane's delivery lock
-// (<state dir>/deliveries/) and keeps a record there of whether it typed. Its
+// (<state dir>/deliveries/, named by the witness, which stays when the pane
+// moves; by the pane id without one) and keeps a record there of whether it
+// typed and, after NOT_SENT, whether text is left in the input box. Its
 // exit codes: 0 sent or ready, 1 FAILED, 4 TIMEOUT, 5 GONE, 7 UNTRUSTED,
-// 8 NOT_SENT, 9 DUPLICATE, 10 CANCELLED.
+// 8 NOT_SENT, 9 DUPLICATE, 10 CANCELLED, 18 UNCONFIRMED.
 //
-//   bun ticket-window.ts --cancel-deliver <pane>
+// Internal: --print-line, with the flags of a start that name the session, is
+// how child-pane.ts gets a child's line. It runs the checkout checks, writes the
+// child's claim and prints, as JSON, cd '<dir>' && git pull --ff-only &&
+// { magus sync, where magus is installed } && <launch>, with the claim id. It
+// opens nothing, takes no lock and needs no multiplexer.
 //
-// stops the pane's second stage if it has typed nothing yet, waits for it to
+//   ticket-window.ts --cancel-deliver <pane>
+//
+// stops the pane's second stage if it has typed nothing yet (found by the
+// pane's witness, also after the pane moved), waits for it to
 // exit, and answers from its final record, as JSON. Never kill the stage
 // instead: a killed process can leave a multiplexer call it started still running.
-//   0  nothing was typed (cancelled), or no stage was running (`running: false`)
+//   0  nothing was typed
 //   3  the prompt was already typed: do not type it again
 //   4  the stage stopped without a result, or did not stop within 45 s: read the pane first
 //   1  bad input
+// With no stage running (`running: false`) the pane's last record gives the answer. Without one, 0
+// when the pane's witness was read, else 4: the pane may have another id than when it was typed into.
 
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import type { Multiplexer } from "../hooks/lib/mux-core.ts";
+import { dirname, join } from "node:path";
 import { HERDR_TIMEOUT_MS } from "./lib/herdr-cli.ts";
+import { callerCwd, callerPath } from "./lib/caller-cwd.ts";
 import { chooseStartMux } from "./lib/mux-choice.ts";
 import { BRIEF_ATTEMPTS, INLINE_PROMPT_LIMIT, briefPathFor, claimBriefPath, inlinePrompt } from "./lib/child-pane-core.ts";
-import { type PaneIO, type Result, TMUX_TIMEOUT_MS, herdr, herdrJson, paneIO } from "./lib/mux/io.ts";
+import { type PaneIO, type Result, TMUX_TIMEOUT_MS, herdr, herdrJson, leftInInput, paneIO } from "./lib/mux/io.ts";
+import { type CallerPlace, callerPlace, placeDeps } from "./lib/mux/place.ts";
 import { resolveMux } from "./lib/mux/session.ts";
+import { pluginChain } from "./lib/plugin-chain.ts";
 import {
   CANCEL_WAIT_MS,
   CHECK_RETRY_MS,
@@ -140,6 +174,7 @@ import {
   type ProgressClock,
   type ReadyState,
   RETRY_PAUSE_MS,
+  UNSEEN_BOX_WAIT_MS,
   cancelAnswer,
   deliveryKey,
   deliveryPaths,
@@ -155,6 +190,7 @@ import {
 import {
   type StoreContext,
   awaitLockHandOver,
+  claimPath,
   claudeConfigDirOf,
   freeLock,
   handLockTo,
@@ -167,26 +203,26 @@ import {
 } from "./lib/record-store.ts";
 import { type OrchestratorClaim, isSessionId, launchKey, normaliseTicketId } from "./lib/state-core.ts";
 import { childTicket, repoFromRemoteUrl } from "./lib/ticket.ts";
+import { type TranscriptMark, awaitTaken, markTranscript } from "./lib/transcript.ts";
 import {
   type DeliverArgs,
+  NO_KIND_LABEL,
   type PrintLineArgs,
   type StartArgs,
   buildChildLine,
   buildHerdrRun,
   buildHerdrTabCreate,
   buildLaunchLine,
-  herdrFocusedWorkspace,
   herdrPaneOfTab,
   lockIsStale,
   lockPathFor,
   mainCheckoutFromCommonDir,
   parseArgs,
-  parseHerdrPane,
   parseHerdrTabCreate,
-  promptStillInInput,
   screenShowsTrustError,
   stateDir,
 } from "./lib/window.ts";
+import { checkPrompt } from "./lib/workflow-prompt.ts";
 
 const EXIT_BAD_INPUT = 1;
 const EXIT_OFF_DEFAULT_BRANCH = 2;
@@ -198,6 +234,10 @@ const EXIT_UNTRUSTED = 7;
 const EXIT_NOT_SENT = 8;
 const EXIT_DUPLICATE = 9;
 const EXIT_CANCELLED = 10;
+/** Which pane the caller runs in is not known, so neither is where to open. */
+const EXIT_NO_PLACE = 11;
+/** Enter was sent, and nothing shows that Claude Code took the prompt. */
+const EXIT_UNCONFIRMED = 18;
 /** The second stage's FAILED: the multiplexer gave no usable answer, or a send failed on a pane still there. */
 const EXIT_FAILED = 1;
 
@@ -210,20 +250,35 @@ const LOCK_WAIT_MS = 16 * 60_000;
 const LOCK_HAND_OVER_WAIT_MS = 2_000;
 /** How long the second stage waits for Claude Code: git pull, magus sync and boot; magus may ask a question. */
 const DELIVER_DEADLINE_MS = 15 * 60_000;
-/** How long the new shell may take to draw its prompt. */
-const SHELL_READY_DEADLINE_MS = 15_000;
+/** How long the new shell may take to draw its prompt; on a loaded machine that is well over 15 s. */
+const SHELL_READY_DEADLINE_MS = 45_000;
 /** How long one readiness check waits for the agent to be at rest. */
 const READY_POLL_MS = 500;
 /** How long a prompt waits for a session that is working to be ready again before it is typed. */
 const AT_REST_BEFORE_TYPING_MS = 30_000;
 /** One poll of that wait. */
 const AT_REST_POLL_MS = 1_000;
+/** How long the second stage waits for the record that names the pane's session. */
+const SESSION_ID_WAIT_MS = 20_000;
+/** How long the transcript may take to show a submitted prompt before the screen judges. */
+const TAKEN_WAIT_MS = 20_000;
+/** How long it may take before the input box is looked at again after Enter. */
+const AFTER_ENTER_MS = 3_000;
+/** How long finding the caller's own pane may take. */
+const PLACE_BUDGET_MS = 5_000;
 /** How many lines of screen and scrollback stage 2 reads. */
 const SCREEN_LINES = 200;
-const NO_HERDR_SERVER =
-  "herdr is your stored choice for new ticket windows, but no herdr server answers. Start herdr, or run orch-config.ts multiplexer --set tmux.";
+const HERDR_FROM_TMUX =
+  "herdr is your stored choice for new ticket windows, but this session runs in tmux, so no herdr workspace is its own; nothing was opened. " +
+  "Start the ticket from a herdr tab, or run orch-config.ts multiplexer --set tmux.";
+
+const PLUGIN_ROOT = dirname(import.meta.dir);
+/** The folder this was called from, which under `bun --cwd` is not the process's own. */
+const CALLER_CWD = callerCwd(process.env, process.cwd(), PLUGIN_ROOT);
 
 let heldLock: string | undefined;
+/** Takes back what this start wrote for a session, while no window or tab is open for it. */
+let dropClaim: (() => void) | undefined;
 
 function releaseLock(path: string | undefined): void {
   if (!path) return;
@@ -236,6 +291,7 @@ function releaseLock(path: string | undefined): void {
 
 function fail(msg: string, code = EXIT_BAD_INPUT): never {
   console.error(`ticket-window: ${msg}`);
+  dropClaim?.();
   releaseLock(heldLock);
   process.exit(code);
 }
@@ -270,10 +326,9 @@ function recentScreen(io: PaneIO, pane: string): string {
 // --- entry --------------------------------------------------------------------
 
 const USAGE =
-  "usage: --name <slug> --colour <colour> [--prompt <text>] [--dir <main checkout>] [--session <name>]\n" +
-  "       [--ticket <id>] [--ticket-url <url>] [--model <id>] [--effort <level>] [--launch <command>] [--no-wait] [--dry-run]\n" +
-  "   or: --print-line --name <slug> --colour <colour> [--dir <main checkout>] [--ticket <id>] [--ticket-url <url>]\n" +
-  "       [--model <id>] [--effort <level>] [--launch <command>]\n" +
+  "usage: --name <slug> --colour <colour> --prompt <text> [--management-only] [--dir <main checkout>] [--session <name>]\n" +
+  "       [--ticket <id>] [--ticket-url <url>] [--also-ticket <id>[,<id>…]] [--ticket-text-file <file>]\n" +
+  "       [--model <id>] [--effort <level>] [--launch <command>] [--no-wait] [--dry-run]\n" +
   "   or: --cancel-deliver <pane>";
 
 const argv = process.argv.slice(2);
@@ -286,7 +341,7 @@ if (argv.includes("--cancel-deliver")) {
 }
 
 const parsed = parseArgs(argv, process.env);
-if (!parsed.ok) fail(`${parsed.error}\n${USAGE}`);
+if (!parsed.ok) fail(parsed.error === NO_KIND_LABEL ? parsed.error : `${parsed.error}\n${USAGE}`);
 
 switch (parsed.args.mode) {
   case "deliver":
@@ -305,7 +360,7 @@ switch (parsed.args.mode) {
 // Waits for the Claude Code that the typed line starts in the pane, then types
 // the prompt and submits it. Text and Enter in one send reads as an
 // unsubmitted paste, so Enter goes alone after 2 s, and only once the input box
-// shows both the first and the last 40 characters of the typed line. A pane is
+// begins with the first and ends with the last 40 characters of the typed line. A pane is
 // ready by deliver-core's rule: the multiplexer has seen Claude Code at rest in
 // it for 2 s without a break and the screen shows its input box (herdr's
 // detector says idle or done; under tmux, a session file tied to the pane says
@@ -317,8 +372,9 @@ switch (parsed.args.mode) {
 //
 // A read or a pane check that gets no usable answer is retried: before typing
 // until the pane check has failed for 30 s in a row, after typing for 30 s, and
-// a screen that still cannot be read after typing never leads to a second copy.
-function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness, pastStart }: DeliverArgs): never {
+// a screen that still cannot be read after typing, or shows no input box, never
+// leads to a second copy.
+function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness, claim, pastStart }: DeliverArgs): never {
   const startedAt = Date.now();
   const io = paneIO(mux);
   const state = resolveStateDir();
@@ -343,21 +399,23 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness, pastStart
 
   // A stage with a prompt is the only one that may type into the pane, and
   // records what it did for --cancel-deliver. A stage without one types nothing.
-  const files = prompt ? deliveryPaths(state, pane) : null;
+  const files = prompt ? deliveryPaths(state, expectWitness ?? pane) : null;
   let holdsPane = false;
   let typed = false;
-  const record = (phase: DeliveryPhase, outcome: string | null = null): void => {
-    if (files === null || !holdsPane) return;
+  /** Writes the record; false when it could not be written. */
+  const record = (phase: DeliveryPhase, outcome: string | null = null, inInput?: boolean | null): boolean => {
+    if (files === null || !holdsPane) return true;
     try {
-      writeAtomic(files.state, JSON.stringify({ schema: 1, pane, pid: process.pid, phase, typed, outcome, at: Date.now() }));
+      writeAtomic(files.state, JSON.stringify({ schema: 1, pane, pid: process.pid, phase, typed, outcome, inInput, at: Date.now() }));
+      return true;
     } catch {
-      // The record is best effort; without it --cancel-deliver says to read the pane first.
+      return false;
     }
   };
   /** Every exit: the outcome line, the final record, both locks freed. */
-  const finish = (code: number, label: string, text: string): never => {
+  const finish = (code: number, label: string, text: string, inInput?: boolean | null): never => {
     log(`${pane} ${label}: ${text}`);
-    record("ended", label);
+    record("ended", label, inInput);
     freeCheckoutLock();
     if (files !== null && holdsPane) {
       try {
@@ -410,7 +468,17 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness, pastStart
       log(`${pane} BRIEF: the prompt is ${prompt.length} characters, over ${INLINE_PROMPT_LIMIT}; written whole to ${briefPath}`);
     }
 
-    const gone = (why: string): never => finish(EXIT_GONE, "GONE", `${why}; not typed: ${prompt}`);
+    /** True when the pane is still the one this stage was started for and shows that claude -w refused to start. */
+    const showsRefusal = (): boolean => {
+      if (expectWitness !== undefined && !io.checkInput(pane, expectWitness, { needAgent: false }).ok) return false;
+      const r = io.read(pane, { lines: SCREEN_LINES, source: "recent" });
+      return r.ok && screenShowsTrustError(r.text, trustAfter);
+    };
+    const gone = (why: string): never => {
+      // A refused start runs for a moment, so Claude Code can be seen in the pane and leave before the screen is read again.
+      if (!typed && showsRefusal()) return untrusted();
+      return finish(EXIT_GONE, "GONE", `${why}; ${typed ? "nothing more typed" : "not typed"}: ${prompt}`);
+    };
     // A multiplexer that gave no usable answer is not a closed pane: the pane may
     // still be there, so this is logged as a failure and the prompt is kept.
     const failed = (why: string): never => finish(EXIT_FAILED, "FAILED", `${why}; nothing more typed: ${prompt}`);
@@ -458,14 +526,30 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness, pastStart
       if (live.ok && !live.panes.has(pane)) gone("the pane closed before Claude Code was ready");
       return live.ok ? `${mux} named ${pane} in its pane list but gave no witness for it` : live.error;
     };
-    /** The pane check right before an input, retried while it gets no usable answer; nothing is sent meanwhile. */
+    /** Whether the multiplexer reports a session in the pane that is not the one bound to this stage's claim. */
+    const otherSession = (): boolean => {
+      if (claim === undefined) return false;
+      const seen = io.agent(pane);
+      if (seen.kind !== "agent" || seen.session === null) return false;
+      const bound = readIdentity(store, claim);
+      return bound !== null && seen.session !== bound.sessionId && !bound.previousIds.includes(seen.session);
+    };
+    /**
+     * The checks right before an input, retried while the pane check gets no
+     * usable answer or the pane shows another session; nothing is sent
+     * meanwhile. A /clear changes the session's id before its record follows, so
+     * only an id that stays unknown to the record is another session.
+     */
     const requireWitness = (): void => {
       const until = Date.now() + CHECK_RETRY_MS;
       for (;;) {
         checkCancel();
         const why = paneCheck(true);
-        if (why === null) return;
-        if (Date.now() >= until) failed(`pane check failed: ${why}`);
+        if (why === null && !otherSession()) return;
+        if (Date.now() >= until) {
+          if (why === null) gone("another session runs in the pane");
+          failed(`pane check failed: ${why}`);
+        }
         Bun.sleepSync(RETRY_PAUSE_MS);
       }
     };
@@ -540,7 +624,8 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness, pastStart
       }
     };
 
-    if (awaitReady(startedAt + DELIVER_DEADLINE_MS, false) === null) return finish(EXIT_TIMEOUT, "TIMEOUT", `Claude Code never became ready; not typed: ${prompt}`);
+    // A session past its start-up was at rest when it was given to this stage, so it gets the short wait.
+    if (awaitReady(startedAt + (pastStart === true ? AT_REST_BEFORE_TYPING_MS : DELIVER_DEADLINE_MS), false) === null) return finish(EXIT_TIMEOUT, "TIMEOUT", `Claude Code never became ready; not typed: ${prompt}`);
 
     // Everything the typed line does is finished: the next start in this checkout may go.
     freeCheckoutLock();
@@ -565,6 +650,29 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness, pastStart
       awaitReady(colourBy + 10_000, true);
     }
 
+    const store = storeContext();
+    /** The session bound to this start's claim; null without a claim, or when no record names one in time. */
+    const boundSession = (): string | null => {
+      if (claim === undefined) return null;
+      const until = Date.now() + SESSION_ID_WAIT_MS;
+      for (;;) {
+        const id = readIdentity(store, claim)?.sessionId ?? null;
+        if (id !== null || Date.now() >= until) return id;
+        checkCancel();
+        progressLine("waiting for the session's record");
+        Bun.sleepSync(READY_POLL_MS);
+        // Nobody watched the session meanwhile, so what it showed before no longer counts.
+        ready = { restSince: null };
+      }
+    };
+    const sessionId = boundSession();
+
+    /** Whether text is left in the input box; what is left of this line alone is cleared first. */
+    const leftNow = (): boolean | null => {
+      const r = leftInInput(io, pane, line, () => paneCheck(true) === null);
+      return "gone" in r ? gone(r.gone) : r.left;
+    };
+
     // A failed send is never retried: whether any of it reached the pane is
     // unknown, so the stage stops as GONE or FAILED and the prompt is kept.
     // A session that started a turn since it was ready (a hook, a message from
@@ -572,64 +680,90 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness, pastStart
     // again right before the text goes, by the same rule, continuing the evidence
     // of the last wait. Returns what `landed` compares against, read after that
     // wait: a turn that ends during it leaves `done` and a changed screen behind,
-    // and neither may count as the prompt's own turn.
-    const typeOnce = (): { wasDone: boolean; before: string; via: "agent" | "screen" } => {
+    // and neither may count as the prompt's own turn. `mark` is where the
+    // session's transcript ended just before the text went.
+    const typeOnce = (): { wasDone: boolean; before: string; via: "agent" | "screen"; mark: TranscriptMark | null } => {
       const via = awaitReady(Date.now() + AT_REST_BEFORE_TYPING_MS, true, true, AT_REST_POLL_MS);
+      if (via === null && typed) {
+        const why = `the first copy never reached the input box, and the session was not at rest for a second one (${lastWaiting})`;
+        return finish(EXIT_NOT_SENT, "NOT_SENT", `${why}; not submitted, not typed again: ${line}`, leftNow());
+      }
       if (via === null) return finish(EXIT_TIMEOUT, "TIMEOUT", `the session was not at rest when the prompt was due (${lastWaiting}); not typed: ${line}`);
       const baseline = { wasDone: io.finishedTurn(pane), before: recentScreen(io, pane), via };
       requireWitness();
-      record("typing");
+      // Without this note a stage stopped at its caller's time limit reads as one that typed nothing.
+      if (!record("typing")) return finish(EXIT_FAILED, "FAILED", `could not note that typing begins; ${typed ? "nothing more typed" : "nothing typed"}: ${line}`);
       checkCancel();
+      const mark = sessionId === null ? null : markTranscript(store.claudeConfigDir, sessionId);
       const r = io.sendText(pane, line);
       typed = true;
       record("typed");
       sent(r);
       Bun.sleepSync(2000);
-      return baseline;
+      return { ...baseline, mark };
     };
     /** How much of the line the input box shows now; null when the screen could not be read. */
     const holdNow = (): InputHold | null => {
       const s = screenRetrying();
       return s.screen === null ? null : inputHolds(s.screen, line);
     };
+    /** The same right after typing, looked at again for a moment while the screen shows no input box. */
+    const holdAfterTyping = (): InputHold | null => {
+      const until = Date.now() + UNSEEN_BOX_WAIT_MS;
+      for (;;) {
+        const hold = holdNow();
+        if (hold !== "unseen" || Date.now() >= until) return hold;
+        Bun.sleepSync(RETRY_PAUSE_MS);
+      }
+    };
 
-    // Enter goes only once the input box shows both ends of the line. A copy
+    // Enter goes only once the input box holds the line and nothing beside it. A copy
     // none of which reached the box was dropped, and only that is typed once
-    // more; a part of one, or a screen that cannot be read, is cleared and never
-    // submitted.
+    // more; a part of one is never submitted, and neither is a line typed when
+    // the screen cannot be read or shows no input box.
     let first = typeOnce();
-    let hold = holdNow();
+    let hold = holdAfterTyping();
     const retyped = hold === "none";
     if (retyped) {
       first = typeOnce();
-      hold = holdNow();
+      hold = holdAfterTyping();
+    }
+    if (hold === "unseen") {
+      return finish(EXIT_NOT_SENT, "NOT_SENT", `no input box was on the screen after typing; not submitted, not typed again: ${line}`, null);
     }
     if (hold !== "whole") {
-      if (hold !== "none") {
-        requireWitness();
-        sent(io.clearInput(pane, line.length));
-      }
       const unread = hold === null ? " (the screen could not be read)" : "";
-      return finish(EXIT_NOT_SENT, "NOT_SENT", `input box does not hold the whole prompt${unread}; not submitted, not typed again: ${line}`);
+      return finish(EXIT_NOT_SENT, "NOT_SENT", `input box does not hold the whole prompt${unread}; not submitted, not typed again: ${line}`, leftNow());
     }
     requireWitness();
     sent(io.sendKeys(pane, ["enter"]));
 
-    // A prompt still in the input box gets one more Enter, never another copy.
-    // An unreadable screen gets neither.
-    Bun.sleepSync(3000);
-    const afterEnter = screenRetrying();
-    const secondEnter = afterEnter.screen !== null && promptStillInInput(afterEnter.screen, line);
-    if (secondEnter) {
-      requireWitness();
-      sent(io.sendKeys(pane, ["enter"]));
+    // The transcript proves the prompt was taken, so it is asked first: a dialog
+    // on screen by now may be one the prompt opened, and another Enter would
+    // answer it. A line that is still in the input box gets one more Enter,
+    // never another copy; an unreadable screen or a blocked agent gets neither.
+    const { mark } = first;
+    const takenWithin = (timeoutMs: number): boolean => mark !== null && awaitTaken(mark, line, { timeoutMs }) === "taken";
+    if (mark === null) Bun.sleepSync(AFTER_ENTER_MS);
+    let inTranscript = takenWithin(AFTER_ENTER_MS);
+    let secondEnter = false;
+    if (!inTranscript) {
+      if (holdNow() === "whole") {
+        requireWitness();
+        const seen = io.agent(pane);
+        secondEnter = seen.kind === "agent" && seen.status !== "blocked";
+        if (secondEnter) sent(io.sendKeys(pane, ["enter"]));
+      }
+      inTranscript = takenWithin(TAKEN_WAIT_MS);
     }
 
-    // Only the screen proves the prompt was taken. With the agent's own state
-    // overridden by the screen, that state cannot be a sign of anything.
-    if (io.landed(pane, line, first.before, first.wasDone, { screenOnly: first.via === "screen" })) {
-      if (retyped) return finish(0, "SENT (retyped once: the first copy was dropped)", line);
-      return secondEnter ? finish(0, "SENT (needed a second Enter)", line) : finish(0, "SENT", line);
+    // Without that proof the screen judges. With the agent's own state overridden
+    // by the screen, that state cannot be a sign of anything.
+    if (inTranscript || io.landed(pane, line, first.before, first.wasDone, { screenOnly: first.via === "screen" })) {
+      const notes = inTranscript ? [] : ["screen only"];
+      if (retyped) notes.push("retyped once: the first copy was dropped");
+      else if (secondEnter) notes.push("needed a second Enter");
+      return finish(0, notes.length === 0 ? "SENT" : `SENT (${notes.join("; ")})`, line);
     }
 
     // Typing again could run the prompt twice, so a copy that was submitted is never retyped.
@@ -637,10 +771,10 @@ function deliver({ pane, prompt, lock, mux, trustAfter, expectWitness, pastStart
     const reason =
       last.screen === null
         ? `the screen could not be read after Enter (${last.error}), so nothing shows Claude Code took the prompt; read the pane before typing it again`
-        : promptStillInInput(last.screen, line)
+        : inputHolds(last.screen, line) === "whole"
           ? `the prompt is still in the input box after ${secondEnter ? "a second" : "an"} Enter`
           : "Claude Code was not seen taking the prompt: its head does not show above the input box";
-    return finish(EXIT_NOT_SENT, "NOT_SENT", `${reason}; not typed again: ${line}`);
+    return finish(EXIT_UNCONFIRMED, "UNCONFIRMED", `${reason}; not typed again: ${line}`);
   }
 }
 
@@ -667,27 +801,65 @@ function readOrNull(path: string): string | null {
 // --- --cancel-deliver ---------------------------------------------------------------
 
 /**
+ * The files a delivery to `pane` may have, in the order to look: by the pane's
+ * witness, then by its id, for a stage that was given no witness. A pane with
+ * no witness to be had, such as one whose id changed, is looked up by the id
+ * its stage recorded.
+ */
+function deliveriesTo(pane: string): { witnessRead: boolean; deliveries: ReturnType<typeof deliveryPaths>[] } {
+  const state = resolveStateDir();
+  const byId = deliveryPaths(state, pane);
+  const witness = paneIO(pane.startsWith("%") ? "tmux" : "herdr").witness(pane);
+  if (witness !== null) return { witnessRead: true, deliveries: [deliveryPaths(state, witness), byId] };
+  const dir = dirname(byId.state);
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir).filter((name) => name.endsWith(".json"));
+  } catch {
+    // No delivery has run yet.
+  }
+  const recorded = names.flatMap((name) => {
+    const base = join(dir, name.slice(0, -".json".length));
+    const files = { lock: `${base}.lock`, cancel: `${base}.cancel`, state: `${base}.json` };
+    return files.state !== byId.state && parseDeliveryState(readOrNull(files.state))?.pane === pane ? [files] : [];
+  });
+  return { witnessRead: false, deliveries: [byId, ...recorded] };
+}
+
+/**
  * Stops the pane's delivery before it types, and answers only once the stage
  * has exited, from the stage's own final record: a "type it by hand" answer
  * and a copy typed by the stage can never both happen.
  */
 function cancelDeliver(pane: string): never {
-  const files = deliveryPaths(resolveStateDir(), pane);
-  const infoFile = join(files.lock, "info.json");
   const answer = (a: { code: number; view: Record<string, unknown> }): never => {
     console.log(JSON.stringify(a.view, null, 2));
     process.exit(a.code);
   };
 
-  // A lock directory whose info is not written yet belongs to a stage between its two steps.
-  let holder = lockInfoPid(readOrNull(infoFile));
-  const infoBy = Date.now() + 1_000;
-  while (holder === null && existsSync(files.lock) && Date.now() < infoBy) {
-    Bun.sleepSync(100);
-    holder = lockInfoPid(readOrNull(infoFile));
+  /** The live stage that holds `lock`, or null. */
+  const holderOf = (lock: string): number | null => {
+    const infoFile = join(lock, "info.json");
+    // A lock directory whose info is not written yet belongs to a stage between its two steps.
+    let holder = lockInfoPid(readOrNull(infoFile));
+    const infoBy = Date.now() + 1_000;
+    while (holder === null && existsSync(lock) && Date.now() < infoBy) {
+      Bun.sleepSync(100);
+      holder = lockInfoPid(readOrNull(infoFile));
+    }
+    return holder !== null && pidAlive(holder) ? holder : null;
+  };
+  const { witnessRead, deliveries } = deliveriesTo(pane);
+  const running = deliveries.flatMap((files) => {
+    const holder = holderOf(files.lock);
+    return holder === null ? [] : [{ files, stage: holder }];
+  })[0];
+  if (running === undefined) {
+    const records = deliveries.map((files) => parseDeliveryState(readOrNull(files.state))).filter((record) => record !== null);
+    return answer(notRunningAnswer(pane, records.toSorted((a, b) => b.at - a.at)[0] ?? null, witnessRead));
   }
-  if (holder === null || !pidAlive(holder)) return answer(notRunningAnswer(pane, parseDeliveryState(readOrNull(files.state))));
-  const stage = holder;
+  const { files, stage } = running;
+  const infoFile = join(files.lock, "info.json");
 
   try {
     writeAtomic(files.cancel, String(stage));
@@ -715,7 +887,7 @@ function sameDir(a: string, b: string): boolean {
 }
 
 function resolveCheckout(dirArg: string | undefined): string {
-  const base = dirArg !== undefined ? resolve(dirArg) : process.cwd();
+  const base = dirArg !== undefined ? callerPath(dirArg, process.env, process.cwd(), PLUGIN_ROOT) : CALLER_CWD;
   if (!existsSync(base)) fail(`${base} does not exist`);
   const common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], base);
   if (!common.ok) fail(`${base} is not inside a git repository: ${common.out}`);
@@ -751,6 +923,13 @@ function checkCheckout(dir: string, name: string): string {
   return branch;
 }
 
+/** The plugin folders the launch line loads. Exits 1 when one is missing or cannot be typed without quotes. */
+function launchPlugins(): string[] {
+  const chain = pluginChain(PLUGIN_ROOT);
+  if (!chain.ok) fail(`${chain.error}; nothing was opened`);
+  return chain.dirs;
+}
+
 /** The variables in front of the launch: the claim id, and the state dir when one is set here. */
 function launchEnv(claimId: string): Array<readonly [string, string]> {
   const env: Array<readonly [string, string]> = [["ORCHESTRATOR_CLAIM", claimId]];
@@ -759,13 +938,14 @@ function launchEnv(claimId: string): Array<readonly [string, string]> {
   return env;
 }
 
-function launchSpec(args: StartArgs | PrintLineArgs, claimId: string) {
+function launchSpec(args: StartArgs | PrintLineArgs, claimId: string, pluginDirs: readonly string[]) {
   return {
     name: args.name,
     colour: args.colour,
     ...(args.model !== undefined ? { model: args.model } : {}),
     ...(args.effort !== undefined ? { effort: args.effort } : {}),
     ...(args.launch !== undefined ? { launch: args.launch } : {}),
+    pluginDirs,
     env: launchEnv(claimId),
   };
 }
@@ -774,9 +954,9 @@ function storeContext(): StoreContext {
   return { stateDir: resolveStateDir(), claudeConfigDir: claudeConfigDirOf(process.env, process.env.HOME || homedir()) };
 }
 
-/** The main checkout of the directory this launcher runs in, or null. */
+/** The main checkout of the directory this launcher was called from, or null. */
 function ownMainCheckout(): string | null {
-  const common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  const common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], CALLER_CWD);
   return common.ok ? mainCheckoutFromCommonDir(common.out) : null;
 }
 
@@ -825,30 +1005,33 @@ function writeLaunchClaim(args: StartArgs | PrintLineArgs, role: OrchestratorCla
 function printLine(args: PrintLineArgs): never {
   const dir = resolveCheckout(args.dir);
   const branch = checkCheckout(dir, args.name);
+  const pluginDirs = launchPlugins();
   // Validate the line before a claim exists, so a bad value leaves nothing behind.
   try {
-    buildChildLine({ ...launchSpec(args, DRY_RUN_CLAIM), dir });
+    buildChildLine({ ...launchSpec(args, DRY_RUN_CLAIM, pluginDirs), dir });
   } catch (err) {
     fail(err instanceof Error ? err.message : String(err));
   }
   const claim = writeLaunchClaim(args, "child", dir);
-  const line = buildChildLine({ ...launchSpec(args, claim), dir });
+  const line = buildChildLine({ ...launchSpec(args, claim, pluginDirs), dir });
   console.log(JSON.stringify({ dir, branch, name: args.name, colour: args.colour, claim, line }, null, 2));
   process.exit(0);
 }
 
 // --- stage 1 ----------------------------------------------------------------------
 
-function takeLock(lockPath: string, name: string, noWait: boolean): void {
+/** Takes the checkout's lock, or exits 6. True when another start held it, so this one had to wait. */
+function takeLock(lockPath: string, name: string, noWait: boolean): boolean {
   mkdirSync(join(lockPath, ".."), { recursive: true });
   const waitUntil = Date.now() + LOCK_WAIT_MS;
   const infoFile = join(lockPath, "info.json");
+  let waited = false;
   for (;;) {
     try {
       mkdirSync(lockPath); // the atomic step
       heldLock = lockPath;
       writeAtomic(infoFile, JSON.stringify({ pid: process.pid, name, since: Date.now() }));
-      return;
+      return waited;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") fail(`cannot create the lock ${lockPath}: ${String(err)}`);
     }
@@ -870,70 +1053,90 @@ function takeLock(lockPath: string, name: string, noWait: boolean): void {
     }
     if (noWait) fail(`another start in this checkout is still running; try again in a minute (lock ${lockPath})`, EXIT_LOCK_BUSY);
     if (Date.now() > waitUntil) fail(`waited 16 minutes for the previous start in this checkout to finish (lock ${lockPath})`, EXIT_LOCK_BUSY);
+    waited = true;
     Bun.sleepSync(2000);
   }
 }
 
-/** Where this start opens, and whether the session itself runs in tmux. */
-function windowMuxFor(args: StartArgs): { mux: Multiplexer; fromTmux: boolean } {
-  const resolved = resolveMux(process.env, { home: process.env.HOME || homedir(), stateDir: resolveStateDir() });
+type Via = Extract<CallerPlace, { ok: true }>["via"];
+/**
+ * Where the ticket opens. `via`: how the caller's own place was found; null
+ * when `--session` named the target instead. Under tmux `target` matches one
+ * session exactly, by its id or as `=name`, and `session` is its name.
+ */
+type OpenAt = { mux: "herdr"; workspace: string; via: Via } | { mux: "tmux"; session: string; target: string; via: Via | null };
+
+/** The session with tmux's id `id` as a target; the id stands in for a name that cannot be read. */
+function inSession(id: string, via: Via): OpenAt {
+  const named = run(["tmux", "display-message", "-p", "-t", `${id}:`, "#{session_name}"], undefined, TMUX_TIMEOUT_MS);
+  return { mux: "tmux", session: named.ok && named.out !== "" ? named.out : id, target: id, via };
+}
+
+type Refusal = { ok: false; error: string; code: number };
+
+function refusal(error: string, code = EXIT_BAD_INPUT): Refusal {
+  return { ok: false, error, code };
+}
+
+/** Where this start opens. Refused with 11 when that rests on the caller's own place and the place is not known. */
+function openAt(args: StartArgs): { ok: true; at: OpenAt } | Refusal {
+  const home = process.env.HOME || homedir();
+  const deps = placeDeps(process.env, { home, budgetMs: PLACE_BUDGET_MS });
+  const place = callerPlace(process.env, deps);
+  // --session names the target itself, so only a start without it needs the caller's place.
+  if (!place.ok && place.reason !== "none" && args.session === undefined) return refusal(`${place.error}; nothing was opened`, EXIT_NO_PLACE);
+  const resolved = resolveMux(process.env, place, { home, stateDir: resolveStateDir() });
   const start = chooseStartMux({
     session: resolved.session,
     windows: resolved.windows,
     named: args.session !== undefined,
     forced: Boolean(process.env.ORCHESTRATOR_MULTIPLEXER),
   });
-  if (!start.ok) fail(start.error);
-  return { mux: start.mux, fromTmux: resolved.session.ok && resolved.session.mux === "tmux" };
+  if (!start.ok) return refusal(start.error);
+  if (args.session !== undefined) return { ok: true, at: { mux: "tmux", session: args.session, target: `=${args.session}`, via: null } };
+  if (!place.ok) return refusal(place.error);
+  if (start.mux === "herdr") {
+    return place.mux === "herdr" ? { ok: true, at: { mux: "herdr", workspace: place.workspace, via: place.via } } : refusal(HERDR_FROM_TMUX, EXIT_NO_PLACE);
+  }
+  if (place.mux === "tmux") return { ok: true, at: inSession(place.session, place.via) };
+  // This session runs in herdr inside tmux and the stored choice is tmux: the
+  // window opens in the outer tmux, in the session `$TMUX` names when the pane's
+  // window is linked into several.
+  const rows = deps.tmuxRows(process.env.TMUX_PANE ?? "");
+  const outer = "error" in rows ? undefined : rows.length === 1 ? rows[0] : rows.find((row) => row.session === `$${process.env.TMUX?.split(",")[2]}`);
+  if (outer === undefined) {
+    const why = "error" in rows ? ` (${rows.error})` : "";
+    return refusal(`tmux is your stored choice for new ticket windows, but the tmux session around this herdr was not found${why}; nothing was opened`, EXIT_NO_PLACE);
+  }
+  return { ok: true, at: inSession(outer.session, "variable") };
 }
 
-function resolveSession(sessionArg: string | undefined): string {
-  if (sessionArg !== undefined) return sessionArg;
-  const target = process.env.TMUX_PANE ? ["-t", process.env.TMUX_PANE] : [];
-  const current = run(["tmux", "display-message", "-p", ...target, "#{session_name}"], undefined, TMUX_TIMEOUT_MS);
-  if (!current.ok || current.out === "") fail(`could not read the current tmux session: ${current.out}`);
-  return current.out;
-}
-
-/** The workspace of the herdr pane this start runs in: the new tab opens beside it. */
-function herdrWorkspace(): string {
-  const fromEnv = process.env.HERDR_WORKSPACE_ID;
-  if (fromEnv) return fromEnv;
-  const self = process.env.HERDR_PANE_ID;
-  const answer = herdrJson(self ? ["pane", "get", self] : ["pane", "current"]);
-  if (!answer.ok) fail(`could not read the current herdr pane: ${answer.out}`);
-  const workspace = parseHerdrPane(answer.out)?.workspaceId;
-  if (!workspace) fail(`herdr did not name the current pane's workspace: ${answer.out}`);
-  return workspace;
-}
-
-/** The workspace for a new tab opened from a tmux session, which has no herdr pane of its own. */
-function herdrWorkspaceFromTmux(): string {
-  const fromEnv = process.env.HERDR_WORKSPACE_ID;
-  if (fromEnv) return fromEnv;
-  const answer = herdrJson(["workspace", "list"]);
-  if (!answer.ok) fail(NO_HERDR_SERVER);
-  const workspace = herdrFocusedWorkspace(answer.out);
-  if (workspace === null) fail(`herdr names no focused workspace to open the tab in. Focus one, or run orch-config.ts multiplexer --set tmux: ${answer.out}`);
-  return workspace;
-}
-
-function tmuxOpenArgv(session: string, hasSession: boolean, name: string, dir: string): string[] {
-  // `=name` makes tmux match the session name exactly, never by prefix. `-d` keeps the
-  // user's focus where it is: keys they type must not land in the line being typed here.
+function tmuxOpenArgv({ session, target }: { session: string; target: string }, hasSession: boolean, name: string, dir: string): string[] {
+  // `-d` keeps the user's focus where it is: keys they type must not land in the line being typed here.
   return hasSession
-    ? ["tmux", "new-window", "-d", "-t", `=${session}:`, "-n", name, "-c", dir, "-P", "-F", "#{pane_id}"]
+    ? ["tmux", "new-window", "-d", "-t", `${target}:`, "-n", name, "-c", dir, "-P", "-F", "#{pane_id}"]
     : ["tmux", "new-session", "-d", "-s", session, "-n", name, "-c", dir, "-P", "-F", "#{pane_id}"];
 }
 
+type OpenPlan = { at: OpenAt; hasSession: boolean; openArgv: string[] };
+
+/** The command that opens the ticket at the place `found`, or why it cannot. Only a session that --session names may be created. */
+function planOpen(args: StartArgs, dir: string, found: ReturnType<typeof openAt>): ({ ok: true } & OpenPlan) | Refusal {
+  if (!found.ok) return found;
+  const { at } = found;
+  if (at.mux === "herdr") return { ok: true, at, hasSession: true, openArgv: buildHerdrTabCreate({ dir, name: args.name, workspace: at.workspace }) };
+  const has = run(["tmux", "has-session", "-t", at.target], undefined, TMUX_TIMEOUT_MS);
+  if (!has.ok && args.session === undefined) {
+    return refusal(`tmux did not confirm this session's own tmux session ${at.session}${has.out === "" ? "" : ` (${has.out})`}; nothing was opened`);
+  }
+  return { ok: true, at, hasSession: has.ok, openArgv: tmuxOpenArgv(at, has.ok, args.name, dir) };
+}
+
 /** Opens the tab and returns its tab id and pane id. */
-function openHerdrTab(argv: string[], fromTmux: boolean): { tabId: string; pane: string } {
+function openHerdrTab(argv: string[]): { tabId: string; pane: string } {
   // One call only: repeating a failed create could open a second tab.
   const created = herdr(argv.slice(1));
-  if (!created.ok) {
-    if (fromTmux && created.errorCode === "server_not_running") fail(NO_HERDR_SERVER);
-    fail(`herdr could not open the tab: ${created.timedOut ? `no answer within ${HERDR_TIMEOUT_MS} ms` : created.stderr.trim()}`);
-  }
+  if (!created.ok) fail(`herdr could not open the tab: ${created.timedOut ? `no answer within ${HERDR_TIMEOUT_MS} ms` : created.stderr.trim()}`);
   const tab = parseHerdrTabCreate(created.stdout);
   if (tab === null || tab.tabId === "") fail(`herdr opened a tab but its answer did not name it: ${created.stdout.trim()}`);
   // An empty root pane id names no pane; look the tab's pane up instead.
@@ -944,16 +1147,30 @@ function openHerdrTab(argv: string[], fromTmux: boolean): { tabId: string; pane:
   return { tabId: tab.tabId, pane };
 }
 
+/** The text of the file --ticket-text-file names, or null without the flag. Exits 1 when it cannot be read. */
+function readTicketText(args: StartArgs): string | null {
+  if (args.ticketTextFile === undefined) return null;
+  const path = callerPath(args.ticketTextFile, process.env, process.cwd(), PLUGIN_ROOT);
+  try {
+    return readFileSync(path, "utf8");
+  } catch (err) {
+    fail(`cannot read --ticket-text-file ${path}: ${err instanceof Error ? err.message : String(err)}; nothing was opened`);
+  }
+}
+
 function start(args: StartArgs): never {
-  const { mux, fromTmux } = windowMuxFor(args);
-  const io = paneIO(mux);
-  const session = mux === "tmux" ? resolveSession(args.session) : null;
+  const prompt = checkPrompt(args.prompt, args.managementOnly === true);
+  if (!prompt.ok) fail(`${prompt.error}; nothing was opened`);
+  const ticketText = readTicketText(args);
+  const pluginDirs = launchPlugins();
+  const found = openAt(args);
+  if (!found.ok) fail(found.error, found.code);
   const dir = resolveCheckout(args.dir);
   const branch = checkCheckout(dir, args.name);
 
   let line: string;
   try {
-    line = buildLaunchLine(launchSpec(args, DRY_RUN_CLAIM));
+    line = buildLaunchLine(launchSpec(args, DRY_RUN_CLAIM, pluginDirs));
   } catch (err) {
     fail(err instanceof Error ? err.message : String(err));
   }
@@ -961,13 +1178,12 @@ function start(args: StartArgs): never {
   const lockPath = lockPathFor(state, dir);
   const logFile = join(state, "ticket-window.log");
 
-  const hasSession = session === null ? true : run(["tmux", "has-session", "-t", `=${session}`], undefined, TMUX_TIMEOUT_MS).ok;
-  const openArgv =
-    session === null
-      ? buildHerdrTabCreate({ dir, name: args.name, workspace: fromTmux ? herdrWorkspaceFromTmux() : herdrWorkspace() })
-      : tmuxOpenArgv(session, hasSession, args.name, dir);
+  let plan = planOpen(args, dir, found);
+  if (!plan.ok) fail(plan.error, plan.code);
 
   if (args.dryRun) {
+    const { at, openArgv } = plan;
+    const { mux } = at;
     const typeArgv =
       mux === "tmux"
         ? [
@@ -980,7 +1196,9 @@ function start(args: StartArgs): never {
         {
           dryRun: true,
           multiplexer: mux,
-          session,
+          session: at.mux === "tmux" ? at.session : null,
+          workspace: at.mux === "herdr" ? at.workspace : null,
+          via: at.via,
           ...(mux === "tmux" ? { window: args.name } : { tab: null }),
           dir,
           branch,
@@ -1002,9 +1220,43 @@ function start(args: StartArgs): never {
 
   // The claim exists before the line is typed; the line carries its id.
   const claim = writeLaunchClaim(args, "manager", dir);
-  line = buildLaunchLine(launchSpec(args, claim));
+  line = buildLaunchLine(launchSpec(args, claim, pluginDirs));
+  const briefPath = join(state, "briefs", `${claim}.md`);
+  const written = [claimPath(storeContext(), claim), briefPath];
+  dropClaim = () => {
+    for (const path of written) {
+      try {
+        rmSync(path, { force: true });
+      } catch {
+        // The caller is reporting why the start failed; this must not replace it.
+      }
+    }
+  };
+  if (ticketText !== null) {
+    try {
+      writeAtomic(briefPath, ticketText);
+    } catch (err) {
+      fail(`could not keep the ticket's text: ${err instanceof Error ? err.message : String(err)}; nothing was opened`);
+    }
+  }
 
-  takeLock(lockPath, args.name, args.noWait);
+  const waited = takeLock(lockPath, args.name, args.noWait);
+  // Another start may have ended between the first check and the lock, also when
+  // the lock was free, and left the same worktree or another branch.
+  checkCheckout(dir, args.name);
+  // The wait can last minutes, in which this session's pane may have moved or closed.
+  if (waited && args.session === undefined) {
+    plan = planOpen(args, dir, openAt(args));
+    if (!plan.ok) {
+      const nothing = plan.error.includes("nothing was opened") ? "" : "; nothing was opened";
+      fail(`after waiting for the checkout's lock: ${plan.error}${nothing}`, EXIT_NO_PLACE);
+    }
+  }
+  const { at, hasSession, openArgv } = plan;
+  const { mux, via } = at;
+  const io = paneIO(mux);
+  const session = at.mux === "tmux" ? at.session : null;
+  const workspace = at.mux === "herdr" ? at.workspace : null;
 
   let pane: string;
   let tabId: string | null = null;
@@ -1013,10 +1265,11 @@ function start(args: StartArgs): never {
     if (!created.ok) fail(`tmux could not open the window: ${created.out}`);
     pane = created.out;
   } else {
-    const tab = openHerdrTab(openArgv, fromTmux);
+    const tab = openHerdrTab(openArgv);
     pane = tab.pane;
     tabId = tab.tabId;
   }
+  dropClaim = undefined;
   const where = mux === "tmux" ? `${session}, pane ${pane}` : `herdr tab ${tabId}, pane ${pane}`;
 
   // Stage 2 never runs without knowing which witness this pane shows.
@@ -1052,6 +1305,7 @@ function start(args: StartArgs): never {
     [
       process.execPath,
       "--env-file=/dev/null",
+      "--config=/dev/null",
       import.meta.path,
       "--deliver-to",
       pane,
@@ -1063,8 +1317,10 @@ function start(args: StartArgs): never {
       lockPath,
       "--expect-witness",
       witness,
+      "--claim",
+      claim,
     ],
-    { stdio: ["ignore", "ignore", "ignore"], detached: true },
+    { stdio: ["ignore", "ignore", "ignore"], detached: true, cwd: CALLER_CWD, env: { ...process.env, PWD: CALLER_CWD } },
   );
   child.unref();
   // From here the lock belongs to stage 2; its pid is what a waiting start checks.
@@ -1076,6 +1332,8 @@ function start(args: StartArgs): never {
       {
         multiplexer: mux,
         session,
+        workspace,
+        via,
         ...(mux === "tmux" ? { window: args.name } : { tab: tabId }),
         pane,
         dir,

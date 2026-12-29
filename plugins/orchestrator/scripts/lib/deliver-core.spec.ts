@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { readinessStep, inputBoxShown, progressDue, deliveryKey, parseDeliveryState, parseCancelMarker, lockInfoPid, notRunningAnswer, cancelAnswer, type DeliveryState, type ReadyState, type RestSample } from './deliver-core.ts';
+import { readinessStep, inputBoxShown, inputBoxEmpty, inputHolds, inputIsPartOf, stoppedStage, progressDue, deliveryKey, parseDeliveryState, parseCancelMarker, lockInfoPid, notRunningAnswer, cancelAnswer, type DeliveryState, type ReadyState, type RestSample } from './deliver-core.ts';
 
 const sample = (at: number, rest: RestSample = 'at-rest') => ({ at, rest, screen: '○ api-manager  idle ' + at + 'ms\n❯ ', screenError: null });
 test('REQ-9: changing band text cannot prevent readiness after two continuous seconds at rest', () => {
@@ -59,4 +59,67 @@ test('REQ-13: only a stopped, matching, ended stage can confirm whether text was
   for (const uncertain of [null, { ...ended, pid: pid + 1 }, { ...ended, phase: 'typing' as const }]) expect(cancelAnswer(pane, pid, uncertain, true).code).toBe(4);
   expect(cancelAnswer(pane, pid, ended, false).code).toBe(4);
   expect(notRunningAnswer(pane, null)).toMatchObject({ code: 0, view: { pane, running: false, last: null } });
+});
+
+test("[REQ-1062] reads the drawn box and distinguishes hints, dialogs and missing input", () => {
+  expect(inputBoxEmpty("❯ old prompt\nanswer\n───\n❯ \n───\nfooter")).toBe(true);
+  expect(inputBoxEmpty("❯ \nanswer\n❯ Try a suggestion\nfooter")).toBe(false);
+  expect(inputBoxEmpty("❯ \nanswer\n❯ actual text")).toBe(false);
+  expect(inputBoxEmpty("answer\nfooter")).toBeNull();
+  expect(inputBoxEmpty("❯\ncontinuation")).toBe(true);
+  expect(inputBoxEmpty("───\nanswer\n❯ draft\n───")).toBeNull();
+});
+
+test("[REQ-1062] only the last boxed input can prove the whole line", () => {
+  const head = "a".repeat(40), tail = "z".repeat(40), line = head + " middle " + tail;
+  const drawn = (input: string) => "❯ previous\n──── child-one ─\n❯ " + input + "\n──────\n❯ transcript";
+  expect(inputHolds(drawn(line), line)).toBe("whole");
+  expect(inputHolds(drawn("draft " + line), line)).toBe("partial");
+  expect(inputHolds(drawn(line + " more"), line)).toBe("partial");
+  expect(inputHolds(drawn(line + " " + line), line)).toBe("partial");
+  expect(inputHolds("❯ " + line + "\nfooter", line)).toBe("whole");
+  expect(inputHolds(drawn(head + " " + head + " " + tail), head + " " + head + " " + tail)).toBe("whole");
+});
+
+test("[REQ-1076] unseen input differs from a visible box with neither end of the line", () => {
+  const line = "check the pane";
+  expect(inputHolds("❯ " + line + "\n──────\nnot an input", line)).toBe("unseen");
+  expect(inputHolds("Claude Code\nWorking…", line)).toBe("unseen");
+  expect(inputHolds("──────\n❯ \n──────", line)).toBe("none");
+  expect(inputHolds("──────\n❯ unrelated draft\n──────", line)).toBe("none");
+});
+
+test("[REQ-1062] clearing requires at least forty characters of the beginning and nothing else", () => {
+  const start = "0123456789".repeat(4), line = start + " " + "z".repeat(40);
+  const box = (input: string) => "───\n❯ " + input + "\n───";
+  expect(inputIsPartOf(box(start), line)).toBe(true);
+  expect(inputIsPartOf(box(line), line)).toBe(true);
+  expect(inputIsPartOf(box(start), start)).toBe(true);
+  for (const text of [start.slice(1), line.slice(-40), "draft " + line, line + " draft", ""]) {
+    expect(inputIsPartOf(box(text), line)).toBe(false);
+  }
+  expect(inputIsPartOf(box("short"), "short")).toBe(false);
+});
+
+test("[REQ-1061] only the stopped stage's own untyped record permits another attempt", () => {
+  expect(stoppedStage({ ...ended, phase: "waiting", outcome: null }, pid)).toBe("untyped");
+  expect(stoppedStage({ ...ended, phase: "typing", outcome: null }, pid)).toBe("typed");
+  expect(stoppedStage({ ...ended, phase: "typed", typed: true, outcome: null }, pid)).toBe("typed");
+  expect(stoppedStage(ended, pid + 1)).toBe("typed");
+  expect(stoppedStage(null, pid)).toBe("typed");
+});
+
+test("[REQ-1061] cancellation without a live stage reports the last outcome and the safe exit", () => {
+  for (const [code, last] of [
+    [0, ended],
+    [3, { ...ended, typed: true, outcome: "SENT" }],
+    [4, { ...ended, phase: "typing", outcome: null }],
+  ] satisfies [number, DeliveryState][]) {
+    const answer = notRunningAnswer(pane, last);
+    expect(answer).toMatchObject({ code, view: { pane, running: false, last: last.outcome } });
+    if (code === 3) {
+      expect(answer.view).toMatchObject({ typed: true });
+      expect(JSON.stringify(answer.view)).toContain("do not type it again");
+    }
+  }
 });

@@ -114,15 +114,20 @@ export function psTable(s: Sandbox, table: string | null): void {
   const realPs = Bun.which("ps");
   if (!realPs) throw new Error("ps is required for process testdata");
   const path = join(s.bin, "ps"); rmSync(path, { force: true });
-  writeFileSync(path, "#!" + process.execPath + " --no-env-file\n" + [
-    "const args = process.argv.slice(2);",
-    "if (args.includes('pid=,ppid=')) {",
-    " const table = " + JSON.stringify(table) + ";",
-    " if (table === null) process.exit(1);",
-    " process.stdout.write(table.replaceAll('$CALLER', String(process.ppid)));",
-    "} else {",
-    " const r=Bun.spawnSync([" + JSON.stringify(realPs) + ",...args]); process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exitCode=r.exitCode;",
-    "}",
+  const answer = table === null
+    ? "exit 1"
+    : "printf '%s' " + table.split("$CALLER").map(quote).join(' "$PPID" ') + "\n      exit";
+  writeFileSync(path, [
+    "#!/bin/sh",
+    'for arg in "$@"; do',
+    '  case "$arg" in',
+    "    pid=,ppid=)",
+    "      " + answer,
+    "      ;;",
+    "  esac",
+    "done",
+    "exec " + quote(realPs) + ' "$@"',
+    "",
   ].join("\n"));
   chmodSync(path, 0o755);
 }

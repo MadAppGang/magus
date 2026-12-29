@@ -3,8 +3,9 @@ import { join } from 'node:path';
 import { PANEL_LEGEND, hookContext, needsYouReminder, sessionStartBrief } from './panel-brief.ts';
 import { NOW, ROOT, record } from '../../tests/testdata';
 
-const command = join(ROOT, 'with spaces', 'orch-state.ts');
-const unblock = 'bun --env-file=/dev/null "' + command + '" unblock';
+const plugin = join(ROOT, 'with spaces');
+const command = join(plugin, 'scripts', 'orch-state.ts');
+const unblock = `bun --cwd "${plugin}" --env-file=/dev/null --config=/dev/null "${command}" unblock`;
 const blocked = (reason: string) => record({ blocked: { reason, since: NOW - 12 * 60_000 } });
 
 test('REQ-1: the legend explains activity, attention, completion and unreadable state', () => {

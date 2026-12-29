@@ -3,7 +3,7 @@
 // herdr sidebar: its role and ticket, its task table, what it waits on, whether
 // it needs the user, what shared environment it holds, and whether it is done.
 //
-// Usage: bun orch-state.ts <verb> [flags]
+// Usage: orch-state.ts <verb> [flags]
 //
 //   register --role triage|manager|child [--name N] [--ticket ID] [--ticket-url URL]
 //   tasks                     the markdown progress table on stdin (| # | Step | Who | State |)
@@ -22,6 +22,9 @@
 //                             refuses.
 //   release "<what>"
 //   done                      after the final report
+//   title "<words>"           name this session's tab or window <ticket>-<words>; the
+//                             session keeps the name others address it by. Not for a
+//                             child, whose tab is its manager's
 //   show [--table]            print the record (or its task table)
 //   prune [--days 7]          delete records gone for that long (never one whose
 //                             worktree is still on disk), aliases naming no
@@ -46,10 +49,16 @@
 // in the background: calls that overlap wait for each other on the record's lock,
 // and which goes first is chance.
 //
+// Before a write, the pane this session runs in now is compared with its record,
+// and a pane that moved is written there first; a pane that cannot be found
+// within 1 s, or that ORCHESTRATOR_MULTIPLEXER names in the outer multiplexer,
+// changes nothing.
+//
 // Output: one JSON line { ok, key, sessionId, rev, record?, herdr } on stdout.
 // `herdr` is "reported", "skipped" or "failed: <reason>": after every write the
-// owning session publishes its record to the herdr sidebar when herdr is
-// detected, and a failed publish never changes the exit code.
+// owning session publishes its record to the herdr sidebar when this run found
+// the session's own herdr pane, and a failed or skipped publish never changes
+// the exit code.
 // `tasks` and `show --table` print the table on stdout and the JSON on stderr;
 // `tasks` prints the normalised table on every exit code.
 //
@@ -59,7 +68,10 @@
 // Exit codes:
 //   0  done
 //   1  bad input (unknown verb or flag, bad kind, a pr ref that is not a full URL,
-//      a table with no rows, a role change, a live session owning the record)
+//      a table with no rows, a role change, a live session owning the record;
+//      title: no ticket in the record, a child, a pane that is not known, the
+//      outer multiplexer forced by ORCHESTRATOR_MULTIPLEXER, or a multiplexer
+//      that did not rename)
 //   2  no session id (CLAUDE_CODE_SESSION_ID unset)
 //   3  this session owns no record (run the role skill, or register --role <role>),
 //      or another live process holds the record under the same session id
@@ -72,6 +84,7 @@
 //      by { key, name, role, sessionId } }
 
 import { homedir } from "node:os";
+import { dirname } from "node:path";
 import {
   type BindResult,
   CLI_LOCK_WAIT_MS,
@@ -90,7 +103,9 @@ import {
   pruneNow,
   readIdentity,
   readRecord,
+  recordedPlace,
   safeCwd,
+  samePlace,
   takeHold,
   updateProgress,
   writableKey,
@@ -106,12 +121,14 @@ import {
   parseTasksTable,
   renderTasksTable,
 } from "./lib/state-core.ts";
-import { repoFromRemoteUrl } from "./lib/ticket.ts";
+import { parseTicketRef, repoFromRemoteUrl } from "./lib/ticket.ts";
 import { appendCleanupLog, cleanupLockPath, pruneItems, runCleanup, systemDeps } from "./lib/cleanup.ts";
+import { scriptCommand } from "./lib/command-form.ts";
 import { cleanupLine } from "./lib/ended.ts";
-import { herdrIdsOf } from "./lib/herdr-meta.ts";
 import { type HerdrOutcome, publishRecord } from "./lib/herdr-publish.ts";
-import { recordMuxOf, sessionMuxNow } from "./lib/mux/session.ts";
+import { paneIO } from "./lib/mux/io.ts";
+import { type CallerPlace, callerPlace, placeDeps } from "./lib/mux/place.ts";
+import { followMove } from "./lib/place-record.ts";
 import { stateDir } from "./lib/window.ts";
 
 const EXIT_BAD_INPUT = 1;
@@ -122,6 +139,10 @@ const EXIT_HELD = 5;
 
 const HOLD_WAIT_DEFAULT_S = 90;
 const HOLD_WAIT_POLL_MS = 5_000;
+/** How long finding this session's pane may take beside a write. */
+const PLACE_BUDGET_MS = 1_000;
+/** Longest tab or window name `title` gives, as the launcher's own. */
+const MAX_TITLE = 48;
 
 /** Same shape the launcher accepts for `--ticket`. */
 const TICKET_RE = /^[A-Za-z0-9#][A-Za-z0-9/#._-]{0,79}$/;
@@ -217,6 +238,14 @@ function originRepoOf(cwd: string): string | null {
   return url === null ? null : repoFromRemoteUrl(url);
 }
 
+function placeNow(): CallerPlace {
+  return callerPlace(process.env, placeDeps(process.env, { home: process.env.HOME || homedir(), budgetMs: PLACE_BUDGET_MS }));
+}
+
+function warn(message: string): void {
+  console.error(`orch-state: ${message}`);
+}
+
 function writeFailed(err: unknown): never {
   if (err instanceof LockBusy) die(EXIT_WRITE_FAILED, "another call is writing this record; nothing was changed; run it again");
   if (err instanceof DamagedFile) die(EXIT_WRITE_FAILED, err.message);
@@ -250,7 +279,7 @@ function ownedOrExit(ctx: StoreContext, sessionId: string): string {
   return die(
     EXIT_NOT_OWNED,
     "this session owns no orchestration record: run its role skill (/orchestrator:triage, /orchestrator:manager or /orchestrator:child), " +
-      "or bun orch-state.ts register --role <role>",
+      `or run ${scriptCommand(dirname(import.meta.dir), "scripts/orch-state.ts")} register --role <role>`,
   );
 }
 
@@ -268,10 +297,14 @@ function result(key: string | null, sessionId: string, record: OrchestratorRecor
 /**
  * Publishes a record this session owns, after a successful write. Only the
  * owner reaches this (register binds it; every other write verb checks
- * ownership first), so a nested session never publishes.
+ * ownership first), so a nested session never publishes. Skipped unless the
+ * record holds `place`, the one this run proved: a stored pane that was not
+ * proven may be another session's by now.
  */
-function publish(record: OrchestratorRecord | null): HerdrOutcome {
-  return record === null ? "skipped" : publishRecord(record, process.env);
+function publish(record: OrchestratorRecord | null, place: CallerPlace): HerdrOutcome {
+  if (record === null) return "skipped";
+  const proven = recordedPlace(place);
+  return proven !== "keep" && samePlace(record, proven) ? publishRecord(record, process.env) : "skipped";
 }
 
 // --- verbs ------------------------------------------------------------------------------
@@ -291,19 +324,21 @@ function register(argv: readonly string[]): void {
   // A stray argument never fails the skill's line: an unusable ticket or URL is stored as null.
   const ticketArg = parsed.flags.get("ticket")?.trim() ?? "";
   const urlArg = parsed.flags.get("ticket-url")?.trim() ?? "";
-  const ticketId = TICKET_RE.test(ticketArg) ? normaliseTicketId(ticketArg, originRepoOf(cwd)) : null;
+  const isTicket = TICKET_RE.test(ticketArg) && parseTicketRef(/^[0-9]+$/.test(ticketArg) ? `#${ticketArg}` : ticketArg, null) !== null;
+  const ticketId = isTicket ? normaliseTicketId(ticketArg, originRepoOf(cwd)) : null;
   if (ticketArg !== "" && ticketId === null) console.error(`orch-state: ignoring --ticket ${JSON.stringify(ticketArg)}: not a ticket id`);
   const ticket = ticketId === null ? null : { id: ticketId, url: TICKET_URL_RE.test(urlArg) ? urlArg : null };
 
-  const session = sessionMuxNow(process.env, { home, stateDir: ctx.stateDir });
+  const place = placeNow();
+  const to = recordedPlace(place);
   let bound: BindResult;
   try {
     bound = bindSession(ctx, {
       sessionId,
       claimId: process.env.ORCHESTRATOR_CLAIM?.trim() || null,
       cwd,
-      herdr: herdrIdsOf(process.env, session),
-      mux: recordMuxOf(session),
+      herdr: to === "keep" ? to : to.herdr,
+      mux: to === "keep" ? to : to.mux,
       now,
       self: ownPid(ctx.claudeConfigDir),
       allowClear: true,
@@ -336,7 +371,7 @@ function register(argv: readonly string[]): void {
     }
   }
   const record = readRecord(ctx, bound.key);
-  emit({ ...result(bound.key, sessionId, record, true, publish(record)), route: bound.route });
+  emit({ ...result(bound.key, sessionId, record, true, publish(record, place)), route: bound.route });
 }
 
 async function tasks(argv: readonly string[]): Promise<void> {
@@ -355,6 +390,8 @@ function writeOp(op: OrchestratorOp): void {
   const sessionId = sessionIdOrExit();
   const ctx = storeContext();
   const key = ownedOrExit(ctx, sessionId);
+  const place = placeNow();
+  followMove(ctx, key, place, warn);
   try {
     updateProgress(ctx, key, op, Date.now());
   } catch (err) {
@@ -362,7 +399,7 @@ function writeOp(op: OrchestratorOp): void {
   }
   const record = readRecord(ctx, key);
   if (op.op === "tasks" && record !== null) tableOut = renderTasksTable(record.tasks);
-  emit(result(key, sessionId, record, false, publish(record)));
+  emit(result(key, sessionId, record, false, publish(record, place)));
 }
 
 function dep(argv: readonly string[]): void {
@@ -420,12 +457,14 @@ async function holdVerb(argv: readonly string[]): Promise<void> {
   const sessionId = sessionIdOrExit();
   const ctx = storeContext();
   const key = ownedOrExit(ctx, sessionId);
+  let place = placeNow();
+  followMove(ctx, key, place, warn);
   const self = readIdentity(ctx, key);
   if (self === null) die(EXIT_NOT_OWNED, `record ${key} has no readable identity`);
   const name = holdName(what);
   const started = Date.now();
 
-  for (;;) {
+  for (let waited = false; ; waited = true) {
     let taken: TakeHold;
     try {
       taken = takeHold(ctx, self, what, Date.now);
@@ -434,8 +473,13 @@ async function holdVerb(argv: readonly string[]): Promise<void> {
     }
     if (taken.ok) {
       for (const gone of taken.gone) console.error(`orch-state: note: ${JSON.stringify(name)} is also held by ${holderLabel(gone)}, which is gone`);
+      if (waited) {
+        // The pane may have moved during the wait.
+        place = placeNow();
+        followMove(ctx, key, place, warn);
+      }
       const record = readRecord(ctx, key);
-      emit(result(key, sessionId, record, false, publish(record)));
+      emit(result(key, sessionId, record, false, publish(record, place)));
       return;
     }
     const remainingMs = started + timeoutS * 1000 - Date.now();
@@ -464,6 +508,43 @@ async function holdVerb(argv: readonly string[]): Promise<void> {
 function bareVerb(verb: "unblock" | "done", argv: readonly string[]): void {
   exactPositional(parseFlags(argv, []), 0, verb);
   writeOp(verb === "done" ? { op: "done" } : { op: "unblock" });
+}
+
+/** `<slug>-<words>`: the words lower-cased, letters and digits only, the last ones dropped while the name is too long. Null when no word is left. */
+function titleOf(slug: string, text: string): string | null {
+  const words = text.toLowerCase().split(/[^a-z0-9]+/).filter((word) => word !== "");
+  if (words.length === 0) return null;
+  while (words.length > 1 && [slug, ...words].join("-").length > MAX_TITLE) words.pop();
+  return [slug, ...words].join("-");
+}
+
+/**
+ * Names the tab or window of this session's own pane after its ticket and
+ * `words`, so the name follows the work. Nothing in the record changes: other
+ * sessions address this one by the name it was started with.
+ */
+function titleVerb(argv: readonly string[]): void {
+  const [text] = exactPositional(parseFlags(argv, []), 1, 'title "<words>"');
+  const sessionId = sessionIdOrExit();
+  const ctx = storeContext();
+  const key = ownedOrExit(ctx, sessionId);
+  const place = placeNow();
+  followMove(ctx, key, place, warn);
+  const record = readRecord(ctx, key);
+  if (record === null) die(EXIT_NOT_OWNED, `record ${key} has no readable identity`);
+  if (record.role === "child") die(EXIT_BAD_INPUT, "a child runs in its manager's tab, which the manager names");
+  if (record.ticket === null) die(EXIT_BAD_INPUT, "this session's record has no ticket to name the tab after");
+  const slug = parseTicketRef(record.ticket.id, originRepoOf(record.cwd))?.slug ?? null;
+  if (slug === null) die(EXIT_BAD_INPUT, `the record's ticket ${JSON.stringify(record.ticket.id)} is not a ticket reference`);
+  const title = titleOf(slug, text ?? "");
+  if (title === null) die(EXIT_BAD_INPUT, "title needs at least one word of letters or digits");
+  if (!place.ok) die(EXIT_BAD_INPUT, `nothing was renamed: ${place.error}`);
+  if (place.via === "variable") {
+    die(EXIT_BAD_INPUT, `nothing was renamed: ORCHESTRATOR_MULTIPLEXER=${place.mux} forces a ${place.mux === "tmux" ? "window" : "tab"} that is not known to be this session's own`);
+  }
+  const renamed = paneIO(place.mux, { home: process.env.HOME || homedir() }).rename(place.pane, title);
+  if (!renamed.ok) die(EXIT_BAD_INPUT, `nothing was renamed: ${renamed.error}`);
+  emit({ ...result(key, sessionId, record, false), title, pane: place.pane });
 }
 
 function show(argv: readonly string[]): void {
@@ -531,7 +612,7 @@ function cleanupVerb(argv: readonly string[]): void {
 
 // --- entry --------------------------------------------------------------------------------
 
-const VERBS = "register tasks dep block unblock hold release done show prune cleanup";
+const VERBS = "register tasks dep block unblock hold release done title show prune cleanup";
 
 async function main(argv: readonly string[]): Promise<void> {
   const [verb, ...rest] = argv;
@@ -550,6 +631,8 @@ async function main(argv: readonly string[]): Promise<void> {
     case "unblock":
     case "done":
       return bareVerb(verb, rest);
+    case "title":
+      return titleVerb(rest);
     case "show":
       return show(rest);
     case "prune":

@@ -2,7 +2,7 @@
 // Reads and stores the per-user answer to where new ticket windows open when
 // that is ambiguous (herdr inside tmux, tmux with herdr installed).
 //
-// Usage: bun orch-config.ts multiplexer [--set herdr|tmux | --claim-question]
+// Usage: orch-config.ts multiplexer [--set herdr|tmux | --claim-question]
 //
 //   multiplexer                    print this session's multiplexer and where new ticket windows open
 //   multiplexer --claim-question   the same, plus who asks: "owned" (this session), "pending" (another
@@ -21,13 +21,16 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Multiplexer, SessionMux } from "../hooks/lib/mux-core.ts";
 import { type WindowMux, withMultiplexer } from "./lib/mux-choice.ts";
-import { type MuxDeps, type MuxResolution, resolveMux } from "./lib/mux/session.ts";
+import { callerPlace, placeDeps } from "./lib/mux/place.ts";
+import { type MuxResolution, resolveMux } from "./lib/mux/session.ts";
 import { type Incarnation, type StoreContext, claudeConfigDirOf, ownPid, ownedKey, pidAlive, readIdentity, writeAtomic } from "./lib/record-store.ts";
 import { readUserConfig, userConfigPath, writeUserConfig } from "./lib/user-config.ts";
 import { lockIsStale, stateDir } from "./lib/window.ts";
 
 const USAGE = "usage: orch-config.ts multiplexer [--set herdr|tmux | --claim-question]";
 const QUESTION_LOCK_NAME = "multiplexer-question";
+/** How long finding this session's pane may take. */
+const PLACE_BUDGET_MS = 5_000;
 
 class CliError extends Error {}
 
@@ -130,9 +133,9 @@ function takeQuestion(lock: string, self: Incarnation): "owned" | "pending" {
   return "pending";
 }
 
-function claimQuestion(ctx: StoreContext, deps: MuxDeps, config: string): { view: Record<string, unknown>; code: number } {
+function claimQuestion(ctx: StoreContext, resolve: () => MuxResolution, config: string): { view: Record<string, unknown>; code: number } {
   refuseNonTriage(ctx);
-  const first = resolveMux(process.env, deps);
+  const first = resolve();
   const code = first.session.ok ? 0 : 1;
   if (!first.windows.ok || first.windows.ask === null) return { view: { ...resolutionView(first, config), question: null }, code };
 
@@ -143,7 +146,7 @@ function claimQuestion(ctx: StoreContext, deps: MuxDeps, config: string): { view
   if (question === "pending") return { view: { ...resolutionView(first, config), question }, code };
 
   // Another session may have stored the answer while this one took the lock.
-  const fresh = resolveMux(process.env, deps);
+  const fresh = resolve();
   if (!fresh.windows.ok || fresh.windows.ask === null) {
     rmSync(lock, { recursive: true, force: true });
     return { view: { ...resolutionView(fresh, config), question: null }, code };
@@ -151,7 +154,7 @@ function claimQuestion(ctx: StoreContext, deps: MuxDeps, config: string): { view
   return { view: { ...resolutionView(fresh, config), question }, code };
 }
 
-function setMultiplexer(ctx: StoreContext, deps: MuxDeps, config: string, value: string): Record<string, unknown> {
+function setMultiplexer(ctx: StoreContext, resolve: () => MuxResolution, config: string, value: string): Record<string, unknown> {
   if (!isMultiplexer(value)) throw new CliError(`invalid multiplexer ${JSON.stringify(value)}; one of: herdr tmux`);
   refuseNonTriage(ctx);
   const current = readUserConfig(ctx.stateDir);
@@ -162,7 +165,7 @@ function setMultiplexer(ctx: StoreContext, deps: MuxDeps, config: string, value:
     throw new CliError(`could not write ${config}: ${err instanceof Error ? err.message : String(err)}`);
   }
   rmSync(questionLockPath(ctx), { recursive: true, force: true });
-  const fresh = resolveMux(process.env, deps);
+  const fresh = resolve();
   const forced = process.env.ORCHESTRATOR_MULTIPLEXER;
   return {
     ok: true,
@@ -178,17 +181,18 @@ function main(argv: readonly string[]): { view: Record<string, unknown>; code: n
   const command = parseCommand(argv);
   const home = process.env.HOME || homedir();
   const ctx: StoreContext = { stateDir: stateDir(process.env, home), claudeConfigDir: claudeConfigDirOf(process.env, home) };
-  const deps: MuxDeps = { home, stateDir: ctx.stateDir };
+  const place = callerPlace(process.env, placeDeps(process.env, { home, budgetMs: PLACE_BUDGET_MS }));
+  const resolve = (): MuxResolution => resolveMux(process.env, place, { home, stateDir: ctx.stateDir });
   const config = userConfigPath(ctx.stateDir);
   switch (command.kind) {
     case "read": {
-      const res = resolveMux(process.env, deps);
+      const res = resolve();
       return { view: resolutionView(res, config), code: res.session.ok ? 0 : 1 };
     }
     case "claim":
-      return claimQuestion(ctx, deps, config);
+      return claimQuestion(ctx, resolve, config);
     case "set":
-      return { view: setMultiplexer(ctx, deps, config, command.value), code: 0 };
+      return { view: setMultiplexer(ctx, resolve, config, command.value), code: 0 };
   }
 }
 

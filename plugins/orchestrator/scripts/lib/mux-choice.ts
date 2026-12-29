@@ -1,9 +1,9 @@
 // Pure rules for choosing where a new ticket window opens, and the per-user
 // config file's format. Imports nothing but the shared multiplexer facts, reads
-// nothing: every fact is passed in. Where THIS session lives is
-// detectSessionMux's question (hooks/lib/mux-core.ts), and the stored choice
-// never enters it; chooseWindowMux answers where a NEW TICKET WINDOW opens, and
-// the stored choice enters only when the answer would otherwise be ambiguous.
+// nothing: every fact is passed in. Where THIS session lives is callerPlace's
+// question (mux/place.ts), and the stored choice never enters it;
+// chooseWindowMux answers where a NEW TICKET WINDOW opens, and the stored choice
+// enters only when the answer would otherwise be ambiguous.
 
 import { type Multiplexer, NOT_IN_A_MULTIPLEXER, type SessionMux } from "../../hooks/lib/mux-core.ts";
 
@@ -42,7 +42,9 @@ export type WindowMux =
     }
   | { ok: false; error: string };
 
-const STORED_HERDR_NOTE = "New ticket windows open as herdr tabs (your stored choice). This session's own children stay in this tmux window.";
+const STORED_HERDR_NOTE =
+  "herdr is your stored choice for new ticket windows, but this session runs in tmux and has no herdr workspace, so a ticket start from here is refused. " +
+  "Start tickets from a herdr tab, or store tmux.";
 
 /** Where a new ticket window opens. Never throws. */
 export function chooseWindowMux(facts: WindowMuxFacts): WindowMux {

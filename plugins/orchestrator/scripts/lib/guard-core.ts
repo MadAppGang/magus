@@ -13,10 +13,16 @@
 //
 // Triage is the only gatekeeper. A manager may set its own ticket's state and
 // assignee, comment on it and attach links or files, and comment on its Linear
-// sub-issues; nothing else on the tracker, and it starts no ticket sessions
-// (children only, with `--print-line`, or a `--dry-run`). A child writes
-// nothing to the tracker and starts no sessions. Sessions with no role
-// (unbound, triage) pass.
+// sub-issues; nothing else on the tracker, and it starts no ticket sessions:
+// child-pane.ts opens its children, and the launcher only checks a start
+// (`--dry-run`). A child writes nothing to the tracker and starts no sessions.
+// Sessions with no role (unbound, triage) pass.
+//
+// Neither role opens a pane, tab or window with `tmux` or `herdr` itself
+// (`openerIn`): it would land outside the layout and the records. A program the
+// line runs itself is seen, in a substitution or behind `if` or `timeout` too, but
+// not one inside `bash -c`; the rule stops a mistake, not a determined caller. A
+// private server is left alone.
 //
 // Bash is judged by an allow-list, not by recognising every dangerous form. A
 // command that could reach the tracker (it names `gh` with `issue`, `label`,
@@ -53,6 +59,8 @@ import {
   scanHeredocs,
   shellSegments,
 } from "./gh-argv.ts";
+import { scriptCommand } from "./command-form.ts";
+import { programsOf } from "./shell-programs.ts";
 import type { OrchestratorRole, OrchestratorTicket } from "./state-core.ts";
 import { parseTicketRef } from "./ticket.ts";
 import { type TrackerIds, issueOf } from "./tracker-ids.ts";
@@ -79,6 +87,10 @@ export type GuardInput = {
   toolInput: unknown;
   /** The issue ids this session's reads showed; none when absent or null. */
   learned?: TrackerIds | null;
+  /** The socket of the tmux server this session runs in, the first field of `$TMUX`; null or absent outside tmux. */
+  ownTmuxSocket?: string | null;
+  /** `HERDR_SOCKET_PATH`: the socket of the herdr session this session runs in; null or absent outside herdr. */
+  ownHerdrSocket?: string | null;
 };
 
 export type GuardDecision = { kind: "allow" } | { kind: "deny"; reason: string };
@@ -145,7 +157,10 @@ const R_LAUNCH =
   "A child for a part in another repo opens with child-pane.ts open; ticket-window.ts --dry-run checks a start and opens nothing.";
 const R_CHILD_LAUNCH = "A child starts no sessions. Send the need to your manager by SendMessage.";
 const R_CHILD_PANES = "A child opens no panes and starts no sessions. Send the need to your manager by SendMessage.";
-const R_CHILD_PANE_FORM = 'Run child-pane.ts as bun --env-file=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/child-pane.ts" <command> …, with no assignment in front and no $(…) or backtick.';
+const R_CHILD_PANE_FORM = `Run child-pane.ts as ${scriptCommand("${CLAUDE_PLUGIN_ROOT}", "scripts/child-pane.ts")} <command> …, with no assignment in front and no $(…) or backtick.`;
+const R_OPENER =
+  "A manager opens a child with child-pane.ts open, and triage opens ticket windows, so that each lands beside its session and is recorded. " +
+  "To run a command of your own, use a slot of the terminal plugin, or a private server with its name written out, not in a variable (tmux -L <name>, herdr --session <name>).";
 const R_CHILD_TRACKER = "A child never writes to the tracker. Send the finding or ticket need to your manager by SendMessage.";
 
 function rScope(own: OwnTicket | null, ending?: string): string {
@@ -509,7 +524,7 @@ function decideGh(role: "manager" | "child", own: OwnTicket | null, seg: GhSegme
  * One plain command that could reach the tracker: `gh` with no wrapper and no
  * expansion; the launcher, run directly or by `bun`/`node`, with no
  * assignment in front and no expansion but a `$VAR` in its path or `--cwd`, whose own
- * `parseArgs` reads `--print-line` or a `--dry-run` start (manager only); or a
+ * `parseArgs` reads a `--dry-run` start (manager only); or a
  * command that only mentions them (`isMention`). Anything else is denied.
  */
 function decidePlain(role: "manager" | "child", own: OwnTicket | null, tokens: readonly ShellToken[], setsGhRepo: boolean): GuardDecision {
@@ -551,7 +566,7 @@ function decidePlain(role: "manager" | "child", own: OwnTicket | null, tokens: r
       tokens.slice(at + 1).map((t) => t.text),
       {},
     );
-    if (parsed.ok && (parsed.args.mode === "print-line" || (parsed.args.mode === "start" && parsed.args.dryRun))) return ALLOW;
+    if (parsed.ok && parsed.args.mode === "start" && parsed.args.dryRun) return ALLOW;
     return deny(R_LAUNCH);
   }
   if (word === "gh" && !wrapped) {
@@ -650,9 +665,130 @@ function writtenFileDenial(role: "manager" | "child", own: OwnTicket | null, run
   return deny(rForms(role, own, refused(`${runner}, which runs a file or text, on a line whose heredoc names gh or the launcher`)));
 }
 
+/** The herdr commands that open a pane, a tab or a workspace. */
+const HERDR_OPENERS = new Set(["tab create", "pane split", "pane move", "agent start", "workspace create", "worktree create", "worktree open"]);
+/** The tmux commands that open a pane, a window or a session: the name, its alias, and the shortest start of the name that tmux takes for it. */
+const TMUX_OPENERS = [
+  ["new-window", "neww", "new-w"],
+  ["split-window", "splitw", "sp"],
+  ["new-session", "new", "new-s"],
+  ["new-pane", "newp", "new-p"],
+  ["break-pane", "breakp", "br"],
+  ["join-pane", "joinp", "j"],
+  ["move-pane", "movep", "move-p"],
+] as const;
+/** The variable herdr sets to its own binary in every pane, as a command word. */
+const HERDR_VARIABLE = /^\$(HERDR_BIN_PATH|\{HERDR_BIN_PATH([^A-Za-z0-9_].*)?\})$/;
+/** herdr's global flags that take a value. */
+const HERDR_VALUE_FLAGS = new Set(["--session", "--machine", "--remote", "--remote-keybindings"]);
+
+/** The words after a multiplexer's global flags, and the last value given to each flag that takes one. */
+type MuxCall = { words: readonly ShellToken[]; flags: ReadonlyMap<string, ShellToken> };
+
+function readHerdrCall(args: readonly ShellToken[]): MuxCall {
+  const flags = new Map<string, ShellToken>();
+  let i = 0;
+  for (; i < args.length; i++) {
+    const token = args[i] as ShellToken;
+    if (!token.text.startsWith("-")) break;
+    const eq = token.text.indexOf("=");
+    if (eq !== -1) flags.set(token.text.slice(0, eq), { ...token, text: token.text.slice(eq + 1) });
+    else if (HERDR_VALUE_FLAGS.has(token.text)) {
+      i++;
+      if (args[i] !== undefined) flags.set(token.text, args[i] as ShellToken);
+    }
+  }
+  return { words: args.slice(i), flags };
+}
+
+/** tmux's own flags are single letters that may be joined; `c`, `f`, `L`, `S` and `T` take the rest of the word, or the next one. */
+function readTmuxCall(args: readonly ShellToken[]): MuxCall {
+  const flags = new Map<string, ShellToken>();
+  let i = 0;
+  for (; i < args.length; i++) {
+    const token = args[i] as ShellToken;
+    if (!/^-./.test(token.text)) break;
+    const at = token.text.search(/[cfLST]/);
+    if (at === -1) continue;
+    const flag = `-${token.text[at]}`;
+    const attached = token.text.slice(at + 1);
+    if (attached !== "") flags.set(flag, { ...token, text: attached });
+    else {
+      i++;
+      if (args[i] !== undefined) flags.set(flag, args[i] as ShellToken);
+    }
+  }
+  return { words: args.slice(i), flags };
+}
+
+/** The name of each command of a tmux call: a word that is or ends in `;` ends one, unless the `;` is escaped for tmux. */
+function tmuxVerbs(words: readonly ShellToken[]): string[] {
+  const verbs: string[] = [];
+  let first = true;
+  for (const { text } of words) {
+    const ends = /(^|[^\\]);$/.test(text);
+    const word = ends ? text.slice(0, -1) : text;
+    if (first && word !== "") {
+      verbs.push(word);
+      first = false;
+    }
+    if (ends) first = true;
+  }
+  return verbs;
+}
+
+function opensInTmux(verb: string): boolean {
+  return TMUX_OPENERS.some(([name, alias, shortest]) => verb === alias || (name.startsWith(verb) && verb.startsWith(shortest)));
+}
+
+/** True when a tmux call names, with a literal value, a server that is neither the default one nor this session's own. */
+function onPrivateTmux(flags: MuxCall["flags"], ownSocket: string | null): boolean {
+  // tmux reads -S and ignores -L when both are given.
+  const path = flags.get("-S");
+  if (path !== undefined) return !path.expanded && path.text !== "" && path.text !== ownSocket && !/(^|\/)tmux-\d+\/default$/.test(path.text);
+  const name = flags.get("-L");
+  if (name === undefined || name.expanded || name.text === "" || name.text === "default") return false;
+  return ownSocket === null || name.text !== basename(ownSocket);
+}
+
+/** True when a herdr call names, with a literal value, a session that is neither the default one nor this session's own. */
+function onPrivateHerdr(flags: MuxCall["flags"], ownSocket: string | null): boolean {
+  const name = flags.get("--session");
+  if (name === undefined || name.expanded || name.text === "" || name.text === "default") return false;
+  // The socket of a named herdr session lies in a folder of that name.
+  return name.text !== /\/sessions\/([^/]+)\/[^/]+$/.exec(ownSocket ?? "")?.[1];
+}
+
 /**
- * A Bash call for a manager or a child. Heredoc bodies that only feed data are
- * removed first. A command that cannot reach the tracker (`reachesTracker`)
+ * A command of a Bash line that opens a pane, a tab, a window or a session in
+ * the user's tmux or herdr, as it is written there ("tmux neww", "herdr tab
+ * create"); null when there is none. Only what the line runs itself counts
+ * (`programsOf`), so text that names such a command passes. `ownSocket` is the
+ * first field of `$TMUX`, `ownHerdrSocket` is `HERDR_SOCKET_PATH`.
+ */
+export function openerIn(command: string, ownSocket: string | null, ownHerdrSocket: string | null = null): string | null {
+  for (const [program, ...args] of programsOf(command)) {
+    const mux = program?.expanded === true && HERDR_VARIABLE.test(program.text) ? "herdr" : basename(program?.text ?? "");
+    if (mux === "tmux") {
+      const { words, flags } = readTmuxCall(args);
+      const verb = tmuxVerbs(words).find(opensInTmux);
+      if (verb !== undefined && !onPrivateTmux(flags, ownSocket)) return `tmux ${verb}`;
+    } else if (mux === "herdr") {
+      const { words, flags } = readHerdrCall(args);
+      const verb = words
+        .slice(0, 2)
+        .map((t) => t.text)
+        .join(" ");
+      if (HERDR_OPENERS.has(verb) && !onPrivateHerdr(flags, ownHerdrSocket)) return `herdr ${verb}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * A Bash call for a manager or a child. One that opens a pane, tab or window
+ * (`openerIn`) is denied first. Heredoc bodies that only feed data are
+ * removed next. A command that cannot reach the tracker (`reachesTracker`)
  * even with them passes untouched; one that reaches it only through them is
  * denied when a segment runs a file or text (`runsWrittenFile`), and passes
  * otherwise. One that reaches it without them is denied when it holds a command or process
@@ -666,10 +802,12 @@ function writtenFileDenial(role: "manager" | "child", own: OwnTicket | null, run
  * `GH_REPO` word anywhere in the call (`export GH_REPO=…; …`, `…; GH_REPO=…`)
  * makes every manager `gh issue` write in it not the own ticket's.
  */
-function decideBash(role: "manager" | "child", own: OwnTicket | null, toolInput: unknown): GuardDecision {
+function decideBash(role: "manager" | "child", own: OwnTicket | null, toolInput: unknown, ownSocket: string | null, ownHerdrSocket: string | null): GuardDecision {
   if (toolInput === null || typeof toolInput !== "object") return ALLOW;
   const command = (toolInput as Record<string, unknown>).command;
   if (typeof command !== "string") return ALLOW;
+  const opener = openerIn(command, ownSocket, ownHerdrSocket);
+  if (opener !== null) return deny(`${refused(opener)} ${role === "child" ? R_CHILD_PANES : R_OPENER}`);
   const scan = scanHeredocs(command);
   const text = scan.text;
   if (!reachesTracker(text)) {
@@ -968,8 +1106,8 @@ function decideMcp(role: "manager" | "child", own: OwnTicket | null, toolName: s
 /**
  * The decision for one PreToolUse call. Triage and sessions with no role pass.
  * For a manager or child: start-ticket through Skill or SlashCommand, by
- * either name, is denied; a Bash command that could reach the tracker must be
- * one plain command in an allowed form (`decideBash`); tracker MCP writes are
+ * either name, is denied; so is a Bash command that opens a pane, tab or window
+ * (`openerIn`); one that could reach the tracker must be one plain command in an allowed form (`decideBash`); tracker MCP writes are
  * denied for a child and allowed for a manager only as a new comment or reply,
  * an attachment or a state and assignee update on its own ticket, or a comment
  * on its Linear sub-issue. Every other call passes.
@@ -981,7 +1119,7 @@ export function decide(input: GuardInput): GuardDecision {
     const name = invokedName(toolInput);
     return name !== null && START_TICKET.has(name) ? deny(R_LAUNCH) : ALLOW;
   }
-  if (toolName === "Bash") return decideBash(role, own, toolInput);
+  if (toolName === "Bash") return decideBash(role, own, toolInput, input.ownTmuxSocket ?? null, input.ownHerdrSocket ?? null);
   if (toolName.startsWith("mcp__")) return decideMcp(role, own, toolName, toolInput, input.learned ?? null);
   return ALLOW;
 }
