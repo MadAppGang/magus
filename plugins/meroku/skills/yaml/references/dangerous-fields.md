@@ -5,7 +5,10 @@ that has never been deployed. On a deployed one, each needs the replacement answ
 your proposal and a plan read before anyone applies. A plan marks a replacement as
 `-/+` or `must be replaced`; meroku's plan viewer shows it as a delete and a create.
 
-Proving it: after the user agrees, `meroku generate <env>` and then, from `env/<env>/`,
+Proving it with the meroku tools: `plan` shows each such address with the action `replace` or
+`delete`, `replace_because` names the attribute, and `data_lost` what goes with it.
+
+Proving it without them: after the user agrees, `meroku generate <env>` and then, from `env/<env>/`,
 `AWS_PROFILE=<profile from the YAML> terraform plan` (no `-out`, so it changes nothing).
 
 ## `vpc_cidr` and `use_default_vpc`
@@ -21,7 +24,7 @@ groups, the database subnet group, and every ECS service.
   198.19.0.0/16, size /16 to /19. Overlap with a sibling env is only a warning.
 - A deployed env whose range breaks the rules keeps it: set
   `allow_vpc_cidr_override: true`. Never "fix" the range itself.
-- For a new env, `meroku vpc-cidr suggest <env> --aws` prints a free range and
+- For a new env, `env_create` picks a free range. Without the meroku tools, `meroku vpc-cidr suggest <env> --aws` prints a free range and
   `meroku vpc-cidr assign <env> --aws` writes one; `assign` refuses a deployed env
   unless forced. `meroku vpc-cidr check <env> [--aws]` reports without writing.
 - Flipping `use_default_vpc` moves every networked resource to another VPC. Treat it as

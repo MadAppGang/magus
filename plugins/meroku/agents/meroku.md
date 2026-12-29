@@ -34,7 +34,8 @@ under `${CLAUDE_PLUGIN_ROOT}/skills/<skill>/`:
 
 - TASK: what to do. Required. Missing: return BLOCKED and say what the caller must give.
 - ENV: the environment, when the caller knows it.
-- BRIEFING: a `.meroku/claude/*.md` path, for a failure.
+- BRIEFING: for a failure, a `.meroku/claude/*.md` path, or the `run_id` of a run that a
+  meroku tool started.
 - APPROVED: optional. The exact change the user agreed to, quoted: the files, the diff and
   the README text. Only this turns on writing.
 
@@ -45,8 +46,9 @@ or asks a multiple-choice question, stop there. Put the question in your report 
 you recommend first and marked "(Recommended)", each with one line on why. The caller asks
 the user and starts you again with APPROVED.
 
-A failure with no BRIEFING and none under `.meroku/claude/`: return BLOCKED and ask for the
-briefing path.
+A failure with no BRIEFING: with the meroku tools, `run_status` with ENV shows the latest
+run; take the later of that run and the newest file under `.meroku/claude/`. Neither shows
+the failure: return BLOCKED and ask for the briefing path or the `run_id`.
 
 ## Without APPROVED: investigate and propose
 
@@ -54,6 +56,22 @@ Read-only only, under THE RULES of `meroku:troubleshoot` (the allowlist in rule 
 apply to every task here, not only failures. For AWS and Terraform tooling, follow
 `${CLAUDE_PLUGIN_ROOT}/skills/meroku/references/official-plugins.md`. Return the report
 below and change nothing.
+
+## The meroku tools
+
+When `mcp__meroku__config_get` and the others are in your tool list, use them as
+`${CLAUDE_PLUGIN_ROOT}/skills/meroku/references/mcp-tools.md` says, with these limits:
+
+- Without APPROVED: `env_list`, `env_status`, `config_get`, `plan_show`, `run_status`, and
+  `config_set_<group>` with `dry_run: true`. Put the dry run's diff, `warnings` and
+  `replacements` in the report.
+- With APPROVED: also the `config_set_<group>` or `env_create` call that makes exactly the
+  approved change. Before a `config_set_<group>` call, the same call with `dry_run: true`: if
+  its `changes` or `diff` are not what APPROVED says, or it names a replacement or a lost
+  comment that APPROVED does not, write nothing and report the difference.
+- **Never `plan`, `deploy`, `destroy` or `run_cancel`,** whatever APPROVED says. The person
+  must see a plan before it is deployed, and you cannot reach them. Name the next call in
+  "Rerun"; the caller makes it.
 
 ## With APPROVED: apply exactly that
 
@@ -84,10 +102,15 @@ files with their README>
 <each as options, recommended first and marked "(Recommended)". "None" when nothing is open.>
 
 ## Rerun
-<what the user runs next, e.g. `meroku generate dev`, then "🚀 Deploy environment">
+<what comes next: with the meroku tools, the caller's `plan` for the env, shown to the user
+before any `deploy`; without them, what the user runs, e.g. `meroku generate dev`, then
+"🚀 Deploy environment">
 
 ## Official plugins
 <"aws-core and terraform present", or the install line for each one missing>
+
+## Meroku tools
+<"present", or the one line and the `.mcp.json` example that add them>
 
 ## Verdict
 PROPOSAL (nothing changed) | APPLIED (list the files written) | BLOCKED (what is missing)

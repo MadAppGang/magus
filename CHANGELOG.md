@@ -4,6 +4,34 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [meroku 2.5.0] - 2026-12-29
+
+### Added
+
+- **The skills use meroku's own MCP tools.** With meroku 6.18.0 or newer and `meroku mcp` in
+  the project's `.mcp.json`, a session changes settings, creates environments, plans,
+  deploys, destroys and follows a run through typed tools, instead of editing the env YAML by
+  hand and asking you to use the menu. Without the server everything works as before, and
+  Claude says once, in one line, how to add it. The plugin does not add it for you.
+- **When Claude asks before a deploy.** A plan that replaces, deletes or releases something,
+  and every destroy, is shown with what is lost, and waits for your yes to exactly that list.
+  A deploy that you asked for and that does none of this runs after a short summary. Production
+  has the same rules.
+- Every settings change is a dry run first. It is written without a question only when it is
+  exactly what you asked for, replaces nothing and loses no comment.
+- Errors that only a person can solve, such as an expired AWS login or a locked state, come
+  back to you with the command. Secrets show as `[REDACTED]`; Claude does not ask for them.
+- `meroku:troubleshoot` works from a failed run of the tools, also without a briefing.
+
+### Changed
+
+- The descriptions of `meroku:meroku` and `meroku:yaml` name the tools, so the skills load
+  before the first call.
+- The `meroku` agent reads with the tools and writes only the approved change. It never plans,
+  deploys or destroys.
+
+---
+
 ## [orchestrator 0.15.0] - 2026-12-29
 
 ### Added

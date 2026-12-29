@@ -3,11 +3,11 @@
 
 # meroku
 
-A command, an agent and skills for meroku projects: create and change env YAMLs, add AWS infrastructure beside meroku's own, and fix a failed operation from its Fix with AI briefing. Investigates read-only, asks before any write, and leaves generic AWS and Terraform to the official plugins.
+A command, an agent and skills for meroku projects: create and change env YAMLs, plan and deploy with its MCP tools, add AWS infrastructure beside meroku's own, and fix a failed operation. Asks before anything is replaced, deleted or lost. Leaves generic AWS and Terraform to the official plugins.
 
 | | |
 |---|---|
-| Version | `2.4.0` |
+| Version | `2.5.0` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 0 |
 | Subagents | 1 |
@@ -32,9 +32,7 @@ Prefer to do it by hand? [Installing Magus](../../guides/install.md) has the man
 
 ## When to reach for it
 
-- Use when working in a meroku project or asked about meroku — `meroku`
 - Use when meroku opened you or names a — `troubleshoot`
-- Use when creating or editing dev — `yaml`
 
 ## Subagents
 
@@ -49,9 +47,9 @@ Dispatched with the Agent tool, each in its own context window.
 | Skill | What it covers |
 |---|---|
 | `meroku:extend` | Decides where new AWS infrastructure goes in a meroku project and writes any custom Terraform with its README. |
-| `meroku:meroku` | Explains how meroku turns an env YAML into Terraform on AWS, and routes the task to its yaml, extend or troubleshoot skill. Use when working in a meroku project or asked about meroku. |
+| `meroku:meroku` | Plans, deploys and explains meroku projects, and routes to the yaml, extend or troubleshoot skill. |
 | `meroku:troubleshoot` | Fixes a failed meroku apply, plan, destroy or AWS SSO setup from its Fix with AI briefing. Use when meroku opened you or names a .meroku/claude file. |
-| `meroku:yaml` — [5 more docs](./meroku-yaml.md) | Creates and changes a meroku env YAML safely, naming any change that forces resource replacement. Use when creating or editing dev.yaml, prod.yaml or any env YAML. |
+| `meroku:yaml` — [5 more docs](./meroku-yaml.md) | Creates and changes a meroku env YAML safely, naming any change that forces resource replacement. |
 
 ## Source
 

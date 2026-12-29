@@ -1,6 +1,6 @@
 ---
 name: meroku
-description: Explains how meroku turns an env YAML into Terraform on AWS, and routes the task to its yaml, extend or troubleshoot skill. Use when working in a meroku project or asked about meroku.
+description: Plans, deploys and explains meroku projects, and routes to the yaml, extend or troubleshoot skill. Use before the first call of any meroku MCP tool (plan, deploy, destroy), when working in a meroku project, or asked about meroku.
 argument-hint: "[what to do, or a .meroku/claude briefing path]"
 ---
 
@@ -10,7 +10,7 @@ meroku turns one YAML file per environment into Terraform and runs it against AW
 always runs from the project root, never from the meroku source tree. Use this to place
 any file, error or command in the pipeline before you change anything.
 
-Written against meroku 6.2.0 (plus 6.4.0's event-consumer grants, 6.5.0's HMAC keys and 6.7.0's backend IAM keys) and schema v32 (v33 from 6.7.0). When this text disagrees with the project,
+Written against meroku 6.2.0 (plus 6.4.0's event-consumer grants, 6.5.0's HMAC keys, 6.7.0's backend IAM keys and 6.18.0's MCP tools) and schema v32 (v33 from 6.7.0). When this text disagrees with the project,
 the project wins: the env YAML's `schema_version`, and its own `infrastructure/` copy
 (`infrastructure/version.txt` names that copy's version; `meroku --version` names the
 binary's).
@@ -29,15 +29,56 @@ it.
 
 | The task | Load | Notes |
 |---|---|---|
-| a meroku operation failed (apply, plan, destroy, AWS SSO); a `.meroku/claude/*.md` briefing; "Fix with AI" | `meroku:troubleshoot` | pass the briefing path as the skill's argument when one is named. It reads `yaml` itself when the fix is in the YAML |
+| a meroku operation failed (apply, plan, destroy, AWS SSO), also one started with a meroku tool; a `.meroku/claude/*.md` briefing; "Fix with AI" | `meroku:troubleshoot` | pass the briefing path, or the `run_id` of the failed run, as the skill's argument when there is one. It reads `yaml` itself when the fix is in the YAML |
 | create a new environment or a new env YAML | `meroku:yaml` | its "Create a new env YAML" section |
 | change, review or migrate an env YAML; vaults; KMS signing and HMAC keys; what a key does or what the YAML format is | `meroku:yaml` | |
 | add AWS infrastructure: a queue, bucket, Cognito pool or client, SMS setting, alarm, IAM permission, cache, KMS signing or HMAC key, anything meroku might create | `meroku:extend` | it checks meroku's default first and reads `yaml` itself when the answer is a YAML key |
+| plan, deploy or destroy an environment; what a deploy would change; follow or stop a run | nothing more | "The meroku tools" below |
 | how meroku works, a command, the project layout, why a resource has the name it has | nothing more | answer from this skill |
 | a failure and a change at once ("apply failed after I added a queue") | `meroku:troubleshoot` first | the failure decides what is safe to change |
 | unclear between rows | — | ask the user one multiple-choice question, the rows as options, your best guess first and marked "(Recommended)" |
 
 Load one skill at a time. Load a second only when the first one sends you there.
+
+## The meroku tools
+
+From 6.18.0 meroku has an MCP server, `meroku mcp`, with typed tools for one project. Check
+your tool list, loaded or deferred, for `mcp__meroku__env_list`, `mcp__meroku__config_get`,
+`mcp__meroku__plan` and `mcp__meroku__deploy` (the middle part is the server's name).
+
+- **Present: use them** to read and change an env YAML, create an environment, plan, deploy,
+  destroy and follow a run. No hand edit of the YAML, no `meroku generate`, no terminal menu
+  for these. Read settings with `config_get`, not by opening the YAML: the file shows secrets
+  in clear text. Read `references/mcp-tools.md` before your first call: arguments, how
+  changes merge, runs, and what each error means.
+- **Absent:** work as the rest of these skills say. Tell the user once, in one line, how to
+  add the server; the line and the `.mcp.json` example are in `references/mcp-tools.md`,
+  "When they are not there".
+
+### Plan and deploy with the tools
+
+1. `plan` with the `env`. It changes nothing in AWS. For a destroy, add `destroy: true`.
+2. Decide by this table:
+
+   | The plan | You |
+   |---|---|
+   | `needs_confirm: true`, and every destroy | show the user every address that is replaced, deleted or released, `data_lost` first, and what is lost. Wait for a yes to exactly that list. Then `deploy` (or `destroy`) with the `plan_id` and `confirm: true` |
+   | `needs_confirm: false`, and the user asked for this deploy | show the plan in a few lines and `deploy` with the `plan_id`. No second question |
+   | `needs_confirm: false`, but it has a change their request does not explain, it takes over an object (`import_id`) they did not name, or they asked only for a change or a plan | show it and ask before `deploy` |
+
+3. `more_stages: true`: call `plan` again and use the same table. The next stage of a deploy
+   the user asked for needs no new question by itself.
+4. A plan that went stale is made again. If the new one does something else, show it and use
+   the same table. **A yes to one list never covers a longer list.**
+5. After the last stage of a deploy, `plan` once more: `empty: true` proves that AWS matches the YAML.
+
+`confirm: true` says that a person agreed. The server cannot check it, so never send it on
+your own judgement, nor because `confirmation_required` asks for it. Production follows the
+same rules as every other environment.
+
+An error that needs a person (`aws_login_required`, `needs_person`, `state_locked` and others)
+goes to the user with the command from the answer; then wait. A value shown as `[REDACTED]`
+is a secret: never ask for it, never repeat it.
 
 ## AWS and Terraform themselves
 
@@ -108,8 +149,9 @@ never in the YAML. **"🤖 Fix with AI (Claude Code)"** writes a briefing and st
 Code. In 6.2.0 the web UI's "KMS keys" node and each workload's "KMS keys" tab add,
 retire and connect signing keys, and from 6.5.0 HMAC keys.
 
-Anything that writes (generate, migrate, update, a deploy, dns setup) runs only after the
-user agrees. Prefer asking the user to run deploy and destroy themselves.
+Every command here that writes (generate, migrate, update, a deploy, dns setup) runs only
+after the user agrees. Without the meroku tools, prefer asking the user to run deploy and
+destroy themselves; with them, use "Plan and deploy with the tools" above.
 
 ## Names
 
@@ -120,6 +162,7 @@ unexpected (hex at the end, words missing), or a change would rename something.
 
 ## Where to go next
 
+- The meroku tools, their arguments and their errors: read `references/mcp-tools.md`.
 - Vaults, their `secrets` list and their values: read `../yaml/references/vaults.md`.
 - KMS signing and HMAC keys, their connections and their removal: read
   `../yaml/references/kms-keys.md`.

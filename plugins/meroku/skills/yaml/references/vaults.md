@@ -96,7 +96,7 @@ cannot know the names in SSM. See "Moving a 6.0.x vault".
    vault shows "meroku needs this vault's secret names".
 2. **Import names from AWS** adds every name found under the path to `vaults[i].secrets`.
    (**Start empty** writes `secrets: []`: only for a vault nothing reads yet.)
-3. Generate and apply. The task definitions are unchanged except for `valueFrom`, which is
+3. Generate and apply (with the meroku tools: `plan`, then `deploy`). The task definitions are unchanged except for `valueFrom`, which is
    now the parameter's ARN and no longer its name, so each connected workload gets one new
    revision.
 

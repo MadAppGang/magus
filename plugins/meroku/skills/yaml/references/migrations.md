@@ -28,8 +28,14 @@ than the binary is refused: meroku stops with "written by a newer meroku … thi
 not changed". The fix is upgrading meroku (`brew upgrade meroku`), never editing the
 number.
 
-The file is written back from parsed data, so **comments are lost and keys come out
+When the menu or a `meroku` command migrates, the file is written back from parsed data, so **comments are lost and keys come out
 sorted** after a migration. That is expected, not damage. The backup keeps the original.
+
+With the meroku tools (6.18.0), `env_list` shows `migration_pending`. A migration that is due
+is written with the first real `config_set_<group>` change, or by `plan`; a `backup` in the
+answer is the path of the old file's copy. When it would drop comments, the call fails with
+`comments_would_be_lost` and lists them: show the list, and send
+`allow_comment_loss: true` only after a yes.
 
 ## Commands
 

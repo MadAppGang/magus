@@ -197,7 +197,8 @@ managed policy only when the user asks for that policy.
 
 ## Checking the result
 
-The user runs `meroku generate <env>` and a plan. Read the plan for:
+With the meroku tools, call `plan`. Without them, the user runs `meroku generate <env>` and a
+plan. Read the plan for:
 
 - the custom resources as adds, under their own addresses (`aws_*.<name>`,
   `module.custom_pre.*`, `module.custom_post.*`);

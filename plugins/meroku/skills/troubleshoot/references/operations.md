@@ -1,11 +1,15 @@
 # Per-operation playbooks
 
 The operation is in the briefing's file name (`<time>-<operation>.md`) and in its
-"Where it ran" table. Read only the section that matches it, and "vaults" or "kms keys"
+"Where it ran" table. No briefing, because a meroku tool started the run: read "A run of the
+meroku tools" first. Read only the section that matches it, and "vaults" or "kms keys"
 at the end as well whenever the output names a vault, a vault secret, a KMS key or
 `kms_keys`, and "backend iam" whenever it names `backend_policies`, `backend_policy` or
 `workload.policies`. THE RULES in `SKILL.md` apply
 to every section; nothing here relaxes them.
+
+With the meroku tools, read "generate", "plan", "apply", "destroy" and "rerun meroku" below as
+the tool calls of `../../meroku/SKILL.md`, "Plan and deploy with the tools".
 
 Every Terraform command below runs from `env/<env>/` with the briefing's profile:
 `AWS_PROFILE=<profile> terraform …`.
@@ -162,7 +166,9 @@ or cached credentials; do not go looking for them.
 
 **Fixes.**
 
-- The YAML names the wrong profile, region or account: (c), change the env YAML.
+- The YAML names the wrong profile, region or account: (c), change the env YAML. The meroku
+  tools change `aws_profile` but refuse `region` and `account_id`: give the user the exact
+  edit.
 - The profile is missing or incomplete: editing the AWS config file is a write outside
   the project. Show the exact lines, and wait for a yes. meroku's own route is its AWS SSO
   Setup Wizard, which creates or completes the profile; offer it.
@@ -178,6 +184,34 @@ Ask the user what is wrong before running anything. Then pick the playbook above
 matches their answer and work it. For a broad "something is off", the briefing's
 read-only checks help, with the user's agreement: `meroku sync <env>` compares the
 environment with its S3 state, and `meroku dns status` / `meroku dns validate` check DNS.
+
+## A run of the meroku tools
+
+For a plan, deploy or destroy that a meroku tool started. There is no briefing.
+
+**What you have.** `run_status` with the `run_id` (or the `env`, for its latest run): the
+`status`, the `stage`, `applied` with what was created, updated and deleted, and `error`
+with a `code`, a `message`, `details` and often a `next_step`. `run_status` itself succeeds
+when the run failed. `.meroku/runs/<run_id>/worker.log` has the output, secrets masked.
+
+**Look first.**
+
+- `terraform_failed`: the diagnostics in `details` take the place of the briefing's "Failed
+  resources". Work the section above that matches the operation: apply for a deploy.
+- `validation_failed`: a setting, or a file to upload that is missing. The message names it.
+- `(left out)` in a message: the error quoted text that can hold a secret. The whole output
+  is in the file the message names under `.meroku/unmasked/`. It is for the user: give them
+  the path, do not open it.
+- `status` is `interrupted` or `cancelled`: part of the deploy may be done. While
+  `terraform_running` is true, wait. Then propose a `plan` to see what is left.
+- `state_not_saved`: AWS changed and the state does not know it. The user runs the
+  `terraform state push` command in `details` before anything else, a new `plan` included.
+- `state_locked`: `details` says who holds the lock and since when. `holder_alive: null` means
+  that meroku cannot know. The user decides, and runs `details.unlock_command` themselves.
+- `operation_running`: another plan or deploy of this environment is at work. Follow
+  `details.run_id`; do not start a second one.
+
+Every other code is in `../../meroku/references/mcp-tools.md`, "Errors".
 
 ## vaults
 
@@ -276,7 +310,7 @@ Each refusal is a configuration fix (c):
 | Refusal | Fix |
 |---|---|
 | a malformed key name (not `^[a-z][a-z0-9_]{0,30}$`), or a duplicate one | another name |
-| an unknown `key_spec` | one of the values in `kms-keys.md`. An `HMAC_*` value on a copy older than `v6.5.0`: the update to 6.5.0, or a signing key if a third party verifies |
+| an unknown `key_spec` | one of the values in `../../yaml/references/kms-keys.md`. An `HMAC_*` value on a copy older than `v6.5.0`: the update to 6.5.0, or a signing key if a third party verifies |
 | a connection to a key not in the top-level list | add the key under `kms_keys` first, or fix the name |
 | a connection to a retired key | remove the connection, or set `retired: false` |
 | a bad or missing `access` | `sign`, `verify` or `both` |
@@ -346,7 +380,8 @@ invalid backend IAM configuration:
   workload.policies (managed policy ARNs) is not supported: write the permissions as workload.policy statements, or attach a managed policy to the backend task role from custom/post
 ```
 
-Both are configuration fixes (c). For `backend_policies`, migration v33 already moved
+Both are configuration fixes (c). The meroku tools write `workload.policy` but refuse these
+two keys (`field_refused`): give the user the exact lines to remove. For `backend_policies`, migration v33 already moved
 every list it could; what is left was not a list, or was written after the migration.
 Move its statements under `workload.policy` and delete the key. For `policies`, write
 each ARN's permissions as `policy` statements, or attach the managed policy with an

@@ -10,7 +10,7 @@ Put a new AWS resource where the next meroku run keeps it, without a second copy
 anything meroku already creates. Success: the user's plan adds the new resources and
 replaces nothing meroku owns, and every custom folder says why it exists.
 
-Written against meroku 6.2.0 (plus 6.4.0's event-consumer grants, 6.5.0's HMAC keys and 6.7.0's backend IAM keys). When this text disagrees with the project, the project wins:
+Written against meroku 6.2.0 (plus 6.4.0's event-consumer grants, 6.5.0's HMAC keys, 6.7.0's backend IAM keys and 6.18.0's MCP tools). When this text disagrees with the project, the project wins:
 its `infrastructure/env/main.hbs` is what renders, and `infrastructure/version.txt` names
 the copy's version. For the pipeline itself, read `../meroku/SKILL.md`.
 
@@ -18,8 +18,13 @@ the copy's version. For the pipeline itself, read `../meroku/SKILL.md`.
 
 They hold for the whole task.
 
-- **Ask before any write.** Show the files you will create and their README, and wait for
-  a yes.
+- **Ask before any write in `custom/`.** Show the files you will create and their README, and
+  wait for a yes. A change to the env YAML follows the asking rule of `../yaml/SKILL.md`.
+- **The meroku tools, when they are there** (`mcp__meroku__config_get`, `mcp__meroku__plan`
+  and others in your tool list; 6.18.0 or newer): an answer that is a YAML key is written
+  through them, as `../yaml/SKILL.md` says, never as a hand edit. They write no Terraform:
+  the files in `custom/` are still yours to write, after the yes. Absent: tell the user once
+  how to add them (`../meroku/references/mcp-tools.md`, "When they are not there").
 - **Never edit `env/<env>/`** (generated on every run) **or `infrastructure/`** (replaced
   on `meroku update`).
 - **Never a copy of a meroku module.** No copied module folder, no second
@@ -100,8 +105,10 @@ They hold for the whole task.
    `terraform` missing, write the arguments you know and mark them in your reply as not
    checked against the provider docs. Never run `terraform init`, or any command off the
    read-only allowlist, to fetch a provider schema.
-6. **Hand back.** The user runs `meroku generate <env>`, then a plan. The proof: the plan
-   adds the custom resources and replaces nothing meroku owns.
+6. **Prove it.** With the meroku tools, call `plan`; whether to deploy and when to ask is in
+   `../meroku/SKILL.md`, "Plan and deploy with the tools". Without them, hand back: the user
+   runs `meroku generate <env>`, then a plan. The proof: the plan adds the custom resources
+   and replaces nothing meroku owns.
 
 ## The three places
 
@@ -196,6 +203,7 @@ One in `custom/pre/`, one in `custom/post/`, one in each `custom/terraform/<env>
   outputs, and an example per place.
 - Read `../yaml/SKILL.md` when the answer is a YAML change.
 - Read `../meroku/SKILL.md` when you need the pipeline, the commands or the layout.
+- Read `../meroku/references/mcp-tools.md` before the first call of a meroku tool.
 - Read `../meroku/references/official-plugins.md` the first time you would inspect AWS or
   look up a Terraform provider argument: the `aws-core` and `terraform` plugins, how to
   tell whether each is installed, its install command, and how the read-only rules apply

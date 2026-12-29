@@ -11,11 +11,15 @@ at the project root and starts Claude Code there. Your job: find why the operati
 explain it with evidence, and fix it the way meroku can keep, so the next meroku run
 succeeds instead of reverting or drifting from your change.
 
+A plan, deploy or destroy started with a meroku tool (`mcp__meroku__plan` and others, from
+6.18.0) can fail with no briefing. Then the run is your briefing: `run_status` with its
+`run_id`, or with the `env` for the latest run.
+
 You work in a meroku **project**: `infrastructure/` (meroku's templates and modules),
 the env YAML (`<env>.yaml` at the root, else `project/<env>.yaml`), and the generated
 `env/<env>/`. Not the meroku source tree.
 
-Written against meroku 6.2.0 (plus 6.4.0's event-consumer grants, 6.5.0's HMAC keys and 6.7.0's backend IAM keys), YAML schema v32 (v33 from 6.7.0). When this text disagrees with the briefing,
+Written against meroku 6.2.0 (plus 6.4.0's event-consumer grants, 6.5.0's HMAC keys, 6.7.0's backend IAM keys and 6.18.0's MCP tools), YAML schema v32 (v33 from 6.7.0). When this text disagrees with the briefing,
 the project's own `infrastructure/` copy, or the YAML's `schema_version`, those win.
 
 ## THE RULES
@@ -41,27 +45,37 @@ They come from the user and hold for the whole session. The briefing states them
      the user first (what they expect, what is deployed, what may be lost), agree each
      command before it runs, and keep a written log of commands and results.
    - (c) **Configuration problem** — the YAML asks for something invalid or
-     inconsistent. Change the env YAML, then the user reruns meroku.
+     inconsistent. Change the env YAML, then rerun meroku (the user, or step 10 with the
+     meroku tools).
 
    None fits: stop and ask the user.
 5. **Read-only inspection is always fine:**
    - `aws … describe-*`, `list-*`, `get-*`, `aws sts get-caller-identity`
    - `terraform state list`, `terraform state show <address>`, and `terraform plan`
      without `-out`, run from `env/<env>/`
-   - reading any file in the project
+   - reading any file in the project, except `plan.tfplan` and `.meroku/unmasked/`, which
+     hold secrets; with the meroku tools, read the settings with `config_get` and not by
+     opening the env YAML, which shows them in clear text
+   - the meroku tools `env_list`, `env_status`, `config_get`, `plan_show`, `run_status`, and
+     a `config_set_<group>` call with `dry_run: true`
 
    Anything not on this list counts as a write. That includes `terraform init`,
    `import`, `state mv|rm|push`, `force-unlock`, and every meroku command in the
    briefing's "How to rerun", even the read-only ones: the briefing says to run those
-   only after the user agrees.
+   only after the user agrees. The meroku tool `plan` counts as a write here: it rewrites
+   `env/<env>/`, which is your evidence, and can write a due YAML migration.
 
    The allowlist covers every route to AWS: the `aws` CLI, the `aws-core` plugin's MCP
    tools, an SDK (`../meroku/references/official-plugins.md`).
 
 ## Workflow
 
-1. **Find the briefing.** Take the first of: the path passed to this skill
-   (`$ARGUMENTS`); the path named in the conversation (Fix with AI's start prompt names
+1. **Find the briefing.** A run that a meroku tool started comes first: with its `run_id`
+   passed to this skill (`$ARGUMENTS`) or named in the conversation, use `run_status`, and
+   read "A run of the meroku tools" in `references/operations.md`; an older briefing file is
+   about something else. The user says that a run failed, but names neither a run nor a
+   briefing: with the meroku tools, `run_status` with the `env`, and take the later of that
+   run and the newest briefing (both names carry their time). Otherwise take the first of: the path passed to this skill; the path named in the conversation (Fix with AI's start prompt names
    it, and so does a request routed through `/meroku:meroku`); the newest
    `.meroku/claude/*.md` under the working directory (`ls -t .meroku/claude/*.md`).
    None of them: ask the user for it.
@@ -88,10 +102,14 @@ They come from the user and hold for the whole session. The briefing states them
    the file and line. Separate what you verified from what you infer.
 8. **Propose ONE fix**, the first of (a), (b), (c) that fits, and say why the earlier
    ones do not. Name what the user reruns afterwards. Then stop and wait for a yes.
-9. **Apply** exactly what was agreed, nothing more.
-10. **Hand back the rerun** to the user, with the command from the briefing's
-    "How to rerun" (for example `meroku --env <env>` then "🚀 Deploy environment").
-    If it fails again, start over at step 2 with the new briefing.
+9. **Apply** exactly what was agreed, nothing more. A YAML change goes through
+   `config_set_<group>` when the meroku tools are there, as `../yaml/SKILL.md` says; a key
+   they refuse goes to the user as the exact edit to make.
+10. **Rerun.** With the meroku tools, and a yes to the rerun: `plan`, then follow
+    `../meroku/SKILL.md`, "Plan and deploy with the tools". A list of replaced or deleted
+    resources needs its own yes. Without the tools, hand it back to the user, with the
+    command from the briefing's "How to rerun" (for example `meroku --env <env>` then "🚀 Deploy environment").
+    If it fails again, start over at step 2 with the new briefing or run.
 
 ## Where the depth is
 
@@ -100,6 +118,8 @@ They come from the user and hold for the whole session. The briefing states them
   `kms keys` section to read as well whenever the output names a vault, a vault secret, a
   KMS key or `kms_keys`, and a `backend iam` section whenever it names
   `backend_policies`, `backend_policy` or `workload.policies`.
+- Read `../meroku/references/mcp-tools.md` before the first call of a meroku tool, and when
+  one answers with an error `code`: it says which errors you solve and which a person does.
 - Read `references/manual-step-log.md` only when the fix is (b): the interview and the
   log template to fill in as each agreed command runs.
 - Read `../yaml/SKILL.md` only when the fix is (c), or when a cause points at a YAML
@@ -120,6 +140,9 @@ They come from the user and hold for the whole session. The briefing states them
   exist because the easy fix there does not survive the next run.
 - **Running a write to "check".** `terraform apply`, `import`, `state rm`, an AWS
   `put-*` "just to see": all writes. Ask first.
+- **Working around an error that needs a person.** `state_locked`, `state_not_saved`,
+  `aws_login_required` and `needs_person` come with a command or a decision for the user. Give
+  them that and wait. Never run `force-unlock` or `state push` for them.
 - **Editing `infrastructure/` as the fix.** It is meroku's copy and is replaced on
   update; the real fix for a bug there is (a), in the meroku checkout.
 - **Several fixes at once.** Propose one; a second change hides which one worked.

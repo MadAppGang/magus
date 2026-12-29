@@ -8,7 +8,7 @@ keeps. When an operation fails, meroku's "Fix with AI" menu entry writes a brief
 `.meroku/claude/` and starts Claude Code at the project root; the plugin works from that
 briefing.
 
-Written against meroku 6.2.0 (plus 6.4.0's event-consumer grants, 6.5.0's HMAC keys and 6.7.0's backend IAM keys) and env YAML schema v32 (v33 from 6.7.0). Where the skills disagree with the
+Written against meroku 6.2.0 (plus 6.4.0's event-consumer grants, 6.5.0's HMAC keys, 6.7.0's backend IAM keys and 6.18.0's MCP tools) and env YAML schema v32 (v33 from 6.7.0). Where the skills disagree with the
 project itself (the briefing, the project's `infrastructure/` copy, or the YAML's
 `schema_version`), the project wins.
 
@@ -34,6 +34,42 @@ claude plugin install terraform@claude-plugins-official
 - `terraform` (HashiCorp): provider and module documentation from the Terraform registry,
   through HashiCorp's Terraform MCP server.
 
+## Let Claude plan and deploy: the meroku MCP server
+
+meroku 6.18.0 and newer has an MCP server, `meroku mcp`. With it, a session changes settings,
+creates environments, plans, deploys, destroys and follows a run through typed tools, instead
+of editing the YAML by hand and asking you to use the menu. The server works for one project,
+so the plugin does not add it for you. Put this in `.mcp.json` in the project directory, the
+one that holds `dev.yaml` or `project/dev.yaml`, and start a new session:
+
+```json
+{
+  "mcpServers": {
+    "meroku": {
+      "command": "meroku",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Or run `claude mcp add --scope project meroku -- meroku mcp` there. `brew upgrade meroku`
+updates an older meroku. Log in to AWS yourself before a plan:
+`aws sso login --profile <profile>`, and with `neon login` for an environment with a `neon:`
+block.
+
+What to expect:
+
+- Ask for a deploy, and Claude plans, shows the plan in a few lines and deploys.
+- When the plan replaces, deletes or releases something, and for every destroy, Claude first
+  shows you what is lost and waits for your yes to exactly that list. Production has the same
+  rules as every other environment.
+- A login, a locked state and other things only a person can solve come back to you, with the
+  command to run.
+- Secrets show as `[REDACTED]`. Claude does not ask for them.
+
+Without the server everything else in this plugin works as before.
+
 ## Use
 
 Type `/meroku:meroku` and what you want done. It explains how meroku works and loads the
@@ -43,6 +79,7 @@ skill the task needs:
 /meroku:meroku create a staging environment
 /meroku:meroku turn on valkey for api
 /meroku:meroku add an SQS queue for the ai service
+/meroku:meroku deploy dev
 /meroku:meroku .meroku/claude/<file>.md
 ```
 
@@ -53,7 +90,7 @@ loads by itself from the briefing.
 
 | Kind | Name | Loaded by | What it does |
 |---|---|---|---|
-| command and skill | `meroku:meroku` | you (`/meroku:meroku`), the model, Fix with AI | Explains the pipeline from YAML to Terraform, the commands, the project layout and how resources are named, and routes the task to one of the three skills below |
+| command and skill | `meroku:meroku` | you (`/meroku:meroku`), the model, Fix with AI | Explains the pipeline from YAML to Terraform, the commands, the project layout and how resources are named, plans and deploys through the meroku tools, and routes the task to one of the three skills below |
 | skill | `meroku:troubleshoot` | `/meroku:meroku`, the model, Fix with AI; not typed | Reads the briefing, investigates a failed apply, plan, destroy or AWS SSO setup read-only, names the cause, and proposes a fix in the right place |
 | skill | `meroku:yaml` | `/meroku:meroku`, the model, Fix with AI; not typed | Creates and changes env YAMLs: the schema, migrations and backups, any change that forces AWS to replace a resource named before it is made, and vaults (secret names in the YAML, values set in the web UI's Vaults tab), and KMS signing and HMAC keys (declared in the YAML, connected per workload, removed in two applies) |
 | skill | `meroku:extend` | `/meroku:meroku`, the model; not typed | Checks meroku's default first, then picks one of `custom/terraform/`, the `custom/pre/` hook or the `custom/post/` hook, and writes the Terraform with a `README.md`; a meroku pull request only when every project would want the change |
@@ -64,14 +101,17 @@ loads by itself from the briefing.
 They hold for the whole session, and the briefing states them too.
 
 - **Investigate read-only.** Reading project files, `describe`/`list`/`get` AWS calls,
-  `terraform state list|show` and `terraform plan` without `-out` are always fine. Anything
+  `terraform state list|show`, `terraform plan` without `-out` and the reading meroku tools
+  are always fine. Anything
   else counts as a write. This covers every route to AWS, including MCP tools.
 - **No direct writes to AWS.** A change made in the console, the AWS CLI or an MCP tool is
   not in the YAML or the Terraform state, so the next meroku run reverts it or fails on the
   drift.
 - **Never edit `env/<env>/`.** meroku regenerates every file there from the YAML on each run.
 - **Ask before any write.** Changing a file, changing AWS or Terraform state, or rerunning
-  meroku waits for the user's yes.
+  meroku waits for the user's yes. With the meroku tools, your own request is that yes for
+  exactly what you asked for; anything that replaces, deletes or loses something is asked
+  again.
 - **Fix in the right place.** A meroku bug is fixed in the user's meroku checkout; an edge
   case no migration handles is worked through with the user, one agreed command at a time,
   with a written log; a configuration problem is fixed in the env YAML, then meroku is rerun.
