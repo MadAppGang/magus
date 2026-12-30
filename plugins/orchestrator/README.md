@@ -269,6 +269,10 @@ opened by another agent, a window slot moved into the window, a slot from a tmux
 to record its opener, and a pane you opened all count as foreign. A beside slot an earlier
 session of the same manager pane left behind still joins the layout.
 
+**Session panes.** A pane claudish opened to show a session joins the layout in the same way
+when claudish marked it with the manager's pane. One marked with another pane, or with no
+mark, is foreign.
+
 **Foreign panes.** A pane in the window or tab that the orchestrator did not open makes the
 layout refuse, and it moves nothing: the orchestrator never touches a pane of yours. The child
 still opens, taking half of the last family pane. Move the pane elsewhere or close it, and the
@@ -1007,8 +1011,9 @@ the workbook (for example `prod..main`), and says whether anything in it is unpr
 | `TMUX_PANE` | launcher, hooks, `orch-state`, `orch-config`, `child-pane` | The tmux pane to check first; set by tmux. It counts only when that pane hosts this process |
 | `HERDR_BIN_PATH` | launcher, hooks, `orch-config`, `child-pane`, band | The herdr binary, as an absolute path; looked for before `PATH` and `~/.local/bin/herdr` |
 | `HERDR_ENV`, `HERDR_PANE_ID` | launcher, hooks, `orch-state`, `orch-config`, `child-pane` | herdr detection, and the herdr pane to check first. It counts only when that pane hosts this process |
-| `HERDR_SOCKET_PATH` | `orch-config`, `child-pane`, hooks | Where terminal-slot records are found, and whether a herdr server can be there at all |
+| `HERDR_SOCKET_PATH` | `orch-config`, `child-pane`, hooks | Where terminal-slot and session-pane records are found, and whether a herdr server can be there at all |
 | `XDG_STATE_HOME` | `child-pane` | Where terminal-slot records are found. Default `~/.local/state` |
+| `CLAUDISH_PANE_ROOT` | `child-pane` | Where claudish's session-pane records are found under herdr. Default `/tmp/claudish-mux-<uid>` |
 | `CLAUDE_CODE_SESSION_ID` | launcher, `child-pane`, `orch-state`, `orch-config`, `grants`, hooks | The session a call belongs to, set by Claude Code; also used to find the herdr pane that carries it |
 | `PWD` | every script | The folder a script was called from, since `--cwd` makes the plugin's folder its own |
 | `CLAUDE_CONFIG_DIR` | `orch-state`, `board`, `grants`, hooks, band | Where Claude Code's session files are. Default `~/.claude` |

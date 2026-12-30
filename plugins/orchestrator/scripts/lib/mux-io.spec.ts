@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { managerSpace, type ManagerSpace, mutateSim, json } from "./child-process-testdata";
 import { collect, psTable, sandbox, script, spawnEval } from "./process-testdata";
@@ -150,6 +152,77 @@ test("[REQ-1004] tmux rename updates the owning window and leaves the other wind
   expect(io.rename("%99", "wrong")).toMatchObject({ ok: false });
   expect(io.rename("%8", "new title")).toEqual({ ok: true });
   expect([...labels]).toEqual([["@4", "new title"], ["@5", "other"]]);
+});
+
+for (const relation of ["matching", "wrong owner", "stale terminal", "invalid JSON", "wrong version", "missing version", "unmarked", "different root"] as const) {
+  test("[REQ-30] herdr recognizes only a current session mark in the configured root: " + relation, () => {
+    const root = mkdtempSync(join(tmpdir(), "qa-herdr-panes-"));
+    const priorRoot = process.env.CLAUDISH_PANE_ROOT;
+    const priorSocket = process.env.HERDR_SOCKET_PATH;
+    try {
+      const socket = join(root, "herdr.sock");
+      const key = createHash("sha256").update(socket).digest("hex").slice(0, 12);
+      process.env.HERDR_SOCKET_PATH = socket;
+      process.env.CLAUDISH_PANE_ROOT = join(root, "active");
+      const recordRoot = relation === "different root" ? join(root, "other") : process.env.CLAUDISH_PANE_ROOT;
+      const directory = join(recordRoot, "herdr-panes", key);
+      mkdirSync(directory, { recursive: true });
+      const state = simTab(["w1:p1", "w1:p2"]);
+      // The simulator's pane IDs and terminal IDs are a pair, just like a live tab.
+      const tree = state.tabs[0]!.tree;
+      function terminalFor(value: unknown): string | undefined {
+        if (!value || typeof value !== "object") return undefined;
+        if ("id" in value && value.id === "w1:p2" && "terminal" in value && typeof value.terminal === "string") return value.terminal;
+        return Object.values(value).map(terminalFor).find(terminal => terminal !== undefined);
+      }
+      const terminal = terminalFor(tree);
+      expect(terminal).toBeDefined();
+      if (relation !== "unmarked") writeFileSync(join(directory, "session.json"),
+        relation === "invalid JSON" ? "{" : JSON.stringify({
+          version: relation === "missing version" ? undefined : relation === "wrong version" ? 2 : 1,
+          pane_id: "w1:p2",
+          terminal_id: relation === "stale terminal" ? terminal + "-stale" : terminal,
+          owner_pane_id: relation === "wrong owner" ? "w1:p3" : "w1:p1",
+        }));
+      const result = paneIO("herdr", { herdr: simRunner(state) }).family("w1:p1");
+      if (!result.ok) throw new Error(result.error);
+      expect(result.slots).toEqual(new Set(relation === "matching" ? ["w1:p2"] : []));
+    } finally {
+      if (priorRoot === undefined) delete process.env.CLAUDISH_PANE_ROOT;
+      else process.env.CLAUDISH_PANE_ROOT = priorRoot;
+      if (priorSocket === undefined) delete process.env.HERDR_SOCKET_PATH;
+      else process.env.HERDR_SOCKET_PATH = priorSocket;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+
+test("[REQ-28] tmux family puts only the matching session mark in the slots", () => {
+  const main = "%1";
+  const owners: Record<string, string> = { "%1": "", "%2": main, "%3": "%99", "%4": "" };
+  const io = paneIO("tmux", { tmux: argv => {
+    const target = argv[argv.indexOf("-t") + 1] ?? main;
+    const format = argv[argv.indexOf("-F") + 1] ?? argv.at(-1) ?? "";
+    const render = (pane: string, index: number) => {
+      const fields: Record<string, string> = {
+        pane_id: pane, pane_index: String(index), pane_active: String(Number(pane === main)),
+        window_width: "120", window_height: "40", "@claudish_owner": owners[pane] ?? "",
+      };
+      return format.replace(/#\{([^}]+)\}/g, (_, field: string) => fields[field] ?? "");
+    };
+    switch (argv[0]) {
+      case "display":
+      case "display-message": return { ok: true, out: render(main, 0) };
+      case "list-panes": return { ok: true, out: Object.keys(owners).map(render).join("\n") };
+      case "show-options":
+      case "show-option": return { ok: true, out: owners[target] ?? "" };
+      default: return { ok: false, out: "unexpected tmux command" };
+    }
+  } });
+  const family = io.family(main);
+  if (!family.ok) throw new Error(family.error);
+  expect(family.slots).toEqual(new Set(["%2"]));
 });
 
 test("[REQ-1157] herdr family omits the board but keeps ordinary siblings in split order", () => {

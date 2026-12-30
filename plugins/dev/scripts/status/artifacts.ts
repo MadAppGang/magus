@@ -1,17 +1,11 @@
 /**
- * Files the session itself produced: the plan-mode plan, `/dev:dev` session artifacts, and
- * the last /dev:status report.
- *
- * Only directories the transcript shows THIS session writing to are read. CLAUDE.md is
- * explicit that another session's `ai-docs/sessions/` output is one model's opinion at one
- * moment and never authority; reading it to reconstruct context is exactly the misuse it
- * forbids.
+ * Files the session itself produced: the plan-mode plan and the last /dev:status report.
  */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { DevSessionFacts, PlanFileFacts, PriorReport } from "./types.ts";
+import type { PlanFileFacts, PriorReport } from "./types.ts";
 
-/** Where /dev:status writes its report. Under `ai-docs/sessions/`, so already git-ignored. */
+/** Where /dev:status writes its report, beside a `.gitignore` that keeps the folder out of git. */
 export const REPORT_DIR = "ai-docs/sessions/status";
 
 export function reportPath(cwd: string, sessionId: string): string {
@@ -41,43 +35,6 @@ export function planFileFacts(path: string): PlanFileFacts {
     title,
     checkboxes: done + open > 0 ? { done, open } : undefined,
   };
-}
-
-export function devSessionFacts(cwd: string, dirs: string[]): DevSessionFacts[] {
-  const out: DevSessionFacts[] = [];
-  for (const rel of dirs) {
-    const dir = join(cwd, rel);
-    if (!existsSync(dir)) continue;
-    const f: DevSessionFacts = { dir: rel, verdicts: [], hasReport: existsSync(join(dir, "report.md")) };
-    const meta = readSafe(join(dir, "session-meta.json"));
-    if (meta) {
-      try {
-        const j = JSON.parse(meta) as Record<string, unknown>;
-        if (typeof j.status === "string") f.status = j.status;
-        const c = j.checkpoint as Record<string, unknown> | undefined;
-        if (c && typeof c === "object")
-          f.checkpoint = {
-            lastCompletedPhase: typeof c.lastCompletedPhase === "string" ? c.lastCompletedPhase : null,
-            nextPhase: String(c.nextPhase ?? ""),
-            resumable: c.resumable === true,
-          };
-      } catch {
-        // malformed meta: the directory still counts as a session
-      }
-    }
-    const reviews = join(dir, "reviews");
-    if (existsSync(reviews))
-      for (const kind of readdirSync(reviews)) {
-        const text = readSafe(join(reviews, kind, "consolidated.md"));
-        const v = text?.match(/VERDICT:\s*([A-Z_]+)/)?.[1] ?? text?.match(/\b(PASS|FAIL|CONDITIONAL)\b/)?.[1];
-        if (v) f.verdicts.push(`${kind}: ${v}`);
-      }
-    const validation = readSafe(join(dir, "validation", "result.md"));
-    const vs = validation?.match(/status.*?:\s*(PASS|FAIL|PARTIAL)/i)?.[1];
-    if (vs) f.validation = vs.toUpperCase();
-    out.push(f);
-  }
-  return out;
 }
 
 export function priorReport(cwd: string, sessionId: string | undefined, maxChars = 2_500): PriorReport | undefined {

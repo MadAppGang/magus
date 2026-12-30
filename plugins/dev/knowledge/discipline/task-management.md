@@ -37,26 +37,29 @@ phase's required artifacts are its definition of done — see `${CLAUDE_PLUGIN_R
 | question | old answer | now |
 |---|---|---|
 | which phase am I in? | `TaskList` | the last `**Phase N — starting**` line you wrote |
-| is phase N done? | its task status | its artifacts exist and are non-trivial |
+| is phase N done? | its task status | its artifacts exist, are non-trivial, and its approval or result allows it |
 | what checks it? | `PreToolUse:TaskUpdate` | you, before you announce it complete; the `Stop` hook reports what you missed |
 
 ## The report
 
-`hooks/phase-completion-validator.ts --stop` runs when the turn ends. It resolves the
-session, and reports any phase that has **some but not all** of its artifacts — a
-phase begun and abandoned. It is advisory and never blocks the turn, so the artifact
-check before you announce a phase complete is yours:
+`hooks/phase-completion-validator.ts --stop` runs when the turn ends. In the session that
+owns the run, it reports any phase that has **some but not all** of its artifacts, or whose
+approval is not recorded, or whose review, test or validation result is neither a pass nor
+accepted. It is advisory and never blocks the turn, so the artifact check before you announce
+a phase complete is yours:
 
 ```
-INCOMPLETE PHASE: a /dev:dev phase was started and left without its artifacts.
-  - Multi-Model Planning (phase3): missing reviews/plan-review/consolidated.md
+INCOMPLETE PHASE: a phase of this session's /dev:dev run is started and not complete.
 Session: ai-docs/sessions/dev-feature-x
-Finish the artifacts, or write a skip-reason.md saying why the phase was abandoned.
+  - Multi-Model Planning (phase3): missing reviews/plan-review/consolidated.md
+Finish it, or record why it is left out:
+  bun "<plugin>/scripts/run-state.ts" skip <session path> <phase> "<reason>"
 (Advisory: shown once per session until the incomplete phases change. If the phase is still in progress, ignore it and end your turn.)
 ```
 
-A phase with **none** of its artifacts was never started and is not a finding. A phase
-with all of them is finished. Only a mix is a problem.
+A phase with **none** of its artifacts was never started and is not a finding. A phase with
+all of them is finished once its condition holds too: the table in
+`${CLAUDE_PLUGIN_ROOT}/knowledge/enforcement.md` names the condition of each phase.
 
 Its predecessor was a `PreToolUse` hook on `TaskUpdate`, which meant it could not fire at
 all once the tool disappeared — the command text kept promising enforcement that had
@@ -65,9 +68,14 @@ a gate that cannot fail is indistinguishable from no gate.
 
 ## Abandoning a phase on purpose
 
-Legitimate — skipping browser validation with no browser, for instance. Write
-`${SESSION_PATH}/phase{N}/skip-reason.md` saying why. The point is that the decision is
-recorded, not that every phase runs.
+Legitimate — skipping browser validation with no browser, for instance. Record it:
+
+```bash
+bun "${CLAUDE_PLUGIN_ROOT}/scripts/run-state.ts" skip "${SESSION_PATH}" phase7 "no browser here"
+```
+
+The point is that the decision is recorded, not that every phase runs. The phases and their
+files are in `${CLAUDE_PLUGIN_ROOT}/hooks/lib/dev-session-state.ts`.
 
 ## Parallel agents
 

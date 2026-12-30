@@ -22,7 +22,8 @@
  *   3  check: an entry is not approved
  *   4  approve: a text no longer has the digest that was given, an id is unknown, or the
  *      file changed while approve ran; nothing was written
- *   5  every verb: no repo at all, neither this folder nor one above it has a .git
+ *   5  every verb: no repo at all: neither this folder nor one above it has a .git or is
+ *      itself the folder of a repo. A repo that git refuses to read is exit 1.
  */
 import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -59,11 +60,18 @@ function git(...args: string[]): string | null {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
-/** Whether neither this folder nor one above it has a .git, not even a broken link. */
+/** Whether something is there, a broken link included. */
+function exists(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+}
+
+/** Whether neither this folder nor one above it has a .git or is a bare repo. */
 function noRepoAnywhere(): boolean {
   if (process.env.GIT_DIR !== undefined) return false;
   for (let at = process.cwd(); ; at = dirname(at)) {
-    if (lstatSync(join(at, ".git"), { throwIfNoEntry: false }) !== undefined) return false;
+    if (exists(join(at, ".git"))) return false;
+    // The three names by which git itself knows the folder of a repo.
+    if (["HEAD", "objects", "refs"].every((name) => exists(join(at, name)))) return false;
     if (dirname(at) === at) return true;
   }
 }
@@ -76,7 +84,7 @@ function commonDir(): string {
   // Git fails the same way for a repo it cannot read, and that is not "no repo".
   if (noRepoAnywhere()) throw new Stop(EXIT_NO_REPO, "this folder is in no git repo");
   const why = r.error?.message ?? r.stderr.trim().split("\n")[0];
-  throw new Stop(EXIT_FAILED, `a .git or GIT_DIR names a repo here, but git cannot read it: ${why || "it gave no reason"}`);
+  throw new Stop(EXIT_FAILED, `there is a repo here, but git cannot read it: ${why || "it gave no reason"}`);
 }
 
 function errnoOf(err: unknown): string | undefined {

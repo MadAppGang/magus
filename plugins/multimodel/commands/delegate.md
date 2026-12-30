@@ -80,7 +80,7 @@ text — see Step 1d.
 **Why step 2 skips `internal`.** Not because it cannot run: since `claudish >= 7.65.0` it
 can, and an explicit `/multimodel:delegate internal <task>` (step 1, MODEL_ARG) works and is
 meant to. The skip governs what an UNNAMED default should be. `defaultModels` is the `/team`
-panel roster, where `internal` means "seat the host model on the panel", and it is
+panel list, where `internal` means "seat the host model on the panel", and it is
 `defaultModels[0]` in an ordinary configuration — including this repository's own
 `.claude/multimodel-team.json`. Honouring it here would send a bare
 `/multimodel:delegate <task>` to the model the caller is already running, when the reason to
@@ -136,6 +136,8 @@ Call the claudish `create_session` MCP tool:
 - agent: EXPLICIT_AGENT from Step 1d (omit if no agent was parsed)
 - claude_flags: CLAUDE_FLAGS from Step 1d (omit if empty)
 
+Open it visibly: claudish:claudish-usage, "Visible sessions".
+
 Store the returned `session_id` as SESSION_ID.
 
 ## Phase 3: React to Session Events
@@ -157,8 +159,8 @@ sources report the session:
   carries `state`, `activity`, `idle_seconds`, `recent` (the turn's last steps), and on a
   failed or timed-out row `reason_detail`.
 
-Act on whichever reports first. A session waiting on a question is reported by the wake-up
-notice or a poll, never by the wait.
+Act on whichever reports first. A session waiting on a question or at a dialog is reported by
+the wake-up notice or a poll, never by the wait: read the row once after the start.
 
 **Before ending a turn with the session in flight, start the bounded wait** from the
 `claudish:claudish-usage` skill, "Waiting for a run to end", with a ceiling of
@@ -172,6 +174,7 @@ row below applies.
 | row present, `RUNNING` | Log: "Delegating to {MODEL}..." |
 | `activity` or `recent` changes | Optional log: "{MODEL}: {activity}", or the newest `recent` step's `tool` and `summary` |
 | `AWAITING_INPUT` or `AWAITING_PERMISSION`, or the wake-up notice says the session is waiting | **AskUserQuestion available** → forward the question (`get_output(SESSION_ID)` shows it) → `send_input(SESSION_ID, answer)` → resume waiting. **Unavailable** (`claude -p`) → `cancel_session(SESSION_ID)`, then report: `The delegated session asked a question and this session cannot answer it. Question: {question}. Re-run interactively, or restate the task so it needs no clarification.` Stop. |
+| `AWAITING_DIALOG` | The session waits at a Claude Code dialog, which is not a question from the model: handle it by claudish:claudish-usage, "Dialogs", then start the wait again |
 | `COMPLETED` / the wait fires → `get_output` status `completed` | Call `get_output(SESSION_ID, tail_lines=200)` → proceed to Phase 4 |
 | `FAILED`, `TIMEOUT` / the wait fires → `get_output` status `failed` or `timeout` | Call `get_diagnostics(SESSION_ID)` → report error (first 20 lines, plus the row's `reason_detail` when it is not null) → see Error Reporting below → stop |
 

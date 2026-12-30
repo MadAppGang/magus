@@ -1,8 +1,8 @@
 # `context.json` v2 — the normative schema
 
 This file is the **single definition** of the session context object that
-`dev:stack-detector` writes to `${SESSION_PATH}/context.json`. Every consumer links here;
-none restates the shape.
+`dev:stack-detector` writes to `${SESSION_PATH}/context.json`. `/dev:dev` has it written in
+Phase 0. Every consumer links here; none restates the shape.
 
 Machine-checkable form: `bun scripts/check-context-schema.ts --file <path>`.
 
@@ -11,7 +11,7 @@ Machine-checkable form: `bun scripts/check-context-schema.ts --file <path>`.
 Under v1 it was not. `context.json` was read by **no code** — verified by searching the whole
 repo for the filename and finding every reference in markdown, none in a `.ts`, `.js`, `.sh`
 or `.py` file. It was also absent from `PHASE_ARTIFACTS` in
-`plugins/dev/hooks/phase-completion-validator.ts`, so its absence, its emptiness and its
+`plugins/dev/hooks/lib/dev-session-state.ts`, so its absence, its emptiness and its
 shape were all unchecked at runtime.
 
 The result was a schema enforced by prose agreement between six markdown files, and it had
@@ -458,5 +458,6 @@ positive testdata stops covering the full enum — a self-test that cannot fail 
 evidence.
 
 At runtime the artifact itself is gated: `PHASE_ARTIFACTS.phase3` in
-`plugins/dev/hooks/phase-completion-validator.ts` requires `context.json` at a minimum size,
-so a Phase 3 that produced no context is caught where the pipeline actually runs.
+`plugins/dev/hooks/lib/dev-session-state.ts` requires `context.json` at a minimum size,
+so a run that reaches Phase 3 without a context is caught where the pipeline actually runs.
+The file is written in Phase 0, so on its own it does not mark Phase 3 as started.

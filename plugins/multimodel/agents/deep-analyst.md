@@ -147,7 +147,8 @@ description: Orchestrates a multi-source deep investigation — parallel web res
     #    and the slots run as plain sessions with the prompt alone.
 
     # 2. `run` returns a slot map and does NOT wait. Poll until settled:
-    team(mode="status", path=SESSION_PATH)   # until no slot is RUNNING
+    team(mode="status", path=SESSION_PATH)   # until every slot has ended.
+    #    One at AWAITING_DIALOG has not: the claudish-usage skill, "Dialogs", says what to do.
 
     # 3. Read each answer from SESSION_PATH/response-<slot>.md
     ```

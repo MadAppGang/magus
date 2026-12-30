@@ -378,6 +378,21 @@ export function parseSlotRegistry(registryText: string | null, layoutText: strin
   return slots;
 }
 
+/**
+ * The pane of one claudish session record, when it is this manager's: the
+ * record's own `pane_id` (a file's name proves nothing), with herdr witnessing
+ * the same terminal id and `owner_pane_id` naming `main`. Null for any other
+ * record; "unreadable" when the text does not parse, is not version 1 or lacks
+ * one of the three ids. Never throws.
+ */
+export function parseSessionPane(text: string, live: LivePanes, main: string): { pane: string } | null | "unreadable" {
+  const data = parseJson(text);
+  if (!isRecord(data) || data.version !== 1) return "unreadable";
+  const { pane_id: pane, terminal_id: terminal, owner_pane_id: owner } = data;
+  if (typeof pane !== "string" || typeof terminal !== "string" || typeof owner !== "string") return "unreadable";
+  return owner !== "" && owner === main && live.get(pane) === terminal ? { pane } : null;
+}
+
 /** Splits a tab's tree-ordered panes into the manager's family and the rest. */
 export function familyOf(
   tabPanes: readonly string[],

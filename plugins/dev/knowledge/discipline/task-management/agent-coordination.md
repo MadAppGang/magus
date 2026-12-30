@@ -81,6 +81,7 @@ When delegating to external models, use claudish MCP tools:
 **For single-model tasks:**
 ```
 create_session(model="<model ID from list_models>", task_type="debug",
+  effort="<its level in the `debugging` column>",   # claudish:claudish-usage, "Reasoning effort per model"
   prompt="Analyze the React component rendering performance issue in Dashboard.tsx.
 
   Context:
@@ -98,12 +99,14 @@ create_session(model="<model ID from list_models>", task_type="debug",
 team(mode="run", path=SESSION_DIR,
   task_type="code-review",   # names the kind of work in one short word
   models=["internal", "<model A>", "<model B>"],   # IDs from list_models, never from memory
+  efforts=<per model, from the `code_review` column — claudish:claudish-usage, "Reasoning effort per model">,
   input_file=`${SESSION_DIR}/input.md`,
   require_pattern=<regex for the shape PROMPT mandates>)
 ```
 
 **That call starts the panel and returns a slot map; it does not return answers.** Poll
-`team(mode="status", path=SESSION_DIR)` until no slot is `RUNNING`, then read each answer
+`team(mode="status", path=SESSION_DIR)` until every slot has ended, by
+`${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md` step 4, then read each answer
 from `response-<slot>.md`. There is no `timeout` parameter any more — passing one is
 silently ignored. Full procedure: `claudish:claudish-usage` → "The three-step lifecycle".
 Requires claudish >= 8.0.0.
@@ -286,6 +289,7 @@ Success Criteria:
 **Example:**
 ```
 session = create_session(model="<fast coding model from list_models>", task_type="implement",
+  effort="<its level in the `implementation` column>",
   prompt="Refactor 10 components for React 19...")
 result = get_output(session.session_id)   # after the completed notification
 
@@ -350,7 +354,7 @@ Constraints:
 
 ```go
 // ✓ CORRECT: Fast refactoring with an external model
-// create_session(model="<fast coding model from list_models>", task_type="implement", prompt=...)
+// create_session(model="<fast coding model from list_models>", task_type="implement", effort="<its level in the `implementation` column>", prompt=...)
 
 Refactor 15 handler functions in handlers/ to use consistent error handling pattern.
 

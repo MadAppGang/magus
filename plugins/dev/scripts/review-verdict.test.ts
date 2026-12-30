@@ -14,9 +14,9 @@ const votes = [
   ["STRONG 2-1-0", 2, 1, 0, 0, false, true],
   ["STRONG 3-1-0", 3, 1, 0, 0, false, true],
   ["DIVERGENT 1-1-0", 1, 1, 0, 0, false, true],
-  ["REJECT 0-1-0", 0, 1, 0, 0, false, true],
+  ["REJECT 0-1-0", 0, 1, 0, 0, false, false],
   ["STRONG with one severe reviewer", 3, 0, 0, 1, false, true],
-  ["CONDITIONAL internal with one HIGH", 0, 0, 1, 1, false, true],
+  ["CONDITIONAL internal with one HIGH", 0, 0, 1, 1, false, false],
   ["REJECT 1-2-0", 1, 2, 0, 0, false, false],
   ["STRONG with no severe reviewer", 3, 0, 0, 0, false, false],
   ["DIVERGENT abstention without HIGH", 0, 0, 1, 0, false, false],
@@ -36,7 +36,7 @@ for (const phase of ["Phase A root cause", "Phase B patch"]) {
   }
 }
 
-test("[REQ-1508] single CLI emits true for one rejecting vote and false with --unanimous", () =>
+test("[REQ-1508] single CLI emits true for one dissent among three and false with --unanimous", () =>
   inScratch((root) => {
     const cwd = scratchGit(root);
     initGit(cwd);
@@ -47,6 +47,22 @@ test("[REQ-1508] single CLI emits true for one rejecting vote and false with --u
       expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(result.stdout)).toEqual({ single: !unanimous });
     }
+  }), programTestLimit);
+
+test.each([
+  ["no completed reviews", 0, 0, 0, 0, false],
+  ["one rejection", 0, 1, 0, 1, false],
+  ["one approval with a severe finding", 1, 0, 0, 1, false],
+  ["one abstention with a severe finding", 0, 0, 1, 1, false],
+  ["one rejection and one abstention", 0, 1, 1, 1, true],
+] as const)("REQ-817-7: single CLI classifies %s", (_label, approve, reject, abstain, severeFrom, single) =>
+  inScratch((cwd) => {
+    const result = runBun(cli, cwd, { args: [
+      "single", "--approve", String(approve), "--reject", String(reject),
+      "--abstain", String(abstain), "--severe-from", String(severeFrom),
+    ] });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ single });
   }), programTestLimit);
 
 const original = "# Consolidated\n\nReviewer A: keep this text.\nCRITICAL: 1\nHIGH: 0\n\nVERDICT: FAIL";

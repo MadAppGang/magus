@@ -18,7 +18,17 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { devSessionFacts, planFileFacts, priorReport } from "./artifacts.ts";
+import {
+  callerFor,
+  listRuns,
+  liveProbe,
+  ownership,
+  readRun,
+  type Ownership,
+  type Probe,
+  sittingIsDue,
+} from "../../hooks/lib/dev-session-state.ts";
+import { planFileFacts, priorReport } from "./artifacts.ts";
 import { evaluateGate } from "./gate.ts";
 import { collectPr } from "./gh.ts";
 import { collectGit, defaultRunner } from "./git.ts";
@@ -26,7 +36,7 @@ import { nothingToReport, renderHead } from "./render.ts";
 import { claudeConfigDir, isPidAlive, liveSessionsIn, resolveSession } from "./sessions.ts";
 import { readTasks } from "./tasks.ts";
 import { emptyFacts, parseTranscript } from "./transcript.ts";
-import type { Bundle, Runner } from "./types.ts";
+import type { Bundle, OpenRun, Runner } from "./types.ts";
 
 export interface CollectOptions {
   cwd: string;
@@ -41,6 +51,33 @@ export interface CollectOptions {
   env?: NodeJS.ProcessEnv;
   configDir?: string;
   run?: Runner;
+}
+
+const OWNER_TEXT: Record<Ownership, OpenRun["owner"]> = {
+  mine: "this session",
+  "other-live": "another running session",
+  dead: "no live session",
+  none: "not recorded",
+  unverified: "could not be checked",
+};
+
+function ago(ms: number): string {
+  const minutes = Math.max(0, Math.round(ms / 60_000));
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} days ago`;
+}
+
+function openRuns(probe: Probe, sessionId: string | undefined, pid: number | null, env: NodeJS.ProcessEnv): OpenRun[] {
+  const open = listRuns(probe).filter((run) => !run.finished);
+  if (open.length === 0) return [];
+  const caller = callerFor(sessionId ?? "", pid, probe, env);
+  return open.map((run) => ({
+    id: run.id,
+    next: run.next ?? (sittingIsDue(run) ? "security sitting" : "none"),
+    lastChange: ago(probe.now() - run.lastChange),
+    owner: run.meta === "ok" ? OWNER_TEXT[ownership(run, caller, probe)] : "unreadable session-meta.json",
+  }));
 }
 
 export function collect(opts: CollectOptions): Bundle {
@@ -78,8 +115,8 @@ export function collect(opts: CollectOptions): Bundle {
   // pid's live-session record carries our session id (or is our own process).
   let lockHeldByOther = false;
   const lockPid = git.worktree.lockPid;
+  const selfPid = Number(env.CLAUDE_PID ?? process.ppid);
   if (lockPid) {
-    const selfPid = Number(env.CLAUDE_PID ?? process.ppid);
     let lockSession: string | undefined;
     try {
       const p = join(configDir, "sessions", `${lockPid}.json`);
@@ -90,6 +127,10 @@ export function collect(opts: CollectOptions): Bundle {
     const isSelf = lockPid === selfPid || (!!lockSession && lockSession === sessionId);
     lockHeldByOther = !isSelf && isPidAlive(lockPid);
   }
+
+  const probe = liveProbe(cwd);
+  // A session named by the caller need not be the one this process runs in.
+  const open = openRuns(probe, sessionId, opts.sessionId ? null : selfPid, env);
 
   const bundle: Bundle = {
     generatedAt: new Date().toISOString(),
@@ -102,7 +143,11 @@ export function collect(opts: CollectOptions): Bundle {
     otherSessions,
     tasks: readTasks(sessionId, configDir),
     planFile: transcript.planFile ? planFileFacts(transcript.planFile) : undefined,
-    devSessions: devSessionFacts(cwd, transcript.sessionDirs),
+    devSessions: transcript.sessionDirs
+      .map((dir) => join(cwd, dir))
+      .filter((dir) => existsSync(dir))
+      .map((dir) => readRun(dir, probe)),
+    openRuns: open.length > 0 ? open : undefined,
     priorReport: priorReport(cwd, sessionId),
     gate: evaluateGate({ git, pr, otherSessions, lockHeldByOther }),
     errors,

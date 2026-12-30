@@ -50,8 +50,7 @@ skills: dev:aggregate-reviews
   <workflow>
     Follow the `aggregate-reviews` skill, preloaded above, for everything algorithmic:
     input classification, the N = 1 passthrough, merging, consensus levels, verdict
-    computation, vote-shaped reviews, the research synthesis phases, and both file
-    layouts.
+    computation, the research synthesis phases, and both file layouts.
   </workflow>
 
   <output_contract>

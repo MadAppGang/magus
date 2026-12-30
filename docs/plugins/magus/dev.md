@@ -7,7 +7,7 @@ Universal development assistant. Detects the project stack and routes work to sp
 
 | | |
 |---|---|
-| Version | `9.10.0` |
+| Version | `9.11.0` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 17 |
 | Subagents | 12 |
@@ -151,12 +151,12 @@ Step-by-step, one guide per job:
 | `/dev:design-system` | Validate a project against the design-system guardrails — token-only styling, one component library, variants over call-site restyling. |
 | `/dev:dev` | Builds a feature through an 8-phase workflow, delegating each phase to a specialist agent. Depth picks how many phases run, automation how often it stops to ask. |
 | `/dev:doc` | Documentation command - generate, analyze, fix, or validate docs. Use for README, API docs, tutorials, changelogs. |
-| `/dev:fix` | Fixes a bug test-first — reproduce, localize, plan, patch, validate. Two multimodel gates, one on the root-cause hypothesis before any code and one on the finished patch. |
+| `/dev:fix` | Fixes a bug test-first — reproduce, localize, plan, patch, validate. Two multi-model reviews, one on the root-cause hypothesis before any code and one on the finished patch. |
 | `/dev:help` | Show dev plugin help, detected stack, and available commands |
 | `/dev:interview` | Comprehensive specification interview with intelligent requirements elicitation |
 | `/dev:investigate` | Read-only code investigation — architecture traces, implementation analysis, bug origin tracking with specialist agents |
 | `/dev:learn` | Analyze session for learnable patterns, apply pending learnings (--apply), or prune stale preferences (--prune) |
-| `/dev:qa` | Writes behaviour tests from a spec and a public contract with a writer that never sees the implementation — the top-tier model of the first non-Claude family that answers via claudish (GPT,… |
+| `/dev:qa` | Writes behaviour tests from a spec and a public contract with a writer that never sees the implementation — the top-tier model of the first non-Claude family that can write (GPT, then Gemini… |
 | `/dev:release` | Releases the current project through a phased pipeline — preflight gates, version+changelog PR, merge, tag, publish, verify against the public registry. |
 | `/dev:research` | Multi-source research with convergence-based finalization and parallel exploration |
 | `/dev:setup` | Set up project CLAUDE.md with task routing table and agent delegation rules |
@@ -211,7 +211,7 @@ Dispatched with the Agent tool, each in its own context window.
 | ○ | `dev:db-branching` | Branches Neon, Turso, or Supabase per git worktree for isolated schema work. Use when a worktree changes the schema, or on mention of Neon, Turso, Prisma. |
 | ○ | `dev:frontend-implement` | Rewrites generic-looking UI into a deliberate design via theme tokens and library variants, never call-site values. Use when applying design-review fixes, or when a UI looks AI-generated. |
 | ○ | `dev:plugin-sdk-patterns` | Builds Claude Code plugins that load — manifest location, what registers, the frontmatter each component reads, hooks, MCP servers, verification. |
-| ○ | `dev:team-gate` | Runs a multi-model review gate to a verdict: start the claudish team panel with input_file only, poll until settled, read every ballot, apply the minimum ballot count, log every skip. |
+| ○ | `dev:team-gate` — [4 more docs](./dev-team-gate.md) | Runs a multi-model review gate to a verdict: start the claudish team panel with input_file only, poll until settled, read every ballot, apply the minimum ballot count, log every skip. |
 | ▸ | `dev:brainstorming` | Explores solution approaches in parallel across models through claudish, then has an external panel review the chosen plan. |
 
 ## Hooks

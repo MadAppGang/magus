@@ -36,48 +36,56 @@ Design system behaves differently from the other five: it hands off to the
 `/dev:design-system` command instead of dispatching a reviewer, because it is
 script-driven measurement rather than a subjective read.
 
-## Step 3. Add external reviewers with `--models`
+## Step 3. Choose the reviewers, or don't
 
 For the scopes that reach `dev:reviewer` — code, security, plugin, and UI without the
-designer plugin — you can name external models:
+designer plugin — several models review. One is the internal reviewer, which always runs, in a
+session of its own. Two more come from two other model families. To choose them yourself, name
+them:
 
 ```
 /dev:audit --models grok,gemini the new payment handler
 ```
 
-The internal reviewer always runs. Externals are additive: each named model runs the
-same review brief through claudish, and `dev:aggregator` merges every review —
-internal and external — into one consolidated report, with a consensus level
-(unanimous, strong, majority, divergent) on every finding and a verdict computed
-from the merged counts.
+Ask for "only the internal reviewer" and no other model runs. Otherwise every model gets
+the same review brief, and `dev:aggregator` merges every review — internal and external —
+into one consolidated report, with a consensus level (unanimous, strong, majority,
+divergent) on every finding and a verdict computed from the merged counts.
 
-Two things to know:
+Four things to know:
 
 - Model names are resolved against claudish's live catalog. A version that is not
-  in the catalog is reported, with the live alternatives; it is never quietly
-  swapped for a lower one.
-- If claudish is not installed, the command says so once and runs the internal
-  reviewer alone. Nothing waits on an external that cannot start.
+  in the catalog is reported, with what the catalog offers. It is never quietly
+  swapped for a lower one, and it is listed as a failed reviewer.
+- A reviewer that crashes or times out is listed as FAILED and never counts as a pass.
+  At least one outside model has to answer, or half of the ones you named. With fewer
+  than that there is no verdict, and the command stops and asks you.
+- Without claudish, the reviews run in terminal panes through the `terminal` plugin, using
+  the `codex` and `agy` command-line tools you have installed. With neither, the command
+  says that no review ran and names what to install.
+- When the code is someone else's branch, the command asks first, because the code goes to
+  every model that reviews it. You can run it, use the internal reviewer alone, or skip it.
 
 ## Step 4. Read one report, whatever the scope
 
 Every scope except design system ends the same way, whichever specialist it
-reached. The specialist writes its review into a run directory under
-`ai-docs/sessions/`, and `dev:aggregator` writes the one file the command relays
-to you: the findings, then a closing `VERDICT:` line. That is the shape on every
-route — code, security, plugin, UI with or without the designer plugin, and
-documentation — so you never need to know which agent did the reading. The
-individual reviews stay beside the report as the evidence behind it.
+reached. The reviews go into a run directory under `ai-docs/sessions/`, and the
+command relays one file to you: the findings, then a closing `VERDICT:` line. For the
+scopes that reach `dev:reviewer`, a list of every reviewer with its own verdict comes
+right before that line. That is the shape on every route — code, security, plugin, UI
+with or without the designer plugin, and documentation — so you never need to know
+which agent did the reading. The individual reviews stay beside the report as the
+evidence behind it.
 
-With exactly one review, the aggregator passes it through unchanged and appends
-the verdict line. No consensus levels, because there is nothing to agree or
-disagree with. That is always the case for the UI-with-designer and documentation
-scopes, which take no `--models`, and for any other scope run without it.
+With exactly one review, the report is that review unchanged, plus the closing lines.
+No consensus levels, because there is nothing to agree or disagree with. That is
+always the case for the UI-with-designer and documentation scopes, which take no
+`--models`, and for any other scope when only the internal reviewer runs.
 
 The verdict is in the specialist's own vocabulary. A design review or a
 documentation review is judged on its own reviewer's scale, not the code
-reviewer's; the aggregator computes the word from the review's own measure and
-never substitutes one scale for another.
+reviewer's; the word comes from the review's own measure, and one scale is never
+substituted for another.
 
 A design review's verdict is its measured severity — PASS, WARN, FAIL or CRITICAL —
 and the vision model's opinion sits beside it without replacing it. When nothing could
@@ -95,7 +103,7 @@ interchangeable.
 
 | You want | Use | Why |
 |---|---|---|
-| A scoped review of specific code, routed to a specialist | `/dev:audit` | One reviewer, one scope, structured findings |
+| A scoped review of specific code, routed to a specialist | `/dev:audit` | One scope, one report, structured findings |
 | A whole-codebase health assessment | `code-search:deep-analysis` | Seven dimensions, centrality-driven, finds what you did not know to ask about |
 | Independent opinions on one question | `/multimodel:team` | Several models answer separately under a task type; a review runs as `judge`, a blind vote where disagreement is the signal |
 | Review of a pull request diff | the built-in `/code-review` | `/dev:audit` deliberately leaves PR diff review to the host |

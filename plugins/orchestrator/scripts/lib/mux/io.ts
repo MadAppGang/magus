@@ -7,11 +7,11 @@
 // Every failure is a return value; nothing here throws on a failed call.
 
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { type Multiplexer, ancestry, parseProcessInfo, parsePsTable, resolveHerdrBin } from "../../../hooks/lib/mux-core.ts";
-import { type SendKey, alternationRegex, parseAgentInfo, parseSlotRegistry, shellInForeground } from "../child-pane-core.ts";
+import { type SendKey, alternationRegex, parseAgentInfo, parseSessionPane, parseSlotRegistry, shellInForeground } from "../child-pane-core.ts";
 import { EVIDENCE_CHARS, headCountAboveInput, inputBoxClipped, inputBoxEmpty, inputIsPartOf } from "../deliver-core.ts";
 import { type HerdrResult, type HerdrRunner, type LayoutCommand, type LayoutOutcome, HERDR_TIMEOUT_MS, applyLayout, failureDetail, herdrRunner, readLivePanes, readTabLayout, spawnEnv } from "../herdr-cli.ts";
 import { type LivePanes, roundRatio } from "../pane-layout.ts";
@@ -57,7 +57,7 @@ export type Family =
       ok: true;
       /** The window's or tab's panes: tmux pane-index order; herdr split-tree order. */
       order: string[];
-      /** Terminal-plugin slots opened for an agent in this window or tab. */
+      /** Terminal-plugin slots and claudish session panes opened for `main`. */
       slots: Set<string>;
       /** herdr's tab id; null under tmux. */
       tab: string | null;
@@ -154,8 +154,9 @@ export interface PaneIODeps {
   live?: (pid: number, procStart: string | null) => boolean;
   /**
    * Read for the terminal plugin's herdr slot records (HERDR_SOCKET_PATH,
-   * XDG_STATE_HOME) and the sessions directory; when given, the default tmux and
-   * herdr runners also run with it.
+   * XDG_STATE_HOME), claudish's herdr pane records (HERDR_SOCKET_PATH,
+   * CLAUDISH_PANE_ROOT) and the sessions directory; when given, the default tmux
+   * and herdr runners also run with it.
    */
   env?: Readonly<Record<string, string | undefined>>;
   home?: string;
@@ -271,6 +272,15 @@ function herdrResult(r: HerdrResult, what: string): Result {
   return { ok: false, gone: r.errorCode === "pane_not_found", error: `herdr ${what}: ${failureDetail(r)}` };
 }
 
+/** A file's text; null when it does not exist, and "" when it cannot be read: "" never parses, so the file is reported as unreadable rather than as absent. */
+function readOrBlank(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : "";
+  }
+}
+
 /** The terminal-plugin slots opened for this manager, from tmux-mcp's herdr records. Read only: tmux-mcp replaces them by rename. */
 function herdrSlots(env: Readonly<Record<string, string | undefined>>, home: string, live: LivePanes, main: string): { slots: Set<string>; note: string | null } {
   const socket = env.HERDR_SOCKET_PATH;
@@ -278,17 +288,34 @@ function herdrSlots(env: Readonly<Record<string, string | undefined>>, home: str
   const root = join(env.XDG_STATE_HOME || join(home, ".local", "state"), "tmux-mcp", "herdr");
   const hash = createHash("sha256").update(socket).digest("hex");
   const registry = join(root, `${hash}.json`);
-  const readOrBlank = (path: string): string | null => {
-    try {
-      return readFileSync(path, "utf8");
-    } catch (err) {
-      // An unreadable file never parses, so it is reported as unreadable rather than as absent.
-      return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : "";
-    }
-  };
   const slots = parseSlotRegistry(readOrBlank(registry), readOrBlank(join(root, `${hash}.layout.json`)), live, main);
   if (slots === "unreadable") return { slots: new Set(), note: `terminal slot records at ${registry} could not be read; slots count as foreign` };
   return { slots: slots ?? new Set(), note: null };
+}
+
+/** The session panes claudish opened for this manager, from its records for this herdr server: one file per pane. Read only; no directory means no such pane. */
+function herdrSessionPanes(env: Readonly<Record<string, string | undefined>>, live: LivePanes, main: string): { panes: string[]; notes: string[] } {
+  const socket = env.HERDR_SOCKET_PATH;
+  if (!socket) return { panes: [], notes: [] };
+  const server = createHash("sha256").update(socket).digest("hex").slice(0, 12);
+  const dir = join(env.CLAUDISH_PANE_ROOT || `/tmp/claudish-mux-${process.getuid?.()}`, "herdr-panes", server);
+  let names: string[];
+  try {
+    names = readdirSync(dir).filter((name) => name.endsWith(".json"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { panes: [], notes: [] };
+    return { panes: [], notes: [`claudish pane records at ${dir} could not be read; session panes count as foreign`] };
+  }
+  const panes: string[] = [];
+  const notes: string[] = [];
+  for (const name of names.sort()) {
+    const text = readOrBlank(join(dir, name));
+    if (text === null) continue;
+    const record = parseSessionPane(text, live, main);
+    if (record === "unreadable") notes.push(`claudish pane record ${join(dir, name)} could not be read; its pane counts as foreign`);
+    else if (record !== null) panes.push(record.pane);
+  }
+  return { panes, notes };
 }
 
 function herdrIO(run: HerdrRunner, env: Readonly<Record<string, string | undefined>>, home: string): PaneIO {
@@ -429,15 +456,17 @@ function herdrIO(run: HerdrRunner, env: Readonly<Record<string, string | undefin
         live = listed.live;
       }
       const { slots, note } = herdrSlots(env, home, live, main);
+      const sessions = herdrSessionPanes(env, live, main);
+      const notes = [...(note === null ? [] : [note]), ...sessions.notes];
       const { view } = tab;
       return {
         ok: true,
         order: without(view.panes.map((pane) => pane.id), ignore),
-        slots: new Set(without(slots, ignore)),
+        slots: new Set(without([...slots, ...sessions.panes], ignore)),
         tab: view.tabId,
         size: view.area === null ? null : { columns: view.area.width, rows: view.area.height },
         active: view.focused,
-        slotsNote: note,
+        slotsNote: notes.length === 0 ? null : notes.join("; "),
       };
     },
     split: (target, opts) => {
@@ -670,17 +699,18 @@ function tmuxIO(
   };
 
   const family = (main: string, ignore?: ReadonlySet<string>): Family => {
-    const listed = tmux(["list-panes", "-t", main, "-F", "#{pane_id}\t#{pane_index}\t#{pane_active}\t#{@mcp_pane}\t#{@mcp_owner}\t#{@mcp_slot}\t#{@mcp_agent}"]);
+    const listed = tmux(["list-panes", "-t", main, "-F", "#{pane_id}\t#{pane_index}\t#{pane_active}\t#{@mcp_pane}\t#{@mcp_owner}\t#{@mcp_slot}\t#{@mcp_agent}\t#{@claudish_owner}"]);
     if (!listed.ok) return { ok: false, error: `tmux list-panes: ${listed.out || "failed"}` };
     const rows = listed.out
       .split("\n")
       .filter((line) => line !== "")
       .map((line) => {
-        const [id = "", index = "", active = "", mcpPane = "", owner = "", slot = "", agent = ""] = line.split("\t");
+        const [id = "", index = "", active = "", mcpPane = "", owner = "", slot = "", agent = "", sessionOwner = ""] = line.split("\t");
         // A slot joins the manager's layout only when tmux-mcp stamped it with the manager's
         // own pane. Another agent's slot, a window slot moved into this window (window slots
         // carry no stamp) and an unstamped slot from an older tmux-mcp are all foreign.
-        const member = mcpPane === id && owner === "agent" && slot !== "" && agent === main;
+        // A session pane claudish opened joins it when its mark names that same pane.
+        const member = (mcpPane === id && owner === "agent" && slot !== "" && agent === main) || (sessionOwner !== "" && sessionOwner === main);
         return { id, index: Number(index), active: active === "1", slot: member };
       })
       .sort((a, b) => a.index - b.index);

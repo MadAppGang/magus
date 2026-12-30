@@ -12,6 +12,10 @@ Say, in one line: **Phase 4 — starting.**
 ### Step 4.2: Read architecture
 Read implementation phases from ${SESSION_PATH}/architecture.md
 
+Quick has no architecture.md and no context.json: there is one implementation phase, its
+input is the user's request and what Step 0.6 found, and the commands are the ones Step 0.5
+detected. The request stands in full in ${SESSION_PATH}/request.md. Leave the skill and loadout blocks out of its prompt.
+
 ### Step 4.3: Read detected stack
 Read `repo.detected_stack` from ${SESSION_PATH}/context.json. The commands that check the
 work live under `commands.*` in the same document — schema at
@@ -23,6 +27,9 @@ If outer_iteration > 1:
   Focus implementation on fixing identified issues
 
 ### Step 4.5: Implement all phases
+
+REPO is the run's checkout (`<checkout>` in dev.md): both prompts below, and the fix prompts,
+name it, with SESSION_PATH as an absolute path. Quality checks run there.
 
 For each implementation phase in architecture:
 
@@ -40,9 +47,22 @@ b. If independent phases:
 
    Agent: dev:developer
      Prompt: "SESSION_PATH: ${SESSION_PATH}
+              REPO: ${REPO} — the checkout of this run: cd there before you write code or run
+              a command
 
+              {if ${SESSION_PATH}/architecture.md exists}
               Read architecture: ${SESSION_PATH}/architecture.md
+              {end}
+              {if ${SESSION_PATH}/context.json exists}
               Read context: ${SESSION_PATH}/context.json
+              {end}
+              {if ${SESSION_PATH}/codebase-context.md exists}
+              CODEBASE: ${SESSION_PATH}/codebase-context.md — the relevant files, the patterns to reuse, the callers affected
+              {end}
+              {if depth is quick}
+              TASK: {the user's request, verbatim, from request.md}
+              CODEBASE: {what Step 0.6 found, with file:line}
+              {end}
 
               **DISCOVERED PROJECT SKILLS** (read first - project patterns):
               {for each skill in context.discovered_skills — every project-local skill the detector found; there is no relevance flag}
@@ -82,9 +102,22 @@ b. If independent phases:
    ---
    Agent: dev:frontend-developer
      Prompt: "SESSION_PATH: ${SESSION_PATH}
+              REPO: ${REPO} — the checkout of this run: cd there before you write code or run
+              a command
 
+              {if ${SESSION_PATH}/architecture.md exists}
               Read architecture: ${SESSION_PATH}/architecture.md
+              {end}
+              {if ${SESSION_PATH}/context.json exists}
               Read context: ${SESSION_PATH}/context.json
+              {end}
+              {if ${SESSION_PATH}/codebase-context.md exists}
+              CODEBASE: ${SESSION_PATH}/codebase-context.md — the relevant files, the patterns to reuse, the callers affected
+              {end}
+              {if depth is quick}
+              TASK: {the user's request, verbatim, from request.md}
+              CODEBASE: {what Step 0.6 found, with file:line}
+              {end}
 
               **DISCOVERED PROJECT SKILLS** (read first - project patterns):
               {for each skill in context.discovered_skills — every project-local skill the detector found; there is no relevance flag}
@@ -136,7 +169,10 @@ d. After each phase:
      failed quality check.
    - If failed: Delegate fix (max 2 attempts). The fix prompt says: "Create or edit no
      test files in this phase, even where requirements.md or architecture.md asks for
-     tests — Phase 6 writes them blind. Run the existing tests only."
+     tests — Phase 6 writes them blind. Run the existing tests only. An existing test that
+     fails because the spec now requires other behaviour is not fixed: record it under
+     "## Expected test failures" in implementation-log.md, with the test, the requirement
+     and the observed failure."
    - If still failing: Escalate to user
 
 ### Step 4.6: Track implementation progress
@@ -155,10 +191,15 @@ Track all progress in ${SESSION_PATH}/implementation-log.md:
 - `## Expected test failures` — one entry per existing test the spec intentionally breaks:
   the test, the requirement, and the observed failure. Phase 6 updates those tests.
 
+At Quick depth, when the developer has finished the whole request and the quality checks passed,
+append its report and then the line `Implementation finished` to that file. A resumed run decides
+by this line alone whether anything is left to build. The log without it was cut off in the middle.
+
 ### Step 4.7: Announce the phase complete
 Say, in one line: **Phase 4 — complete**, naming the artifacts you wrote.
-Do this only once those files exist; the Stop hook verifies them and will block
-the turn if they do not.
+Do this only once those files exist. The Stop hook checks for them and reports a
+phase started and left half done — it does not block the turn, so a missing artifact
+is yours to notice and produce; nothing will hold you to it.
 
 ## Quality Gate
 All stacks implemented, quality checks pass

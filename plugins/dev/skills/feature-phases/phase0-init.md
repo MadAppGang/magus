@@ -20,6 +20,11 @@ SESSION_PATH="ai-docs/sessions/${SESSION_ID}"
 mkdir -p "${SESSION_PATH}/reviews/plan-review" "${SESSION_PATH}/reviews/code-review" "${SESSION_PATH}/tests" "${SESSION_PATH}/validation"
 ```
 
+Then write the user's request to `${SESSION_PATH}/request.md`, in full and word for word, with a
+quoted heredoc (`<<'REQUEST_END'`), so that the shell changes nothing in it. Do it before Step
+0.4: a run can be resumed as soon as session-meta.json exists, and by then the request must be on
+disk. `<request_record>` in dev.md says what is added to this file later.
+
 ### Step 0.4: Write initial session-meta.json
 
 `repoPath` and `baselineCommit` are what Phase 5 reviews against. `repoPath` is
@@ -32,6 +37,11 @@ REPO_PATH=$(git rev-parse --show-toplevel)
 BASELINE_COMMIT=$(git rev-parse HEAD)
 ```
 
+When either command fails, "With no git repo" in step 2 of
+`${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/code-review.md` says whether there really is no repo. If
+there is none, go on: `repoPath` is the absolute path of the folder that holds the work and
+`baselineCommit` is `null`.
+
 ```json
 {
   "sessionId": "{SESSION_ID}",
@@ -41,12 +51,7 @@ BASELINE_COMMIT=$(git rev-parse HEAD)
   "automation": "{interactive|guided|autonomous}",
   "repoPath": "{REPO_PATH}",
   "baselineCommit": "{BASELINE_COMMIT}",
-  "status": "in_progress",
-  "checkpoint": {
-    "lastCompletedPhase": "phase0",
-    "nextPhase": "phase1",
-    "resumable": true
-  }
+  "status": "in_progress"
 }
 ```
 
@@ -54,17 +59,78 @@ BASELINE_COMMIT=$(git rev-parse HEAD)
 compacted context (`<resume_protocol>` in dev.md) restores them from here instead of
 asking again.
 
-If the tree is already dirty at this point, say so in one line. The baseline cannot
-tell pre-session changes from session changes, so Phase 5 will review both.
+Then record this session as the run's owner, so that a later session is offered this run
+only when it may take it:
 
-### Step 0.5: Check Claudish availability
+```bash
+bun "${CLAUDE_PLUGIN_ROOT}/scripts/run-state.ts" own "${SESSION_PATH}" --pid $PPID
+```
 
-claudish is present when the `mcp__plugin_claudish_claudish__team` tool is registered in
-this session — the tool, never the binary on PATH: inside a claudish child the binary is
-there and `team` is not. Nothing is run here; Step 1f and each gate's route
-(`${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/cli-sessions.md`, §1) read the same test.
+If the tree is already dirty at this point, say so in one line. The snapshot at the end of
+Step 0.7 keeps those changes out of what Phase 5 reviews.
 
-### Step 0.6: Worktree option
+### Step 0.5: Detect the stack
+
+Quick: read the config files yourself (`package.json`, `go.mod`, `Cargo.toml`,
+`pyproject.toml` and the like) and note the stack and the commands that check the work.
+
+Standard and Full: dispatch `dev:stack-detector` in the foreground and wait for it:
+
+```
+SESSION_PATH: ${SESSION_PATH}
+TASK: {the user's request, verbatim}
+```
+
+It writes `${SESSION_PATH}/context.json`. Phase 3 reads that file and does not detect again.
+
+### Step 0.6: Investigate the codebase
+
+Do this before any question except the depth and automation widgets. A question the code
+answers is not asked.
+
+**Quick:** no agent, and write no report. Search first for the names in the task: the hits show
+the callers without opening them. Then open at most 4 source files, however small the project
+is; tests and READMEs count, the config files of Step 0.5 do not. Choose the file to change
+first, then code to reuse or a pattern to follow, then a caller whose use its hit does not make
+clear. Never print the project in a loop, and do not run the tests here: the developer opens the
+rest and runs them, so more would be done twice. Put what you found into the developer's prompt.
+
+**Standard and Full:** dispatch `code-search:analyze` if it is in your agent list, with
+`run_in_background: false`. Without it, do the same with Read, Grep and Glob. The prompt:
+
+```
+Investigate this repository for the task below. Change nothing. Report exactly these
+sections, with file:line for every claim:
+## Relevant files
+## Patterns to reuse
+## Callers affected
+## Test and dev commands
+## Questions the code cannot answer
+TASK: {the user's request, verbatim}
+STACK: {repo.stacks from context.json}
+```
+
+Wait for the report. Do not go on while it runs. Write it to
+`${SESSION_PATH}/codebase-context.md` with a Bash heredoc, paths relative to the repository
+root. If the agent fails, investigate yourself.
+
+### Plan mode already active
+
+Steps 0.2-0.4 and 0.7 wait until plan mode ends: there is no session directory yet. Phase 3 Step
+3.9 then writes the approved plan to architecture.md before it asks the question of Step 0.7. First write
+the user's request into the plan file under `## Request`, in full and word for word, and add there
+every answer the user gives, with its question: Phase 3 Step 3.9 makes request.md from it. In Step
+0.5 replace the SESSION_PATH line with "Plan mode is active: write no file, return the JSON",
+and take STACK from that JSON. In Step 0.6 write the report into the plan file under
+`## Codebase context`, its own headings one level deeper. Phase 3 Step 3.9 writes the files
+later.
+
+### Step 0.7: Worktree option
+
+Quick: skip the question and work in the current directory.
+
+With no git repo (`baselineCommit` is null) do the same at every depth, because a worktree needs a
+repo, and take no snapshot at the end of this step.
 
 **PRESET CHECK:** If preset `workspace` is set (e.g. `"current"` or `"new-directory"`), use that value and SKIP this widget.
 
@@ -92,30 +158,49 @@ If user selects worktree:
      - Creation with .gitignore safety
      - Setup (dependency install, baseline tests)
      - Handoff (store metadata)
-  4. Store worktree metadata in ${SESSION_PATH}/worktree-metadata.json
-  4b. **UPDATE `repoPath` and `baselineCommit` in session-meta.json** to the new
-      worktree. Step 0.4 wrote them before this worktree existed, so leaving them
-      makes Phase 5 review the wrong checkout:
+  4. Record the worktree in **one Bash call**: the skill's command that writes
+     ${SESSION_PATH}/worktree-metadata.json, and right after it, in the same call, the move
+     of `repoPath` and `baselineCommit` in session-meta.json. Step 0.4 wrote them before this
+     worktree existed, so leaving them makes Phase 5 review the wrong checkout:
       ```bash
-      jq --arg r "${WORKTREE_PATH}" --arg b "$(git -C "${WORKTREE_PATH}" rev-parse HEAD)" \
+      R=$(jq -r .absolutePath "${SESSION_PATH}/worktree-metadata.json")
+      jq --arg r "$R" --arg b "$(git -C "$R" rev-parse HEAD)" \
          '.repoPath = $r | .baselineCommit = $b' \
          "${SESSION_PATH}/session-meta.json" > "${SESSION_PATH}/session-meta.tmp" \
         && mv "${SESSION_PATH}/session-meta.tmp" "${SESSION_PATH}/session-meta.json"
       ```
-      `SESSION_PATH` stays in the main worktree; only `repoPath` moves.
-  5. Set WORKTREE_PATH for all subsequent agent delegations
-  6. All dev:developer Task prompts include:
-     "WORKTREE_PATH: ${WORKTREE_PATH}
-      IMPORTANT: cd to WORKTREE_PATH before writing any code.
-      Session artifacts stay in ${SESSION_PATH} (main worktree)."
+      `SESSION_PATH` stays in the main worktree; only `repoPath` moves. A run resumed in this
+      phase compares the two files and runs this second command again when they differ.
+  5. Every later phase works in that checkout, as `<checkout>` in dev.md says.
 
 If user selects current directory:
   Continue as normal (no changes to existing behavior)
 
-### Step 0.7: Announce the phase complete
+Last, at every depth, with the question answered and `repoPath` and `baselineCommit` final,
+record what the chosen workspace holds before any work, then close the phase:
+
+```bash
+REPO=$(jq -r .repoPath "${SESSION_PATH}/session-meta.json")
+[ -s "${SESSION_PATH}/start-state.json" ] || \
+  bun "${CLAUDE_PLUGIN_ROOT}/scripts/capture-review-surfaces.ts" --repo "$REPO" --snapshot "${SESSION_PATH}/start-state.json"
+```
+
+The snapshot is taken once: a later one would hide this run's own work from its review. If the
+command fails, report the error and stop. Otherwise:
+
+```bash
+bun "${CLAUDE_PLUGIN_ROOT}/scripts/run-state.ts" phase0-done "${SESSION_PATH}"
+```
+
+Until this has run, a resumed run comes back to Phase 0.
+
+### Step 0.8: Announce the phase complete
 Say, in one line: **Phase 0 — complete**, naming the artifacts you wrote.
-Do this only once those files exist; the Stop hook verifies them and will block
-the turn if they do not.
+Do this only once those files exist. The Stop hook reports a phase started and left half
+done — it does not block the turn, so a missing artifact is yours to notice and produce;
+nothing will hold you to it.
 
 ## Quality Gate
-Session created, SESSION_PATH set, validation directory created
+Session created, SESSION_PATH set, validation directory created, `request.md` and
+`start-state.json` written (no `start-state.json` with no git repo), `phase0-done` recorded.
+At Standard and Full depth, outside plan mode: `context.json` and `codebase-context.md` exist.

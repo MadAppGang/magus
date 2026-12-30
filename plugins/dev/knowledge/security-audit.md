@@ -13,6 +13,10 @@ report format — the reviewer owns those (`agents/reviewer.md`, Phase 2 and Pha
 findings from these procedures are rated and reported with the reviewer's criteria like
 any other.
 
+On the CLI review route the reviewer's shell cannot run sections 1 and 2. There the session
+that starts the reviewers runs them and hands over the output as `scans.md`
+(`skills/core/team-gate/cli-sessions.md` §4.4): rate what it holds, and run section 3 yourself.
+
 Run every procedure over the review target — a capture, a branch, or named files — and
 report each finding with the file and line it came from.
 

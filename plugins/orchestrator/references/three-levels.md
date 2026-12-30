@@ -470,6 +470,7 @@ commit lands, so running managers also get it by message and pass it to their ch
 | `child-pane.ts prompt` exits 16 | Another delivery for that pane is running; nothing was typed. Wait for it (`child-pane read`), never send a second copy |
 | `child-pane.ts prompt` exits 17 | The delivery was stopped by `--cancel-deliver`; nothing was typed. Whoever stopped it means to type the prompt: read the pane, and run `prompt` again only when it is not there |
 | A terminal slot in a manager's window or tab | A beside slot this manager opened joins the layout. A window slot opens in a window or tab of its own, joins no layout and needs no `child-pane layout`. On both tmux and herdr, another agent's slot, or a window slot moved into the window, counts as foreign and the layout refuses |
+| A claudish session pane in a manager's window or tab | One claudish opened for this manager joins the layout like a beside slot. One opened for another pane, or without claudish's mark, counts as foreign and the layout refuses |
 | `child-pane.ts wait --until done` exits 1 under tmux | `done` is herdr's state; under tmux wait with `--until idle` |
 | Text sent into a running child | It can reach that child's `!` shell mode, which the guard does not see. Send only what the task needs |
 | A child's prompt outcome | The band shows no `SENT` line. Read `ticket-window.log` in the state directory |

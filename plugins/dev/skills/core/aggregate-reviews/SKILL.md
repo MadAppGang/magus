@@ -1,6 +1,6 @@
 ---
 name: aggregate-reviews
-description: "Merges independent reviews of one target into one report with a consensus tag per finding and a verdict from supplied thresholds; also synthesises research findings. Use when several reviews or votes must become one file a gate reads."
+description: "Merges independent reviews of one target into one report with a consensus tag per finding and a verdict from supplied thresholds; also synthesises research findings. Use when several reviews must become one file a gate reads."
 ---
 
 # Aggregating reviews and research findings
@@ -16,7 +16,7 @@ Decide the form from the first lines of the prompt.
 
 | Form | Marker | Dispatched by | Follow |
 |---|---|---|---|
-| Review consolidation | a `REVIEWS:` line | `/dev:audit`, `/dev:fix` Phase B, Phase 3 plan review, Phase 5 code review, the multimodel skills | [Review consolidation](#review-consolidation) |
+| Review consolidation | a `REVIEWS:` line | the code-review step (`/dev:dev` Phase 5, `/dev:fix`, `/dev:debug`, `/dev:release`, `/dev:audit`), `/dev:fix`'s root-cause gate, Phase 3 plan review, the multimodel skills | [Review consolidation](#review-consolidation) |
 | Research synthesis | `SESSION_PATH:` with `ITERATION:` or `MODE: final_report`, and no `REVIEWS:` | `/dev:research` | [Research synthesis](#research-synthesis) |
 
 A `SESSION_PATH:` line beside `REVIEWS:` is context only; `REVIEWS:` wins.
@@ -47,14 +47,10 @@ REVIEWS:      one path per line (absolute, or relative to the working directory)
 THRESHOLDS:   the verdict rules, quoted verbatim by the dispatcher: each rule a verdict
               word and the condition that earns it, in the vocabulary of the reviewer
               whose reports these are. A code review quotes dev:reviewer's three
-              lines; a plan review states Phase 3's own rule; a design review passes
-              the designer's severity scale; a docs audit passes dev:docs' score
-              bands; a /dev:fix patch vote passes fix.md's report-to-vote mapping and
-              consensus rules.
+              lines; a plan review states Phase 3's own rule; /dev:fix's root-cause
+              gate states its own; a design review passes the designer's severity
+              scale; a docs audit passes dev:docs' score bands.
 OUTPUT:       path of the consolidated report. You write exactly this one file.
-N:            optional; the panel size a vote tally is over. Only a /dev:fix patch
-              vote carries it: every slot is a line under REVIEWS whether or not its
-              file exists, so N equals the line count.
 SESSION_PATH: optional context. Not a file to read.
 ```
 
@@ -81,8 +77,8 @@ consolidated`, no reworded findings, no reordered sections. The merge and consen
 phases do not run.
 
 Consolidating one review can only subtract from it. Dispatchers avoid sending N = 1 at
-all where they can (`/dev:fix`, `/dev:audit`, Phase 3, Phase 5 skip the dispatch and
-use the single review's verdict directly); when one arrives anyway, pass it through.
+all where they can (the code-review step, the root-cause gate and Phase 3 skip the dispatch
+and use the single review's verdict directly); when one arrives anyway, pass it through.
 
 If `REVIEWS:` listed more paths than were counted, add one line naming each uncounted
 path and why, directly above the `VERDICT:` line. That and the verdict are the only
@@ -96,7 +92,7 @@ wrong.
 
 1. Read each path under `REVIEWS:` with the Read tool. Do not Glob for more.
 2. Classify each file by its fields, never by its filename. A counted input has one of
-   three shapes:
+   two shapes:
    - **Severity-graded report**: findings keyed by `file:line` under CRITICAL / HIGH /
      MEDIUM / LOW and a `**Verdict**:` line. `dev:reviewer`, the Phase 3 plan reviewers
      and `dev:docs` write this. Its measure is its four counts, or, when the reviewer
@@ -109,9 +105,6 @@ wrong.
      differences, keyed by mark and element, and the judge's calls beside them. A
      report with no differences is still counted: the severity word is its verdict and
      its measure. A Severity of BLOCKED or ERROR measured nothing: it is no-verdict.
-   - **Vote file**: `VERDICT: APPROVE|REJECT|ABSTAIN`, `CONFIDENCE`, `REGRESSION_RISK`,
-     `PATCH_SCOPE_ASSESSMENT`, `KEY_ISSUES`. An explicit ABSTAIN is a counted vote that
-     keeps its CONFIDENCE. Only `/dev:fix` Phase B sends these; see vote-shaped reviews.
 
    Anything else is **no-verdict** (the reviewer reported nothing to review and emitted
    no verdict) or **absent** (missing, empty, or not a review: a launch receipt, a stack
@@ -164,31 +157,6 @@ N = 2: both is unanimous, one is divergent. Tag every finding
 N ≥ 2: the layout under "Output file layout". Either way the file's last line is
 `VERDICT: <word>`, bare, nothing after it. Then return the completion message: the file
 is the deliverable, the message says where it is and what it concluded.
-
-### Vote-shaped reviews (`/dev:fix` Phase B)
-
-`/dev:fix` dispatches only at N ≥ 2 and its `REVIEWS:` is mixed: the first path,
-`claude-vote-patch.md`, is a code-review report from `dev:reviewer` ending
-`**Verdict**: PASS | CONDITIONAL | FAIL`; every path after it is a vote file from an
-external slot.
-
-The dispatcher's `THRESHOLDS:` carries the mapping that turns the report into a vote
-(`PASS → APPROVE`, `FAIL → REJECT`, `CONDITIONAL → ABSTAIN`) beside its fault tolerance
-and its tally rule, fix.md's `<consensus_rules>`, over the counts and the panel size
-`N:`. Apply the mapping to the report before tallying. Its row shows the mapped vote
-with the source verdict in parentheses, `APPROVE (PASS)`, and `—` under Confidence,
-Regression Risk and Patch Scope. A report that is missing or has no `**Verdict**:`
-line, and a vote file that is missing, malformed or whose slot reported FAILED, are
-each ABSTAIN with CONFIDENCE 0. A well-formed `VERDICT: ABSTAIN` keeps its CONFIDENCE.
-
-Then the same phases in THRESHOLDS' vocabulary: parse vote fields case-insensitively;
-tabulate `| Model | Verdict | Confidence | Regression Risk | Patch Scope |`; count
-APPROVE / REJECT / ABSTAIN as `A-R-X`; merge `KEY_ISSUES` with the report's CRITICAL and
-HIGH findings, naming who raised each; state which row of the tally rule the counts
-meet at that N. The rule names exactly three terminal words — `STRONG`, `REJECT` or `DIVERGENT` —
-and one row matches every tally at every N, so there is never a count with no word and
-never a reason for a word of your own. The last line is `VERDICT:` followed by the word
-the matched row names.
 
 ### Error handling
 
@@ -372,19 +340,3 @@ dev:reviewer's three verdict lines; `OUTPUT:` names `consolidated.md`.
    counted. Last line: `VERDICT: FAIL`.
 6. Return the completion message; Outcome reads "FAIL — 1 CRITICAL (divergent,
    response-02.md), 2 HIGH, 1 MEDIUM, 0 LOW across 3 reviews".
-
-## Worked example: patch votes, /dev:fix Phase B
-
-Prompt: `REVIEWS:` lists `claude-vote-patch.md`, `response-01.md`, `response-02.md`;
-`THRESHOLDS:` carries fix.md's report-to-vote mapping (PASS → APPROVE, FAIL → REJECT,
-CONDITIONAL → ABSTAIN), its fault tolerance and its tally rule; `OUTPUT:` names
-`patch-consolidated.md`; `N: 3`.
-
-Mixed inputs. `claude-vote-patch.md` is a code-review report ending `**Verdict**: PASS`,
-mapped per THRESHOLDS to `APPROVE (PASS)`, `—` in the three vote-only columns, its two
-HIGH findings kept as evidence. `response-01.md` is a vote file: APPROVE, CONFIDENCE
-0.8, REGRESSION_RISK LOW, PATCH_SCOPE_ASSESSMENT APPROPRIATE, two KEY_ISSUES.
-`response-02.md`'s slot reported FAILED → ABSTAIN, CONFIDENCE 0. Tally 2-0-1 at N = 3.
-Table of Model / Verdict / Confidence / Regression Risk / Patch Scope; the KEY_ISSUES
-and the report's HIGH findings merged, with who raised each; the tally-rule row the
-2-0-1 count meets, quoted (V = 2 and A / V = 1 ≥ 2/3, STRONG). Last line `VERDICT: STRONG`.

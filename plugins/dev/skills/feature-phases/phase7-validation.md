@@ -12,25 +12,42 @@ Read validation config from ${SESSION_PATH}/validation-criteria.md
 
 ### Step 7.3: Deploy Application
 
-Read deploy command from validation config.
+Read the deploy command from the validation config. It runs in REPO, the run's checkout
+(`<checkout>` in dev.md), as one shell command, so `cd web && bun run dev` and
+`PORT=3000 bun run dev` work as written.
+
+When ${test_url} already answers, that server may run another version. Run the block of Step 7.10,
+which stops a server this run started. If the address still answers, ask the user to stop that
+server.
+
 Execute in background:
 ```bash
-# Start dev server
-${deploy_command} &
-DEV_SERVER_PID=$!
+V="$(cd "$SESSION_PATH" && pwd -P)/validation"
+rm -f "$V/dev-server.pid"
+# The command stands between the two DEPLOY lines exactly as the config has it.
+{
+  # The process records its id, start time and command itself: Step 7.10 checks them.
+  echo '{ echo $$; LC_ALL=C TZ=UTC0 ps -ww -o lstart= -o command= -p $$; } > "${0%/*}/dev-server.pid"'
+  cat <<'DEPLOY'
+{deploy command}
+DEPLOY
+  echo wait
+} > "$V/dev-server.sh"
+# set -m gives the server and all its children one process group of their own
+(cd "$REPO" && bash -c 'set -m; bash "$0" < /dev/null > "${0%.sh}.log" 2>&1 &' "$V/dev-server.sh")
 
 # Wait for server to be ready (max 30 seconds)
+READY=no
 for i in {1..30}; do
-  if curl -s ${test_url} > /dev/null 2>&1; then
-    echo "Server ready"
-    break
-  fi
+  if curl -s ${test_url} > /dev/null 2>&1; then READY=yes; break; fi
   sleep 1
 done
+echo "server ready: $READY"
 ```
 
-If server doesn't start:
-- Save error to ${SESSION_PATH}/validation/deploy-error.md
+If the server is not ready:
+- Save the end of ${SESSION_PATH}/validation/dev-server.log to ${SESSION_PATH}/validation/deploy-error.md
+- Run Step 7.10
 - Return FAIL with deploy error
 
 ### Step 7.4: Navigate to Test URL
@@ -148,6 +165,8 @@ Same content as result-iteration-{N}.md (allows validator to find the latest res
 
 ### Step 7.9: Handle Result
 
+Run Step 7.10 first, on PASS and on FAIL: the next iteration starts its own server.
+
 If PASS:
 - Say in one line: **Phase 7 — complete**, naming `validation/result.md`
 - Exit outer loop
@@ -178,17 +197,34 @@ If FAIL:
   - If limit reached: Escalate to user
 
 ### Step 7.10: Cleanup
+Stop the server this run started, whatever the result is:
 ```bash
-# Stop dev server if running
-if [ -n "$DEV_SERVER_PID" ]; then
-  kill $DEV_SERVER_PID 2>/dev/null
+V="$(cd "$SESSION_PATH" && pwd -P)/validation"; P="$V/dev-server.pid"
+if [ -s "$P" ]; then
+  PID=$(sed -n 1p "$P")
+  NOW=$(LC_ALL=C TZ=UTC0 ps -ww -o lstart= -o command= -p "$PID")
+  if [ -z "$NOW" ]; then
+    echo "NOT STOPPED: the server process $PID has already ended"
+  elif [ "$NOW" != "$(sed 1d "$P")" ]; then
+    echo "NOT STOPPED: process $PID is not the one this run started: $NOW"
+  else
+    # The whole group: the server and all its children
+    kill -TERM -- "-$PID"
+    for i in {1..10}; do kill -0 -- "-$PID" 2>/dev/null || break; sleep 1; done
+    kill -KILL -- "-$PID" 2>/dev/null
+    echo "stopped: $PID and its children"
+  fi
+  rm -f "$P"
 fi
 ```
+On `NOT STOPPED` stop nothing yourself: show the user the line. Tell the user too when ${test_url}
+still answers afterwards.
 
 ### Step 7.11: Announce the phase complete
 Say, in one line: **Phase 7 — complete**, naming the artifacts you wrote.
-Do this only once those files exist; the Stop hook verifies them and will block
-the turn if they do not.
+Do this only once those files exist. The Stop hook checks for them and reports a
+phase started and left half done — it does not block the turn, so a missing artifact
+is yours to notice and produce; nothing will hold you to it.
 
 ## Quality Gate
 All validation checks pass with screenshot evidence.

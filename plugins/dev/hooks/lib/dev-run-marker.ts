@@ -1,73 +1,79 @@
 /**
- * A marker saying "a /dev:dev run is in progress", shared by two hooks.
+ * The start record of a /dev:dev command, one file per Claude Code process.
  *
- * WHY A MARKER AND NOT A DIRECTORY CHECK.
+ * It exists because the session directory cannot say that a run began: in plan mode the
+ * directory is not created until the plan is approved, which is exactly when the
+ * ExitPlanMode hook has to know that the plan belongs to /dev:dev.
  *
- * `resume-after-plan.ts` fires on EVERY `ExitPlanMode`, including plan-mode sessions that
- * have nothing to do with this plugin. It must stay silent in those, or it tells an
- * unrelated session to "resume at Phase 4" of a pipeline it never started.
- *
- * The obvious signal is the session directory (`ai-docs/sessions/dev-feature-*`), and it
- * is wrong for the case that matters most: when plan mode is adopted at the START of a
- * run, the protocol explicitly forbids creating that directory until after the exit. So
- * at the moment `ExitPlanMode` fires, the directory does not exist yet — precisely when
- * the resume instruction is needed.
- *
- * So the marker is written by the UserPromptSubmit hook the instant `/dev:dev` is seen,
- * and consumed once by the PostToolUse hook. It lives under `.claude/.coaching/`, which
- * this plugin already owns and which is git-ignored.
+ * plan-mode-protocol.ts writes it, "run-state.ts own" adds the run's id, and
+ * resume-after-plan.ts uses it up. It lives under .claude/.coaching/, which is git-ignored.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { isMine, RECENT_MS, type Caller, type Owner } from "./dev-session-state.ts";
 
-/** Six hours. Long enough for a real run, short enough that a stale marker expires. */
-const MAX_AGE_MS = 6 * 60 * 60 * 1000;
-
-function markerPath(cwd: string): string {
-  return join(cwd, ".claude", ".coaching", "dev-run.json");
+export interface DevRunMarker {
+  startedAt: number;
+  owner: Owner;
+  /** Absent until the run has a session directory. */
+  run?: string;
 }
 
-/** Record that `/dev:dev` was invoked. Never throws — a hook must not break the turn. */
-export function writeDevRunMarker(cwd: string, at: number): void {
+const markerDir = (projectDir: string): string => join(projectDir, ".claude", ".coaching");
+
+const markerPath = (projectDir: string, pid: number): string =>
+  join(markerDir(projectDir), `dev-run-${pid}.json`);
+
+function load(file: string): DevRunMarker | null {
   try {
-    const p = markerPath(cwd);
-    mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(p, JSON.stringify({ startedAt: at }));
+    const marker = JSON.parse(readFileSync(file, "utf8")) as DevRunMarker | null;
+    return typeof marker?.startedAt === "number" ? marker : null;
   } catch {
-    // A read-only or unwritable cwd just means the resume hint is skipped.
+    return null;
   }
 }
 
-/**
- * Consume the marker. Returns true only for a marker that exists and is recent.
- *
- * Consuming is deliberate: the resume instruction is for the FIRST plan approval of a
- * run. A later `ExitPlanMode` in the same session is the user planning something else,
- * and injecting "resume at Phase 4" there would be noise at best.
- */
-export function consumeDevRunMarker(cwd: string, now: number): boolean {
-  return readMarker(cwd, now, true);
-}
-
-/**
- * Read the marker WITHOUT consuming it. The SessionStart hook on `compact` needs to know
- * a run is in flight while leaving the marker for the ExitPlanMode hook, because a
- * compaction during planning does not end plan mode.
- */
-export function peekDevRunMarker(cwd: string, now: number): boolean {
-  return readMarker(cwd, now, false);
-}
-
-/** One reader for both: recent means younger than MAX_AGE_MS; malformed means false. */
-function readMarker(cwd: string, now: number, consume: boolean): boolean {
-  try {
-    const p = markerPath(cwd);
-    if (!existsSync(p)) return false;
-    const { startedAt } = JSON.parse(readFileSync(p, "utf8")) as { startedAt?: number };
-    if (consume) rmSync(p, { force: true });
-    if (typeof startedAt !== "number") return false;
-    return now - startedAt < MAX_AGE_MS;
-  } catch {
-    return false;
+function removeOld(dir: string, now: number): void {
+  for (const name of readdirSync(dir)) {
+    if (!/^dev-run-\d+\.json$/.test(name)) continue;
+    const marker = load(join(dir, name));
+    if (marker === null || now - marker.startedAt >= RECENT_MS) rmSync(join(dir, name), { force: true });
   }
+}
+
+/** Record that this process was given a /dev:dev command. Never throws. */
+export function writeDevRunMarker(projectDir: string, caller: Caller, now: number): void {
+  if (caller.pid === null) return;
+  const { sessionId, pid, startedAt } = caller;
+  try {
+    mkdirSync(markerDir(projectDir), { recursive: true });
+    removeOld(markerDir(projectDir), now);
+    const marker: DevRunMarker = { startedAt: now, owner: { sessionId, pid, startedAt } };
+    writeFileSync(markerPath(projectDir, pid), JSON.stringify(marker));
+  } catch {
+    // An unwritable project only loses the hint after the plan is approved.
+  }
+}
+
+/** This process's record, when it is recent and really this process's. */
+export function readDevRunMarker(projectDir: string, caller: Caller, now: number): DevRunMarker | null {
+  if (caller.pid === null) return null;
+  const marker = load(markerPath(projectDir, caller.pid));
+  if (marker === null || now - marker.startedAt >= RECENT_MS) return null;
+  return marker.owner && isMine(marker.owner, caller) ? marker : null;
+}
+
+/** Name the run in this process's record, when there is one. Never throws. */
+export function nameRunInMarker(projectDir: string, caller: Caller, run: string, now: number): void {
+  const marker = readDevRunMarker(projectDir, caller, now);
+  if (marker === null || caller.pid === null) return;
+  try {
+    writeFileSync(markerPath(projectDir, caller.pid), JSON.stringify({ ...marker, run }));
+  } catch {
+    // as above
+  }
+}
+
+export function removeDevRunMarker(projectDir: string, caller: Caller): void {
+  if (caller.pid !== null) rmSync(markerPath(projectDir, caller.pid), { force: true });
 }

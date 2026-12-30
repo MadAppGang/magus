@@ -1,8 +1,8 @@
 ---
 name: qa
-description: "Writes behaviour tests from a spec and a public contract with a writer that never sees the implementation — the top-tier model of the first non-Claude family that answers via claudish (GPT, then Gemini, then another), asking when none does — then runs them and a negative control."
+description: "Writes behaviour tests from a spec and a public contract with a writer that never sees the implementation — the top-tier model of the first non-Claude family that can write (GPT, then Gemini, then another; through claudish, else its CLI), asking when none can — then runs them and a negative control."
 argument-hint: "--spec <path> --contract <path,...> [--test-dir <dir>] [--stack go|bun|ui|auto] [--model <tier>] [--run]"
-allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugin_claudish_claudish__list_models, mcp__plugin_claudish_claudish__search_models, mcp__plugin_claudish_claudish__create_session, mcp__plugin_claudish_claudish__list_sessions, mcp__plugin_claudish_claudish__get_output, mcp__plugin_claudish_claudish__get_diagnostics
+allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugin_claudish_claudish__list_models, mcp__plugin_claudish_claudish__search_models, mcp__plugin_claudish_claudish__create_session, mcp__plugin_claudish_claudish__list_sessions, mcp__plugin_claudish_claudish__get_output, mcp__plugin_claudish_claudish__get_diagnostics, mcp__plugin_claudish_claudish__send_input, mcp__plugin_claudish_claudish__cancel_session, mcp__plugin_terminal_mux__open-pane, mcp__plugin_terminal_mux__send-keys, mcp__plugin_terminal_mux__watch-pane, mcp__plugin_terminal_mux__pane-state, mcp__plugin_terminal_mux__list-slots, mcp__plugin_terminal_mux__close-pane, mcp__plugin_terminal_mux__execute-command
 ---
 
 <role>
@@ -11,8 +11,9 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
     Produce tests that check the specification, written by someone who cannot see the
     code. The writer is the top-tier model of one non-Claude family, tried in order: GPT,
     then Gemini, then the first other non-Claude family in claudish's recommended set.
-    When none of them can write, the user picks the next step; never drop to a Claude
-    writer silently. The writer receives the spec, the contract files, the test directory and the stack's testing
+    Without claudish the same families run in their own CLIs. When none of them can write, the user
+    picks the next step; never drop to a Claude writer silently. The writer
+    receives the spec, the contract files, the test directory and the stack's testing
     guidance — nothing else — because a writer with the implementation in context
     writes tests that restate it.
   </mission>
@@ -49,7 +50,13 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
       for each contract path, the test dir's existing files under
       `${SESSION_PATH}/qa/sandbox/tests/`, and the test config files
       (`playwright.config.*`, `vitest.config.*`, `bunfig.toml`, `go.mod`, `package.json`).
-      No implementation file is copied.
+      No implementation file is copied, and neither is `codebase-context.md`: it describes
+      the code.
+    - Tests that Phase 4 listed as expected failures and that live beside the source: copy each to
+      sandbox/tests/colocated/<its repository path>, and list the pairs in qa/colocated.txt.
+      Bringing tests home puts each back at its own path, never in the test directory.
+      An import relative to the source does not resolve in the sandbox, so the writer edits
+      these by the path list, and they run at home.
     - Put the writer itself in the sandbox, because an external writer cannot reach this
       plugin. A claudish child started with `work_dir` = the sandbox is its own Claude Code
       project, so it loads only USER-scope plugins. Where `dev` is installed at PROJECT
@@ -90,6 +97,17 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
     as to the code. Exclude Claude from every family: drop any id matching claude,
     anthropic, opus, sonnet or haiku.
 
+    Three rules hold on both external routes, claudish (steps 1-3) and CLI (step 4):
+    - **Reset before every attempt**: each family, the first family of a retried chain, and a
+      transient retry. Delete `<sandbox>/tests/`, copy `${SESSION_PATH}/qa/tests.pristine/`
+      back, and clear `<sandbox>/qa/`. The check against `tests.before` then measures only
+      that attempt.
+    - **`--model` is a hard constraint**: exactly what the user named, or stop. Never a
+      neighbour, and never another family.
+    - **A writer counts only when it left both**: a file under `<sandbox>/tests/`, other than
+      the plan, that differs from `${SESSION_PATH}/qa/tests.before`; and a test plan,
+      `<sandbox>/qa/test-plan.md` or `<sandbox>/tests/TEST-PLAN.md`.
+
     1. Check for child mode first, as "Inside a claudish session (child mode)" in that
        skill describes. `list_models` still answers in child mode, so it cannot tell you.
        In child mode you are already the delegate and nobody can be asked: use the
@@ -98,10 +116,9 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
        Otherwise, `list_models()`. If the tool is unavailable or errors, claudish is
        absent: go to step 4.
     2. Build the family chain:
-       - `--model` given: that one family only, no chain. The tier the user named is a
-         hard constraint: if the catalog has no model matching it, stop and show the live
-         alternatives from the search; never pick a lower tier because its name is closer,
-         and never move on to another family.
+       - `--model` given: that one family only, no chain. If the catalog has no model
+         matching the tier, stop and show the live alternatives from the search; a lower
+         tier whose name is closer is not a match.
        - Otherwise: `gpt` → `gemini` → the first family in `list_models()`'s recommended
          set that is not Claude, GPT or Gemini. Its family is the catalog's vendor or
          provider field when `list_models` gives one. Otherwise it is the id's part before
@@ -112,15 +129,11 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
        family's top-tier model from the live results. Never hard-code a model id in a
        command, skill or source file; the session record (`writer.txt`, the report)
        carries the resolved id. No model for this family → the next family.
-    3. External writer, one family at a time. Before every attempt — each family,
-       the first family of a retried chain, and a transient retry — replace the sandbox
-       tests: delete `<sandbox>/tests/`, copy `${SESSION_PATH}/qa/tests.pristine/` back,
-       and remove the writer outputs under `<sandbox>/qa/`. The check against
-       `tests.before` then measures only that attempt.
+    3. External writer, one family at a time, each attempt after the reset above.
        ```
        create_session(
          model = <resolved id>,
-         agent = "qa-engineer",                  // the sandbox's own copy, from phase 0
+         agent = "qa-engineer",                  // the copy in the sandbox, from phase 0
          task_type = "qa",                       // the kind of work, in one short word
          effort = <from the `implementation` column — claudish:claudish-usage, "Reasoning effort per model">,
          work_dir = "${SESSION_PATH}/qa/sandbox",
@@ -128,6 +141,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
          prompt = <the writer prompt below, with sandbox-relative paths>
        )
        ```
+       Open it visibly: claudish:claudish-usage, "Visible sessions".
        `work_dir` is the sandbox, so the child starts with nothing but the sandbox in view.
        The sandbox still lives inside the repository, though: a shell can climb out of it,
        and Claude Code loads the repo's ancestor `CLAUDE.md`. So blindness rests on the
@@ -135,25 +149,29 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
        in phase 2, not on the file system alone.
        Keep the writer's `session_id` (and each phase session's): phase 2 needs it.
        Then wait for the session to end (poll `list_sessions(include_completed=true)`
-       about every 10 s; nothing is pushed). On
+       about every 10 s; nothing is pushed). A row at `AWAITING_DIALOG` has not ended:
+       handle it by claudish:claudish-usage, "Dialogs", and go on polling. On
        `COMPLETED` call `get_output(session_id)`; on `FAILED` or `TIMEOUT` call
        `get_diagnostics(session_id)`, record it with the row's `reason_detail`, and move
        to the next family.
        `COMPLETED` is not success on its own. A provider error ends the turn as
        `COMPLETED`, with output such as `[API Error: server_is_overloaded …]` and no test
-       file written. Hash `<sandbox>/tests/` again and compare it with
-       `${SESSION_PATH}/qa/tests.before`. If no file was added or changed, the writer
-       failed:
+       file written. Hash `<sandbox>/tests/` again, compare it with
+       `${SESSION_PATH}/qa/tests.before`, and look for the plan. A writer that does not
+       count by the rule above has failed:
        - on a transient provider error (overloaded, rate limited, timeout), retry once
          with a new `create_session` and the same arguments;
        - otherwise, or when the retry fails too, move to the next family.
        Record each family tried and why it failed. The first family that writes tests is
        the writer: `writer: <id> (<family>)`.
-    4. Every family failed, or claudish is absent: stop and ask. Do not pick a writer
-       yourself. When claudish is absent, ask straight away.
-       `AskUserQuestion`: say which families were tried and why each failed (or that
-       claudish is absent), then offer two options:
-       - retry the chain from step 2;
+    4. claudish is absent → run the writer in a CLI, by
+       `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/cli-sessions.md` §4.9. No CLI or no
+       terminal tools there → stop and name what to install: the claudish runtime, or the
+       `terminal` plugin with `codex`, `agy` or `opencode` on PATH.
+       Every family failed, on either route: stop and ask. Do not pick a writer yourself.
+       `AskUserQuestion`: say which families were tried and why each failed, then offer two
+       options:
+       - retry the chain from step 1, or from §4.9 when claudish is absent;
        - a Claude writer (step 5), recorded as
          `writer: internal (chosen by the user — not blind across families)`.
     5. Internal writer, only on the user's choice in step 4 or in child mode:
@@ -172,11 +190,17 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
     in the writer's sandbox. Each use is a new session with the same model and the same
     sandbox; the earlier session has ended. Start it with the same `create_session`
     arguments step 3 uses: `model` = the writer's resolved id, `agent = "qa-engineer"`,
-    `task_type` = `"qa"`, `work_dir` = the sandbox, the same timeout. Take only those arguments. Do not reset
+    `task_type` = `"qa"`, the same `effort`, `work_dir` = the sandbox, the same timeout.
+    Open it by "Visible sessions" and handle a dialog, both as step 3 does.
+    When the writer ran in a CLI, the analyst and the fixer are a new launch of that CLI
+    on that model, by cli-sessions.md §4.9. Do not reset
     the sandbox, and do not apply step 3's hash check: the sandbox holds the writer's
     tests, and an analysis that finds only IMPLEMENTATION_ISSUE changes no test file.
+    Before each analyst call delete `${SESSION_PATH}/qa/tests.before-analysis`, then copy
+    `<sandbox>/tests` to it: a copy into an existing directory lands inside the old one.
+    If the call fails, restore `<sandbox>/tests` before you retry or ask: delete it, then copy
+    `tests.before-analysis` back.
     It is used for:
-    - writing: the writer prompt below, `STOP_AT: implement`;
     - analysis and TEST_ISSUE fixes: one call both classifies the failures and fixes the
       TEST_ISSUE tests, so `fixer:` names the same model as `analyst:` for that call.
       First copy the test results into `<sandbox>/qa/test-results.md` and delete
@@ -187,10 +211,10 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
       anything outside the paths above, other than the file this prompt was delivered in.` Read the
       classification from the fresh `<sandbox>/qa/failure-analysis.md`. A call that ends
       without writing a fresh one is a failed analyst session. Copy `<sandbox>/tests/**`
-      home again and re-check `Files Read` as in phase 2.
+      home again, each colocated test to its own path, and re-check `Files Read` as in phase 2.
     Copied results keep only each failing test's name, its assertion message and the
     file:line in the test file; record any other line (an implementation stack frame) as
-    a blindness note.
+    a blindness note in `${SESSION_PATH}/qa/blindness.md`.
     The family stays fixed for the phase: a failed analyst or fixer session is retried
     once on the same model. If that fails too, ask with `AskUserQuestion`: retry the same
     model, or an internal analyst/fixer (the step 5 `Agent`), recorded as
@@ -221,7 +245,13 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
       (`claudish-mux-*/launch-*/turn-<n>.md`), which is not a breach. Any other
       non-sandbox path is a blindness breach — report it in red and keep
       the tests marked "suspect".
-    - An external writer's `Files Read` is its own report, so also check its real reads
+    - What more to check depends on where the writer ran:
+      - **claudish**: its real reads and its other calls, the next two items.
+      - **CLI**: nothing more. There is no record of what a CLI read, so the `Files Read`
+        section above is the whole check. Report `blindness self-reported`, never clean or
+        verified, and do not call `get_diagnostics`: there is no claudish session.
+      - **internal `Agent`**: `Files Read`, and the last item.
+    - A claudish writer's `Files Read` is its own report, so also check its real reads
       from claudish's record. Take `transcriptPath` from `get_diagnostics(<the writer's
       session_id>)` and list the Read calls:
       `jq -r 'select(.type=="assistant") | .message.content[]? | select(.type=="tool_use" and .name=="Read") | .input.file_path' <transcriptPath>`.
@@ -230,7 +260,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
       `launch-*` path, or any other path outside the sandbox, is a blindness breach:
       report it in red and keep the tests marked "suspect". The internal `Agent` writer has
       no transcript path; keep the `Files Read` check for it.
-    - The writer inherits every tool of its session, MCP tools included, and an MCP search
+    - A claudish writer inherits every tool of its session, MCP tools included, and an MCP search
       or a subagent reads outside what the Read list shows. So also list its other calls:
       `jq -r 'select(.type=="assistant") | .message.content[]? | select(.type=="tool_use") | select(.name | IN("Read","Grep","Glob","Bash","Write","Edit","MultiEdit","NotebookEdit","ToolSearch") | not) | .name' <transcriptPath>`.
       The set holds the file tools, Bash, and tools that read nothing (`ToolSearch` only
@@ -245,7 +275,9 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
   <phase number="3" name="Run and prove" optional="true">
     Only with `--run`.
     1. Run the stack's test command from the repo root (`go test ./...`, `bun test`,
-       `bunx playwright test`), capture output to `${SESSION_PATH}/qa/test-results.md`,
+       `bunx playwright test`) by
+       `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/cli-sessions.md` §4.10, slot 1 beside the
+       user, with `${SESSION_PATH}/qa/test-results.md` as the results file,
        and map each result to its `REQ-n` from the plan.
     2. Negative control: mutate one expected value in one test (a status code, a string,
        a count), run that file, paste the failure, restore the test. Without a pasted
@@ -259,7 +291,8 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
 
   <phase number="4" name="Report">
     Print, in this order:
-    - `writer: <model id> (<family>)` or `writer: internal (<reason> — not blind across families)`,
+    - `writer: <model id> (<family>)`, `writer: <model id> (<family>, <cli> CLI)` with the
+      model the CLI's banner showed, or `writer: internal (<reason> — not blind across families)`,
       then the families tried before it and why each failed
     - `analyst: <model id or not run>`
     - `fixer: <model id or not run>`
@@ -267,7 +300,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
     - tests written (paths) and the coverage map (requirement → tests, gaps)
     - test results line verbatim, or "not run"
     - negative control: the failure line verbatim, or `not proven`
-    - blindness check: `clean` or the breaching paths
+    - blindness check: `clean`, `blindness self-reported` (a CLI writer), or the breaching paths
     - `${SESSION_PATH}/qa/` as the artifact directory
   </phase>
 </workflow>
@@ -276,7 +309,8 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, Glob, Grep, mcp__plugi
   - Model IDs come from `list_models` / `search_models` at run time. Never hard-code one
     in a command, skill or source file, or reuse one from an earlier run. The session
     record (`writer.txt`, the report) carries the resolved id.
-  - claudish is used only through its MCP tools. Never `claudish` on the command line.
+  - claudish is used only through its MCP tools. Never `claudish` on the command line. The
+    CLIs of §4.9 are the vendors' own, and run only when claudish is absent.
   - The implementation is never copied into the sandbox and never quoted in the writer
     prompt. If a contract file contains implementation bodies, warn and pass it anyway;
     the writer uses its exported signatures only.

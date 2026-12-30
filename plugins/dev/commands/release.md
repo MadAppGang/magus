@@ -1,7 +1,7 @@
 ---
 name: release
 description: "Releases the current project through a phased pipeline — preflight gates, version+changelog PR, merge, tag, publish, verify against the public registry. Detects and drives the project's own release tooling; resumable after partial failure."
-allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skill
+allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skill, mcp__plugin_claudish_claudish__team, mcp__plugin_claudish_claudish__list_models, mcp__plugin_claudish_claudish__search_models, mcp__plugin_terminal_mux__open-pane, mcp__plugin_terminal_mux__send-keys, mcp__plugin_terminal_mux__watch-pane, mcp__plugin_terminal_mux__pane-state, mcp__plugin_terminal_mux__list-slots, mcp__plugin_terminal_mux__close-pane
 ---
 
 <role>
@@ -90,10 +90,12 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
     Its question joins this one in one AskUserQuestion call, or stands alone in autonomous
     mode. "Release yourself" does not approve a security decision.
   - Never introduce a new approval question in the middle of the pipeline. The only
-    legitimate mid-run stops are NOT approvals: a preflight gate that failed, or a
-    consistency incident (golden rule 4: something exists but differs). A security entry
-    that is new or changed since this moment is such an incident. Those stop the
-    run because proceeding would be wrong, not because permission is missing.
+    legitimate mid-run stops are NOT approvals: a preflight gate that failed, a
+    consistency incident (golden rule 4: something exists but differs), or, in gated mode,
+    a CONDITIONAL code review in preflight, whose findings the user could not judge up
+    front. A security entry that is new or changed since this moment is a consistency
+    incident. Those stop the run because proceeding could be wrong, not because permission
+    is missing.
   - Authorization covers this run only. It does not carry over to the next invocation.
 
   In autonomous mode the version bump and changelog text are decided by the agent and
@@ -192,7 +194,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
 </phase_0_playbook>
 
 <phase_1_preflight>
-  Read-only. Nothing is written in this phase.
+  Read-only. Nothing in the repository's tracked files changes in this phase.
 
   - Working tree clean? If dirty, STOP and show the user what is uncommitted. Never stash
     around a dirty tree to force a release through.
@@ -216,6 +218,35 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
   - Run the project's OWN quality gates: its test script, its linters, its validators —
     from package.json scripts, Makefile, or the documented process. Do not invent gates,
     and do not skip the ones that exist.
+  - CODE REVIEW — run ${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/code-review.md on what this
+    release ships, before any version is written.
+    * git fetch --tags first. The BASE of an artifact is its last released tag: the one the
+      project's own release tool printed for the version bump, otherwise
+        git tag --merged HEAD --list '<prefix>*' --sort=-v:refname | head -1
+      where <prefix> is what this release will put before the version ("v",
+      "plugins/<name>/v"). No such tag, a first release: the empty tree,
+        git hash-object -t tree /dev/null
+      so that everything it ships is reviewed.
+    * Append these captures to one file, with capture-review-surfaces.ts --repo "$REPO"
+      --exclude-from <list>. The first line of <list> is always ai-docs/sessions: notes and
+      reviews kept there do not ship.
+        the artifact is the whole repository:  --baseline <its BASE>
+        otherwise, for each artifact released: --baseline <its BASE> --path <its directory>
+        then once, for shared files:           --baseline <the oldest of those tags>
+      The oldest is the one with the most commits in "git rev-list --count <tag>..HEAD".
+      For the shared files <list> also names the directories captured above, and the directories
+      of artifacts this release does not ship. With no tag among them use the newest tag in
+      HEAD's history, or the empty tree when there is none.
+    * Name in the report each artifact, its BASE, and the directories left out because this
+      release does not ship them. For a first release, say too that shared files older than
+      the shared baseline were not reviewed. Nothing that ships is left out without being named.
+    * The file is TARGET. GATE_DIR is ai-docs/sessions/release-<date>/review/iter-<n>,
+      INTERNAL and OUT are claude-internal.md and consolidated.md in review/, and GATES is
+      ai-docs/sessions/release-<date>/gates.log. Never stage them.
+    FAIL stops the release: report the findings; nothing has been written. CONDITIONAL:
+    in gated mode show the findings with the preflight result and ask whether to go on; in
+    autonomous mode go on and list them in the PR under "Review findings". No verdict, or no
+    way to run the review, stops as any other preflight gate.
   - Determine the version bump: conventional commits since the last tag if the repo uses
     them (fix→patch, feat→minor, feat!/BREAKING→major); otherwise propose one and ask.
     Commit inference undercalls breaking changes — sanity-check the diff, not just subjects.
@@ -227,7 +258,8 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
     which tags, which CI workflows will fire.
 
   GATE: every gate green. The version and blast radius are REPORTED; they were
-  authorized up front (see <authorization>), so this is not a stop.
+  authorized up front (see <authorization>), so this is not a stop. The one question
+  this phase may ask is the CONDITIONAL review's, in gated mode.
 </phase_1_preflight>
 
 <phase_2_prepare>
@@ -270,11 +302,6 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
 
   GATE: PR CI green. Not a second approval — the human decided up front. The PR is the
   durable record of what shipped, and CI is the mechanical gate.
-  - Run a code review on the diff here (`/dev:audit code` on the diff, or the project's
-    review command) and surface its findings in the PR. It does not block on its own; a
-    critical, evidence-backed finding is reported as a preflight-class failure (the
-    run stops because proceeding would be wrong), everything else is noted and the
-    run continues. An agent approving its own release is a log line, not a gate.
 </phase_2_prepare>
 
 <phase_3_merge_and_tag>
@@ -390,6 +417,8 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
 <phase_6_report_or_resume>
   Report: version, tag URL, release URL, registry URL, CI run URL, verification results.
   A partial failure is reported as PARTIAL — never as success with a footnote.
+  Then "Gates:" with every line of ai-docs/sessions/release-<date>/gates.log verbatim, or "no
+  gate skipped, no gate below minimum".
 
   STAGE STATEMENT — where the playbook names stages: which stage this release reached,
   and what promotes it to the next (the gate that section records for the hop, and who
@@ -451,8 +480,8 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
   - Never resolve "version already exists on the registry" by silently bumping — surface
     it; the user decides whether it is a resume (skip) or a collision (stop).
   - Never ask for approval mid-run. Authorization is settled once, before the pipeline
-    starts (<authorization>). Mid-run stops are for failed gates and consistency
-    incidents only — never for permission.
+    starts (<authorization>). Mid-run stops are for failed gates, consistency incidents and a
+    CONDITIONAL preflight review in gated mode only — never for permission.
   - Never invent a release model the repo shows no evidence for. Stages, environments,
     promotion gates and monitoring are proposed only from something found in 0.1;
     "something else — describe it" is where everything else comes from.

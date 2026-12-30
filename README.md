@@ -235,7 +235,7 @@ Runs parallel ticket work as three levels of Claude Code sessions, each in its o
 
 **Plugin:** `meroku` | **Category:** Development Tools | **Needs:** a meroku project
 
-Skills for the Claude Code session meroku's "Fix with AI" opens at a project root after a failed operation. Written against meroku 5.1 and env YAML schema v31.
+Skills for the Claude Code session meroku's "Fix with AI" opens at a project root after a failed operation. The plugin's README names the meroku and env YAML versions it is written against.
 
 - `meroku:troubleshoot` reads the `.meroku/claude/` briefing for a failed apply, plan, destroy or AWS SSO setup, finds the cause read-only and fixes it where meroku can keep the fix.
 - `meroku:yaml` changes an env YAML safely and names any change that forces AWS to replace a resource. `meroku:meroku` explains how the YAML becomes Terraform.

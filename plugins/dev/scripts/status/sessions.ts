@@ -51,6 +51,16 @@ function readSessionFile(path: string): LiveSession | null {
   }
 }
 
+/** The session a running Claude Code process is in, from its live-session record. */
+export function sessionIdOfPid(pid: number | string, configDir = claudeConfigDir()): string | undefined {
+  try {
+    const id = JSON.parse(readFileSync(join(configDir, "sessions", `${pid}.json`), "utf-8"))?.sessionId;
+    return typeof id === "string" && id !== "" ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface SessionResolution {
   id?: string;
   source?: "argument" | "env" | "sessions-file" | "newest-transcript";
@@ -75,9 +85,9 @@ export function resolveSession(opts: {
     out.id = (env.CLAUDE_CODE_SESSION_ID ?? env.CLAUDE_SESSION_ID)!.trim();
     out.source = "env";
   } else if (env.CLAUDE_PID?.trim()) {
-    const live = readSessionFile(join(config, "sessions", `${env.CLAUDE_PID.trim()}.json`));
+    const live = sessionIdOfPid(env.CLAUDE_PID.trim(), config);
     if (live) {
-      out.id = live.sessionId;
+      out.id = live;
       out.source = "sessions-file";
     }
   }

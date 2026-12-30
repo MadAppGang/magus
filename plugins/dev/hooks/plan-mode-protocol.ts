@@ -32,12 +32,14 @@
 import { homedir } from "node:os";
 import { typedDevCommand } from "./lib/dev-command.ts";
 import { writeDevRunMarker } from "./lib/dev-run-marker.ts";
+import { callerFor, claudePid, liveProbe } from "./lib/dev-session-state.ts";
 import { childRules, managedRole } from "./lib/managed-role.ts";
+import { planHandoff } from "./lib/plan-handoff.ts";
 
 interface HookInput {
   prompt?: string;
-  cwd?: string;
   session_id?: string;
+  cwd?: string;
 }
 
 const chunks: Uint8Array[] = [];
@@ -56,7 +58,11 @@ if (command === null) process.exit(0);
 const isChild = managedRole(input.session_id, process.env, process.env.HOME || homedir()) === "child";
 
 // The marker announces a plan approval still to come. A child never has one.
-if (!isChild) writeDevRunMarker(input.cwd ?? process.cwd(), Date.now());
+if (!isChild) {
+  const cwd = input.cwd ?? process.cwd();
+  const probe = liveProbe(cwd);
+  writeDevRunMarker(cwd, callerFor(input.session_id ?? "", claudePid(), probe), probe.now());
+}
 
 const CHILD_START = `<dev-child-protocol>
 /dev:dev was just invoked. ${childRules()}
@@ -64,14 +70,14 @@ const CHILD_START = `<dev-child-protocol>
 Say in one line: "Child session — running the pipeline from Phase 0, without plan mode."
 Depth is Standard and automation is Autonomous, unless your prompt names others. Phase 3
 writes its files directly, and your manager approves the plan. That approval ends the
-planning, it does not end the run: continue at Phase 4.
+planning, it does not end the run: go on with the implementation.
 </dev-child-protocol>`;
 
 const CHILD_RESUME = `<dev-resume-invocation>
 /dev:dev was invoked with --resume. This is a RESUME, not a new run. Follow the command's
 <resume_protocol> BEFORE Step 0: restore depth and automation from session-meta.json,
-derive the next phase from the artifacts on disk, and continue there. Say in one line
-which session and phase you are resuming.
+and continue at the next phase that run-state.ts gives. Say in one line which session and
+phase you are resuming.
 
 ${childRules()}
 A plan whose approval says pending is sent again, never planned again.
@@ -100,6 +106,7 @@ session_path: {SESSION_PATH, or -}
 feature:      {feature name}
 depth:        {quick|standard|full}
 automation:   {interactive|guided|autonomous}
+reviewers:    {the reviewers the request named, or none for the internal one alone; no such line when it named none}
 plan_file:    {this file's path}
 next:         Phase 3 Step 3.9 — write this plan to architecture.md, then continue
 </dev-flow>`;
@@ -125,7 +132,8 @@ or "Plan mode still active" and names a plan file path.
 Say: "Plan mode not active — running the pipeline from Phase 0. Architecture will be
 designed in plan mode."
 
-Run Phases 0-2 normally. **Then, at Phase 3 (architecture), enter plan mode:**
+Run Phases 0-2 normally. Phase 0 investigates the codebase before it asks anything.
+**Then, at Phase 3 (architecture), enter plan mode:**
 
   1. Call \`EnterPlanMode\`. It takes no arguments, is read-only, and opens no dialog —
      it flips the session's permission mode directly. ONLY YOU may call it: inside a
@@ -136,23 +144,32 @@ Run Phases 0-2 normally. **Then, at Phase 3 (architecture), enter plan mode:**
   4. End the plan file with the <dev-flow> footer (below), filled in.
   5. Call \`ExitPlanMode\` with the design. **Its dialog IS the Phase 3.8 approval gate** —
      do not also ask with AskUserQuestion.
-  6. Write architecture.md only AFTER it returns, never during. Then continue at Phase 4.
+  6. Write the run's files only AFTER it returns, never during, as BOTH BRANCHES says.
 
 ── IF PLAN MODE IS ALREADY ACTIVE (adopt it) ─────────────────────────────────
 Say: "Plan mode is active. /dev:dev is adopting it as Phase 3."
 
   1. The plan file IS the Phase 3 artifact. Do not re-derive an approved architecture.
-  2. Run Phases 0-3 read-only. Write NOTHING except the plan file, and do not create the
-     session directory yet.
+  2. Write the user's request into the plan file first, word for word and in full, under
+     "## Request", and add there every answer the user gives. Then run Phases 0-3 read-only, in
+     order: stack (the detector returns its JSON), codebase investigation, questions, design.
+     Write the investigation into the plan file under "## Codebase context", at Standard
+     depth what phase3-planning.md Step 3.3b asks for under "## Requirements", then the
+     design under "## Architecture". Write nothing else, and create no session directory yet.
   3. End the plan file with the <dev-flow> footer (below), \`session: not-created\`.
   4. Call \`ExitPlanMode\`. Its dialog is the Phase 3.8 gate; do not ask twice.
-  5. After it returns, copy the approved plan to \${SESSION_PATH}/architecture.md and
-     resume at Phase 4.
+  5. After it returns, turn the plan into the run's files as BOTH BRANCHES says.
 
 ── BOTH BRANCHES ─────────────────────────────────────────────────────────────
+When the user rejects the plan with feedback that changes the behaviour, write the whole
+updated requirements into the plan under "## Requirements" before you present it again
+(phase3-planning.md Step 3.8).
+
 Approval ENDS the planning, it does not end the run. When ExitPlanMode returns, /dev:dev
-continues at Phase 4 in the same turn. Do not stop and wait, and do not ask whether to
-proceed — that approval was the gate.
+continues in the same turn. Do not stop and wait, and do not ask whether to proceed — that
+approval was the gate. Then:
+
+${planHandoff(null)}
 
 Plan mode permits writing exactly ONE file, the plan file, so the phase artifact gates
 cannot be satisfied while it is active. Exit first; never route around a gate that is

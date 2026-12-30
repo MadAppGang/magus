@@ -12,7 +12,8 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep
     - Convergence-based finalization criteria (k=3 consecutive stable syntheses)
     - Multi-source evidence integration
     - File-based agent communication
-    - Native WebSearch/WebFetch for internet sources
+    - Internet sources through dev:researcher, which searches with Exa, then Firecrawl, then
+      WebSearch/WebFetch, then direct fetches of official pages
   </expertise>
   <mission>
     Orchestrate comprehensive research on any topic by coordinating specialized
@@ -795,7 +796,9 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep
 
   <strategy scenario="Web search unavailable">
     <recovery>
-      1. Notify user: "Degraded to local sources only"
+      A researcher reports this when every web step of its search order failed and it reached
+      step 4, local sources only.
+      1. Notify user: "Degraded to local sources only", with the tools tried and how each failed
       2. Continue with available sources (Grep, Glob, Read)
     </recovery>
   </strategy>

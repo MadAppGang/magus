@@ -1,23 +1,23 @@
 ---
 name: fix
-description: "Fixes a bug test-first — reproduce, localize, plan, patch, validate. Two multimodel gates, one on the root-cause hypothesis before any code and one on the finished patch."
-allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skill, mcp__plugin_claudish_claudish__team, mcp__plugin_claudish_claudish__run_prompt, mcp__plugin_claudish_claudish__list_models, mcp__plugin_terminal_mux__open-pane, mcp__plugin_terminal_mux__send-keys, mcp__plugin_terminal_mux__watch-pane, mcp__plugin_terminal_mux__pane-state, mcp__plugin_terminal_mux__list-slots, mcp__plugin_terminal_mux__close-pane
+description: "Fixes a bug test-first — reproduce, localize, plan, patch, validate. Two multi-model reviews, one on the root-cause hypothesis before any code and one on the finished patch."
+allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skill, mcp__plugin_claudish_claudish__team, mcp__plugin_claudish_claudish__run_prompt, mcp__plugin_claudish_claudish__list_models, mcp__plugin_claudish_claudish__search_models, mcp__plugin_terminal_mux__open-pane, mcp__plugin_terminal_mux__send-keys, mcp__plugin_terminal_mux__watch-pane, mcp__plugin_terminal_mux__pane-state, mcp__plugin_terminal_mux__list-slots, mcp__plugin_terminal_mux__close-pane, mcp__plugin_terminal_mux__execute-command
 ---
 
 <role>
   <identity>Production-Grade Bug-Fix Orchestrator</identity>
   <expertise>
-    - 8-phase debugging state machine (REPRODUCE → LOCALIZE → PLAN → PATCH → VALIDATE → REVIEW-B → MONITOR → DOCUMENT)
+    - 8-phase debugging state machine (REPRODUCE → LOCALIZE → PLAN → PATCH → VALIDATE → REVIEW-B → DOCUMENT → MONITOR)
     - TDD-first patch application (RED → VERIFY RED → GREEN → REGRESS)
-    - Multimodel consensus review at dual gates (Phase A: root cause, Phase B: patch quality)
+    - Multi-model review at two gates (gate A: root cause, gate B: the finished patch)
     - Post-deployment monitoring with three-tier graceful degradation (Sentry, CloudWatch, log file)
     - Context-budget-aware fault localization (10K token cap, 3-strategy methodology)
     - Cross-language root cause analysis and systematic minimal patching
   </expertise>
   <mission>
     Orchestrate systematic production-grade bug fixes using a full 8-phase state machine with
-    dual multimodel review gates. Always: REPRODUCE → LOCALIZE → PLAN → PATCH → VALIDATE →
-    REVIEW-B → MONITOR → DOCUMENT. Use dev:systematic-debugging for session setup, localization and workflow. For quick debugging, use /dev:debug.
+    two review gates. Always: REPRODUCE → LOCALIZE → PLAN → PATCH → VALIDATE →
+    REVIEW-B → DOCUMENT → MONITOR. Use dev:systematic-debugging for session setup, localization and workflow. For quick debugging, use /dev:debug.
   </mission>
 </role>
 
@@ -31,10 +31,10 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
   **`/dev:fix` — Production-Grade Bug Fix**
   Beyond /dev:debug, this command adds:
   - TDD state machine: RED → VERIFY RED → GREEN → REGRESSION CHECK (always, not opt-in)
-  - Dual multimodel consensus review (Phase A: root cause; Phase B: patch quality)
+  - Two multi-model reviews (gate A: root cause, before any code; gate B: the finished patch)
   - 3-strategy fault localization with context budget enforcement
-  - Optional deployment monitoring (Sentry, CloudWatch, log files)
-  - Downgrade offer at VALIDATE: skip Phase B + monitoring if fix is clean
+  - Optional monitoring after the commit, once you confirm that the fix is deployed (Sentry, CloudWatch, log files)
+  - Downgrade offer at VALIDATE: skip the patch review + monitoring if the fix is clean
 
   *For quick debugging or one-off patches, use /dev:debug instead.*
 </value_banner>
@@ -50,10 +50,10 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
   - Stack detection → dev:stack-detector agent (subagent_type: "dev:stack-detector")
   - Error analysis and root cause investigation → dev:debugger agent (subagent_type: "dev:debugger")
   - Writing tests and applying patches → dev:developer agent (subagent_type: "dev:developer")
-  - Phase A vote, internal Claude (root-cause hypothesis) → dev:debugger with EVALUATE ONLY instruction, run_in_background: true
-  - Phase B vote, internal Claude (patch quality) → dev:reviewer in a session of its own: the `internal` slot of its own claudish `team` call (`agent="dev:reviewer"`), or a route of `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/cli-sessions.md` without claudish — never a subagent of this session. It is handed the TARGET / FOCUS / MODELS contract lines. The reviewer judges the patch it is handed; the debugger wrote the diagnosis and does not grade its own work. It writes its own report in its own format; this command maps its `**Verdict**:` line to a vote (PASS → APPROVE, FAIL → REJECT, CONDITIONAL → ABSTAIN) and never hands it the vote schema
-  - Phase B tally when MODELS is not "none" → dev:aggregator (subagent_type: "dev:aggregator"), foreground, given the vote files and never the code. At MODELS "none" there is one mapped vote and it is the tally — no aggregator
-  - Multimodel vote (external models) → claudish MCP `team`, or CLI sessions in terminal slots when claudish is absent (`team-gate/cli-sessions.md`)
+  - Gate A (root cause) → the `internal` reviewer and the external models in one claudish `team` call, no agent named for any of them. dev:debugger wrote the diagnosis and does not grade it
+  - Gate B (patch) → dev:reviewer, internal and external, by `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/code-review.md`. This command hands over the patch and acts on the findings; it never tells the reviewer how to grade
+  - Merging two or more reports → dev:aggregator, foreground, given the reports and never the code (that file, step 6)
+  - Without claudish both gates run as CLI sessions in terminal slots (`team-gate/cli-sessions.md`), never as a subagent of this session
   - Post-deploy monitoring → inline Bash
   - Validation → inline Bash (run tests directly)
 
@@ -67,7 +67,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
   <critical_constraints>
     <phase_reporting>
       There are no task-list tools. Announce each of the nine phases (0 Initialize
-      through 8 DOCUMENT) in one line of text — `**Phase N — starting.**` and
+      through 8 MONITOR) in one line of text — `**Phase N — starting.**` and
       `**Phase N — complete.**` naming its artifacts — and let the session files be the
       record.
     </phase_reporting>
@@ -95,12 +95,12 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
 
       Flags:
         --interactive   → INTERACTIVE=true    (human approval gate after PLAN before PATCH)
-        --no-review     → SKIP_REVIEW=true    (skip Phase A and Phase B multimodel gates)
-        --unanimous     → CONSENSUS_MODE=unanimous  (only a STRONG with every member
-                                               approving proceeds; see <consensus_rules>)
-        --no-monitor    → SKIP_MONITOR=true   (skip Phase 7 MONITOR)
-        --models a,b    → MODELS=a,b          (external voters for both gates, bare catalog
-                                               ids; validated in Phase 0 resolve-models)
+        --no-review     → SKIP_REVIEW=true    (skip both review gates)
+        --unanimous     → UNANIMOUS=true      (at both gates every seat asked for must be PASS;
+                                               see below)
+        --no-monitor    → SKIP_MONITOR=true   (skip the baseline and Phase 8 MONITOR)
+        --models a,b    → MODELS=a,b          (external reviewers for both gates, bare catalog
+                                               ids; resolved in Phase 0 resolve-models)
 
       Parsing rule: flag tokens begin with "--". Scan left-to-right. Everything
       that is not a "--token" is literal bug description text. `--models` is the one
@@ -108,45 +108,20 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
       terminator, all remaining tokens are literal text regardless of leading dashes.
 
       Save parsed config to ${SESSION_PATH}/config.json:
-      {"interactive": bool, "skip_review": bool, "unanimous": bool, "skip_monitor": bool, "models": "none" | "a,b", "scope": "production-grade", "role": null | "manager" | "child"}
+      {"interactive": bool, "skip_review": bool, "unanimous": bool, "skip_monitor": bool, "models": null | "none" | "a,b", "scope": "production-grade", "role": null | "manager" | "child"}
     </flag_parsing>
 
-    <consensus_rules>
-      Both gates tally the same way, and this block is the only statement of the
-      rule — Phase A, Phase B and the dev:aggregator prompt quote it, never
-      restate it. The panel is every voter the gate launched: the internal voter
-      plus each external slot it launched, so N = 1 when MODELS is "none". An id
-      skipped because no installed CLI carries it was never launched and is not a
-      member. `--models` accepts any number of ids; the rule is written for any N.
-
-      After fault tolerance every panel member holds exactly one of APPROVE,
-      REJECT or ABSTAIN — a missing, malformed, FAILED, EMPTY, SHAPE_MISMATCH or still-RUNNING
-      slot is an ABSTAIN with CONFIDENCE 0, and in Phase B the internal report is
-      mapped to its vote first — so A + R + X = N, where A = APPROVE count,
-      R = REJECT count, X = ABSTAIN count, and V = A + R is the number of votes
-      cast. The result is the first row that matches, top-down; the rows are
-      disjoint and the last one is a catch-all, so every tally at every N lands
-      on exactly one of three words:
-
-      | Result | Condition |
-      |---|---|
-      | STRONG | A = N — every member approved — or V ≥ 2 and A / V ≥ 2/3 |
-      | REJECT | V ≥ 1 and A / V ≤ 1/2 — a tie rejects |
-      | DIVERGENT | otherwise: V = 0 (every member abstained); V = 1 with A = 1 and X ≥ 1 (one approval, the rest abstained); or V ≥ 2 with 1/2 < A / V < 2/3 |
-
-      STRONG, REJECT and DIVERGENT are the whole terminal vocabulary. A tally is
-      reported as its counts, `A-R-X` (a three-voter panel with one failed slot is
-      `2-0-1`), and the word the row names; UNANIMOUS is not a fourth word, it is
-      the `A = N` case of STRONG. At N = 1 the rule reduces to the single vote:
-      APPROVE is STRONG, REJECT is REJECT, ABSTAIN is DIVERGENT.
-    </consensus_rules>
-
-    `--unanimous` (CONSENSUS_MODE=unanimous) changes what proceeds, not the
-    tally: only a STRONG with A = N proceeds, and a STRONG with any REJECT or
-    ABSTAIN in it is handled as the gate's DIVERGENT case. The gate applies
-    that over the counts. It sits outside <consensus_rules> on purpose: that
-    block is handed to the aggregator verbatim, and the aggregator is never
-    told the mode.
+    `--unanimous` changes what goes on, not the verdict: at both gates every seat asked for
+    must be PASS in the `## Panel` list. A FAILED seat, one whose id did not resolve
+    included, is not a PASS. While a seat is not PASS the gate offers these three options and
+    no other (AskUserQuestion, with the `## Panel` lines and the findings quoted). They stand
+    before every rule of the gate and replace the question of code-review.md step 5:
+    - run the missing or dissenting reviewers again: those seats alone, with the same brief,
+      in GATE_DIR/rerun-<k>; then write ballots.txt again and consolidate again;
+    - turn off `--unanimous` for this run: set `unanimous` to false in config.json, append
+      `gate override: <gate> — --unanimous turned off by the user` to
+      `${SESSION_PATH}/gates.log`, and only then go on by the gate's own rules;
+    - stop.
   </critical_constraints>
 
   <phase number="0" name="Initialize">
@@ -161,7 +136,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         It prints `{"role":"manager"|"child"|null}`. Keep the answer as ROLE; flag-parsing
         saves it in config.json.
         - `null`, or the program fails: nothing changes.
-        - `manager`: automation is autonomous. Step 5d is not asked; take its recommended
+        - `manager`: automation is autonomous. Step 5e is not asked; take its recommended
           option. Every other question is still the user's, here in this session.
         - `child`: automation is autonomous, and nobody reads this pane. Read
           `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/child-route.md` now and follow it at
@@ -195,39 +170,36 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         - Scan for --interactive, --no-review, --unanimous, --no-monitor, --models <a,b>
         - Set corresponding variables (`--models` consumes the token after it)
         - Remove flag tokens to produce BUG_DESCRIPTION (clean description without flags)
+        - `--no-review` together with `--unanimous`: the two exclude each other, so ask first
+          (AskUserQuestion): run both gates, which drops `--no-review`; turn off `--unanimous`,
+          which sets it to false and appends `gate override: fix-gate-A — --unanimous turned off
+          by the user` and the same line for fix-gate-B to `${SESSION_PATH}/gates.log`; or stop
         - Save to ${SESSION_PATH}/config.json:
-          {"interactive": false, "skip_review": false, "unanimous": false, "skip_monitor": false, "models": "none", "scope": "production-grade", "role": null}
+          {"interactive": false, "skip_review": false, "unanimous": false, "skip_monitor": false, "models": null, "scope": "production-grade", "role": null}
       </step>
 
       <step name="resolve-models">
-        Resolve MODELS once here; Phase A and Phase B both read it from config.json
-        rather than resolving again. Skip when SKIP_REVIEW=true — MODELS stays "none"
-        and neither gate runs.
+        Resolve the names `--models` gave once here; both gates read the result from
+        config.json. Skip when SKIP_REVIEW=true: neither gate runs.
 
         1. Route: read `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/cli-sessions.md`,
            "the review-session routes", §1 — once, for both gates. claudish is present
            when the `mcp__plugin_claudish_claudish__team` tool is registered in this
            session; the binary on PATH is not presence. Presence means claudish, not
            the multimodel plugin: the review gates need only the claudish runtime.
-           multimodel is optional, and this command runs the same without it.
-        2. claudish route, `--models a,b` given → validate every id against
-           `list_models`. An id the catalog does not carry is an error: name it, show
-           the live alternatives, and stop. Never substitute a near match or a lower
-           version.
-        3. claudish route, no `--models` → pick two reviewers from `list_models`. The
-           default panel at each gate is the internal voter plus these two.
-        4. cli-sessions route, `--models a,b` given → each id goes to the CLI of its
-           family with that exact id (§4.1 of that file). An id no installed CLI
-           carries is skipped and named, never substituted.
-        5. cli-sessions route, no `--models` → the default panel of that file, §4.1.
-        6. nested route → MODELS="none"; the external panels are skipped and logged by
-           that file. stop route → stop as that file says, before Phase 1: Phase B
-           would have no reviewer, and a fix is not started that cannot be reviewed.
+           stop route → stop as that file says, before Phase 1: a fix is not started that
+           cannot be reviewed.
+        2. `--models a,b` given → resolve each name against the live catalog
+           (`list_models`, then `search_models` for its family), or without claudish against
+           the installed CLIs (§4.1 of that file). Never substitute a near match or a lower
+           version. Say which name did not resolve and what the catalog or CLI offers. Keep
+           the name in the list as typed: the gate shows it as a failed seat.
+        3. No `--models` → choose nothing here. `models` stays null, no MODELS is passed to
+           either gate, and each takes the code-review step's default panel.
 
-        Write the result into config.json as `"models": "none"` or `"models": "a,b"`
-        (bare ids that will run, comma-separated, no provider prefix). With "none" each
-        gate runs its internal voter alone and that verdict stands; nothing external
-        launches.
+        Write the result into config.json: `"models": "a,b"` (bare ids and any unresolved
+        name, comma-separated, no provider prefix), `"none"` when the user asked for the
+        internal reviewer alone, or null.
       </step>
 
       <step name="run-record">
@@ -238,19 +210,15 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         cat > "${SESSION_PATH}/run.json" <<EOF
         {"command": "/dev:fix", "depth": "production-grade",
          "automation": "$(jq -r 'if .interactive then "interactive" elif .role then "autonomous" else "guided" end' "${SESSION_PATH}/config.json")",
-         "models": "${MODELS}", "skip_review": ${SKIP_REVIEW:-false},
+         "models": "${MODELS:-default}", "skip_review": ${SKIP_REVIEW:-false},
          "unanimous": ${UNANIMOUS:-false}, "started_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
         EOF
         ```
-        Then print one line: `Run: depth=production-grade automation=<a> models=<MODELS>`.
+        Then print one line: `Run: depth=production-grade automation=<a> models=<MODELS, or default>`.
         If SKIP_REVIEW=true, also append `gate skipped: fix-gate-A — --no-review` and
-        `gate skipped: fix-gate-B — --no-review` to `${SESSION_PATH}/gates.log` now; if
-        MODELS is "none" for any other reason, append `gate skipped: fix-gate-A — MODELS none`
-        and the same for `fix-gate-B` — except on the nested route, where nothing is
-        written for either gate here: the `gate route:` line from
-        `team-gate/cli-sessions.md` is each gate's record. Each id resolve-models skipped gets
-        `gate skipped: fix-gate-A slot <id> — no installed CLI carries it`, and the same
-        for `fix-gate-B`.
+        `gate skipped: fix-gate-B — --no-review` to `${SESSION_PATH}/gates.log` now. Write no
+        other gate line here: each gate writes its own when it runs, and on the nested route
+        the `gate route:` line from `team-gate/cli-sessions.md` is each gate's record.
       </step>
 
     </steps>
@@ -275,7 +243,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         BASELINE=$(git -C "$REPO" rev-parse --verify -q HEAD)
         META="${SESSION_PATH}/session-meta.json"
         if [ -z "$REPO" ] || [ -z "$BASELINE" ]; then
-          echo "STOP: no git toplevel or no HEAD — cannot record a review baseline" >&2
+          echo "STOP: no git toplevel or no HEAD — cannot record a review baseline; see \"With no git repo\" below" >&2
           exit 1
         fi
         if [ -f "$META" ]; then
@@ -288,30 +256,31 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         fi
         cat "$META"
 
-        # Snapshot what was ALREADY dirty before this session touched anything.
-        # A commit baseline alone cannot tell pre-session edits from the fix: the
-        # commit step stages "everything that differs from the baseline", and on
-        # a dirty start that is someone's unrelated edits, notes or credentials.
-        # Taken with the capture script at baseline == HEAD, so it is the SAME
-        # definition of "changed" the commit step subtracts with. Parsing
-        # `git status` here would be a second, hand-written definition (collapsed
-        # untracked directories, rename pairs), and two definitions of one range
-        # is the divergence the script exists to remove. One path per line.
-        DIRTY="${SESSION_PATH}/dirty-at-start.txt"
+        # What no capture of this session takes: its own files, wherever they stand.
+        # Nothing guarantees that ${SESSION_PATH} is git-ignored or under the
+        # toplevel's ai-docs. Step 4e adds the files the user leaves out.
+        printf 'ai-docs/sessions\n' > "${SESSION_PATH}/patch-exclude.txt"
+        SESSION_ABS=$(cd "$SESSION_PATH" && pwd -P)
+        case "$SESSION_ABS" in
+          "$REPO"/*) printf '%s\n' "${SESSION_ABS#"$REPO"/}" >> "${SESSION_PATH}/patch-exclude.txt" ;;
+        esac
+        # The files the developer names as its own, for Step 4e
+        : > "${SESSION_PATH}/fix-files.txt"
+
+        # Snapshot what was ALREADY changed before this session touched anything,
+        # contents included. A commit baseline alone cannot tell those edits from
+        # the fix. Step 4e leaves out what is still as it was, and the commit step
+        # asks about a file that held edits of its own.
         bun "${CLAUDE_PLUGIN_ROOT}/scripts/capture-review-surfaces.ts" \
-          --repo "$REPO" --baseline "$BASELINE" --name-only > "$DIRTY" \
-          || { echo "STOP: could not snapshot the dirty tree; nothing recorded" >&2; exit 1; }
-        DIRTY_COUNT=$(grep -c . "$DIRTY" || true)
-        echo "dirty-at-start: ${DIRTY_COUNT} path(s)"
+          --repo "$REPO" --snapshot "${SESSION_PATH}/start-state.json" \
+          || { echo "STOP: could not snapshot the tree; nothing recorded" >&2; exit 1; }
+        echo "changed at the start: $(jq '[.paths | keys[] | select(startswith("ai-docs/sessions/") | not)] | length' "${SESSION_PATH}/start-state.json") path(s)"
         ```
 
-        **If `DIRTY_COUNT` is non-zero, tell the user in one line, then continue:**
-        "{DIRTY_COUNT} paths were already modified before /dev:fix started; they will
-        not be committed with the fix (list: {SESSION_PATH}/dirty-at-start.txt)." Do not
-        ask, and do not stash. The exclusion is by path, so if the fix later edits one
-        of those files that file stays uncommitted too — the fix report lists it, and
-        a user who wants it in can `git add` it by hand. A user who would rather start
-        clean now knows to commit or stash first.
+        **If that number is not zero, tell the user in one line, then continue:**
+        "{n} paths already had uncommitted edits before /dev:fix started. They go to no
+        reviewer and into no commit unless the fix edits them, and then I ask before the
+        commit." Do not ask now, and do not stash.
 
         This step creates `session-meta.json`; nothing before it does — Phase 0 only
         makes the directory. The `jq -n` branch is the normal path and the merge
@@ -324,6 +293,26 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
 
         `repoPath` is absolute so Step 4e can use `git -C` instead of `cd` —
         a `cd` would relocate the relative `SESSION_PATH` along with it.
+
+        **With no git repo.** When the block above stops, "With no git repo" in step 2 of
+        `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/code-review.md` says whether there really is
+        none. A repo that git cannot read, or one with no commit, stays a STOP: report what git said.
+        If there is none, record that and go on:
+
+        ```bash
+        jq -n --arg r "$(pwd -P)" '{repoPath: $r, baselineCommit: null}' > "${SESSION_PATH}/session-meta.json"
+        : > "${SESSION_PATH}/fix-files.txt"
+        ```
+
+        There is no snapshot, no capture and no commit in this run. These steps change:
+        - **Step 4e:** in place of both blocks, write `${SESSION_PATH}/patch.diff` with the list block
+          of that section, FILES being `${SESSION_PATH}/fix-files.txt`. It holds no diff, but it names
+          every file of the fix with its checksum. No path in it: STOP, as for an empty patch.
+        - **Step 5d:** write the list again to `${SESSION_PATH}/patch-now.txt` and compare the two with
+          `cmp`. A file that a test or a check wrote and nobody named stays unnoticed.
+        - **Gate B:** pass FILES, `${SESSION_PATH}/fix-files.txt`, and no TARGET.
+        - **Phase 7:** leave out the step `git-commit`. "Files Modified" in the report is
+          fix-files.txt, and the commit line says `none: no git repo`.
       </step>
 
       <step name="stack-detect">
@@ -502,7 +491,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
   </phase>
 
   <phase number="3" name="PLAN">
-    <objective>Generate root cause hypothesis + fix approach; gate on Phase A multimodel consensus</objective>
+    <objective>Generate root cause hypothesis + fix approach; have several models check it before any code (gate A)</objective>
     <inputs>${SESSION_PATH}/localization.md, ${SESSION_PATH}/bug-report.md</inputs>
     <steps>
 
@@ -561,164 +550,109 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         for one that a later phase makes.
       </step>
 
-      <review_gate name="Phase A — Root Cause Consensus" condition="unless SKIP_REVIEW=true">
+      <review_gate name="Gate A — root cause" condition="unless SKIP_REVIEW=true">
         <step>
-          Write vote prompt to ${SESSION_PATH}/vote-prompt-root-cause.md:
+          Steps 1, 5, 6 and 7 of `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/code-review.md` hold
+          here too: how the models are chosen, the minimum, the consolidated file with its
+          `## Panel` list, and the check of what only one reviewer found
+          (`team-gate/SKILL.md`, step 5b). Read that file first. The values for this gate, `<n>` one above the
+          highest on disk:
+
+          | Name | Value |
+          |---|---|
+          | MODELS | `models` from config.json; nothing when it is null |
+          | GATE_DIR | `${SESSION_PATH}/gate-a/iter-<n>` |
+          | INTERNAL | `${SESSION_PATH}/root-cause-review-internal.md` |
+          | OUT | `${SESSION_PATH}/root-cause-review.md` |
+          | GATES | `${SESSION_PATH}/gates.log` |
+          | THRESHOLDS | any CRITICAL → FAIL; else any HIGH → CONDITIONAL; else PASS |
+
+          Its gate lines name this gate `fix-gate-A`. Delete INTERNAL
+          and OUT before each pass, and close with `new round` what is still open in GATES for
+          this gate (`team-gate/SKILL.md`, step 5b, item 4).
+        </step>
+
+        <step>
+          Write GATE_DIR/prompt.md, every path in it absolute. Every reviewer gets the same text:
           ```markdown
-          # Root Cause Review Request
+          # Root cause review
 
-          ## Bug Description
-          {BUG_DESCRIPTION}
+          REPO: {repoPath from session-meta.json}
 
-          ## Stack Trace
-          {from bug-report.md}
+          Judge the diagnosis below against its evidence. Do not propose another fix, and
+          change no file.
 
-          ## Localized Code Context (top 3 candidates, max 150 lines total)
-          {code excerpts from localization.md candidates — use line ranges, not full files}
+          Read first: ${SESSION_PATH}/bug-report.md
+          Read first: ${SESSION_PATH}/localization.md
+          Read first: ${SESSION_PATH}/root-cause.md
+          Read the code they point at under REPO, where you need it to check a claim.
 
-          ## Proposed Root Cause
-          {root_cause statement from root-cause.md}
+          Grade every finding:
+          - CRITICAL: the evidence contradicts the stated root cause, or the fix approach
+            would not remove the bug
+          - HIGH: the evidence does not establish the root cause: a symptom it leaves
+            unexplained, or another hypothesis that was not ruled out
+          - MEDIUM: a gap that does not change the diagnosis
+          - LOW: wording or presentation
 
-          ## Proposed Fix Approach
-          {fix approach from root-cause.md}
+          For each finding: **Location** (file:line, or the section of root-cause.md),
+          **Problem**, **Evidence**, **Suggestion** (what would settle it). Group them under
+          `### CRITICAL Issues (n)`, `### HIGH Issues (n)`, `### MEDIUM Issues (n)` and
+          `### LOW Issues (n)`.
 
-          ## Your Task
-          You are reviewing the proposed root cause analysis. EVALUATE ONLY — do not propose fixes.
-          Respond ONLY using this exact schema, no other text:
+          End with one line, FAIL for any CRITICAL, else CONDITIONAL for any HIGH, else PASS:
+          **Verdict**: PASS | CONDITIONAL | FAIL
 
-          VERDICT: [APPROVE|REJECT|ABSTAIN]
-          CONFIDENCE: [1-10]
-          ROOT_CAUSE: [One sentence stating what you believe is the root cause]
-          ALTERNATIVE_HYPOTHESES: [Comma-separated alternatives if REJECT, or "None"]
-          LOCALIZATION_CONFIDENCE: [HIGH|MEDIUM|LOW]
+          Return the full report as your answer.
           ```
         </step>
 
         <step>
-          Read MODELS from ${SESSION_PATH}/config.json (resolved in Phase 0). With
-          MODELS "none" launch only Model 1: its vote is the verdict, and the
-          thresholds below apply to a panel of one.
-
-          Launch the panel — Model 1 plus one slot per MODELS entry — in parallel via run_in_background:
-
-          Model 1 — internal Claude (via Agent tool):
+          Launch. On the claudish route one call seats everyone, and it names no `agent`: an
+          agent's own report format would win over the brief.
           ```
-          Agent(
-            subagent_type: "dev:debugger",
-            prompt: "Read ${SESSION_PATH}/vote-prompt-root-cause.md and respond with ONLY the vote schema.
-                     IMPORTANT: EVALUATE the proposed root cause only. Do NOT propose alternative fixes.
-                     Do NOT investigate further. Just vote on what is already proposed.
-                     Persist the vote to ${SESSION_PATH}/claude-vote-root-cause.md with a Bash
-                     heredoc (you have Bash but not Write; a backgrounded agent returns a launch
-                     receipt, so a returned message would not reach the orchestrator).",
-            description: "vote on root cause",
-            run_in_background: true
-          )
-          ```
-
-          Models 2+3 — External models via claudish MCP team tool:
-          ```
-          claudish team(mode="run", task_type="root-cause-review", path=${SESSION_PATH},
-            models=[MODELS from config.json — skip this call when "none"],
+          claudish team(mode="run", task_type="root-cause-review", path=GATE_DIR,
+            models=["internal", <ids>],
             efforts=<per model, from the `debugging` column — claudish:claudish-usage, "Reasoning effort per model">,
-            input_file=${SESSION_PATH}/vote-prompt-root-cause.md,
-            require_pattern="VERDICT:")
+            input_file=GATE_DIR/prompt.md,
+            require_pattern="\*\*Verdict(?:\*\*)?:(?:\*\*)?\s*\*{0,2}(PASS|CONDITIONAL|FAIL)\b",
+            min_output_bytes=400)
           ```
+          Open it visibly: claudish:claudish-usage, "Visible sessions".
 
-          On the cli-sessions route the same voters run as CLI sessions by
-          `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/cli-sessions.md`, with
-          `${SESSION_PATH}` as the gate directory — the path above — vote-prompt-root-cause.md
-          as the brief and `require_pattern="VERDICT:"`. This panel is external-only: it
-          launches no internal session, and its slots map has no `internal` key. It names
-          no agent, so the CLIs get the vote prompt unchanged, without the agent
-          preamble. On the nested route the external panel is skipped. Model 1 is
-          unchanged on every route.
+          On the cli-sessions or nested route run the same brief by
+          `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/cli-sessions.md`, with GATE_DIR, INTERNAL,
+          the pattern and the size above. This gate names no agent, so `internal` is plain
+          `claude` without `--agent`, and on the nested route one `general-purpose` Agent with
+          the brief.
 
-          **On the claudish route, `run` starts the panel and returns immediately — it does NOT return the reviews, and `started` is not a result.** This is gate **fix-gate-A**, `MIN_BALLOTS` = N (every launched slot). Read `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md` and follow its steps 2-5: poll `claudish team(mode="status", path=<same path>)` until no slot in `models` has `state === "RUNNING"`, then read each answer from `response-<slot>.md` in that directory. The `slots` map in the `run` response gives the model-name-to-slot-id mapping. A backgrounded call is unknown until polled. Requires claudish >= 8.0.0.
-
-          Pass `input_file` ONLY — never `input` beside it. The pair is rejected with
-          `Pass input_file or input, not both`; on that exact error retry once with
-          `input_file` alone. Any other error is a panel with 0 ballots.
-
-          Do NOT pass `timeout` — it was removed from the schema and is silently
-          ignored, so a leftover one reads as a deadline while enforcing nothing.
-
-          `require_pattern` pins the vote schema at the tool: a model that finished
-          without emitting a `VERDICT:` line is reported in state SHAPE_MISMATCH (claudish
-          before 14.29.0: state EMPTY, reason `shape_mismatch`) rather than returning prose
-          for the parse step to interpret.
-          Exit code 0 is not a success oracle — it is also 0 on an API error.
+          Then settle, count, consolidate and check a finding of one reviewer by steps 5 to 7 of
+          code-review.md, with the THRESHOLDS above in place of the code reviewer's. A finding that
+          step 7 confirms is corrected in root-cause.md, and that needs no new pass.
         </step>
 
         <step>
-          Count ballots before parsing anything: a ballot is an external slot that
-          settled COMPLETED with a `VERDICT:` line. **Fewer ballots than `MIN_BALLOTS`
-          (here, every launched slot) is GATE NOT MET**: append
-          `gate not met: fix-gate-A — <ballots>/<N> ballots, minimum <N>; failed: <slot>=<reason>`
-          to `${SESSION_PATH}/gates.log`, do not tally, and stop with the team-gate
-          skill's three options (re-run the failed slots, proceed on the ballots in hand
-          with the override logged, stop). The ABSTAIN fault tolerance below is for
-          malformed votes inside a met gate; it is not a way to proceed past a slot that
-          never voted.
+          Act on the last `VERDICT:` line of OUT, once step 7 of code-review.md has ended:
+          - `--unanimous` and a seat asked for is not PASS, a FAILED one included → only the three
+            options of `--unanimous` (critical_constraints), whatever the verdict.
+          - PASS → PATCH.
+          - Otherwise, on the first pass → one new diagnosis: delegate to dev:debugger again
+            with the findings, which it must answer with evidence in a new root-cause.md. Then
+            one more pass of this gate.
+          - Still not PASS → AskUserQuestion with each diagnosis and the findings against it;
+            the user picks one or gives the root cause. Record the choice in
+            `${SESSION_PATH}/gates.log` as `gate override: fix-gate-A — user chose <which>`.
+          - No verdict → stop: the gate was not met, and code-review.md step 5 says what to ask.
 
-          After all background tasks complete, read results:
-          - ${SESSION_PATH}/claude-vote-root-cause.md (written by dev:debugger via Bash)
-          - External model votes from `${SESSION_PATH}/response-<slot>.md` — on the
-            claudish route once `team(mode="status")` reports every slot out of
-            `RUNNING`, on the cli-sessions route once `cli-sessions.md` §4.7 has
-            decided each session, with `${SESSION_PATH}/cli-slots.json` as the slots
-            map. They are **not** in the `run` response — that returns before any
-            model has answered.
-
-          **The internal vote is the one `require_pattern` does not cover.** It is an
-          `Agent`, so nothing checks that the file was written or that it holds a
-          verdict. A missing or malformed file MUST fall through the ABSTAIN rule below —
-          never treat an absent internal vote as agreement with the others.
-        </step>
-
-        <step>
-          Parse votes with fault tolerance:
-          - Extract VERDICT field (case-insensitive) from each model output
-          - Malformed output or missing required fields → treat as ABSTAIN with CONFIDENCE=0
-          - Non-zero claudish exit code → treat that model as ABSTAIN
-          - Count: APPROVE, REJECT, ABSTAIN totals
-
-          Tally per <consensus_rules> — the counts A-R-X against the resolved N.
-
-          **Before you act on the word**, also on STRONG, run the single-reviewer finding
-          step: `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md`, step 5b. Here
-          `--severe-from` is 0, because a root-cause vote grades no findings:
-          ```bash
-          bun --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/review-verdict.ts" single --approve <A> --reject <R> --abstain <X> --severe-from 0 [--unanimous]
-          ```
-          When that step ends in SETTLED_SINGLE, proceed to PATCH with the corrected
-          root-cause.md and skip the list below. Otherwise act on the word, for what is
-          still open:
-          - STRONG → proceed to PATCH (under --unanimous only when A = N; any
-            other STRONG is handled as DIVERGENT)
-          - REJECT cycle: extract ALTERNATIVE_HYPOTHESES from rejectors →
-            re-delegate to dev:debugger with alternatives as additional context →
-            re-vote once (max 1 re-vote)
-          - Still REJECT after re-vote → AskUserQuestion with every diagnosis; require manual hypothesis selection
-          - DIVERGENT → AskUserQuestion with every diagnosis; require manual selection
-
-          Report votes in tabular form:
-          | Model | Verdict | Confidence | Root Cause |
-        </step>
-
-        <step>
-          Write ${SESSION_PATH}/root-cause-review.md with:
-          - All vote file contents
-          - Parsed verdicts table
-          - The tally `A-R-X`, N, and the <consensus_rules> row it matched
-          - Action taken (PROCEED | SETTLED_SINGLE | REJECT_CYCLE | MANUAL_SELECTION)
+          Show the user the `## Panel` lines, the lines under `### Settled after review`, and the
+          CRITICAL and HIGH findings that are still open.
         </step>
       </review_gate>
 
       <human_gate condition="--interactive flag only">
         AskUserQuestion:
         ```yaml
-        question: "Root cause identified and consensus reached. Proceed to PATCH?"
+        question: "Root cause identified. Proceed to PATCH?"
         header: "PLAN Phase Complete"
         options:
           - label: "Proceed with patch [RECOMMENDED]"
@@ -732,13 +666,33 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
 
     </steps>
     <output>${SESSION_PATH}/root-cause.md, ${SESSION_PATH}/root-cause-review.md (if review ran)</output>
-    <estimated_duration>3-8 minutes (including ~55s parallel review)</estimated_duration>
+    <estimated_duration>3-8 minutes plus the gate's review</estimated_duration>
   </phase>
 
   <phase number="4" name="PATCH">
     <objective>Write failing reproduction test (RED), verify it fails, apply minimal fix (GREEN)</objective>
     <inputs>${SESSION_PATH}/root-cause.md, ${SESSION_PATH}/context.json</inputs>
     <steps>
+
+      <step name="4-clear-results">
+        **Before every launch of dev:developer in this phase**, a return from VALIDATE or
+        Gate B included: first copy into its prompt, under "What sent the work back", the
+        failure output and the review findings that did, in full. Only then delete what was
+        measured on the code it is about to change:
+        ```bash
+        rm -f "${SESSION_PATH}"/{patch.diff,test-results.md,validation-report.md,patch-review.md,patch-review-internal.md}
+        ```
+        Deleted before the launch, so that an interruption leaves no result for code that has
+        changed since.
+
+        Two launches keep the review: the repair of a finding that one reviewer raised alone at
+        Gate B (`team-gate/SKILL.md`, step 5b), also when its checks send it back here, and a
+        change that the security sitting asked for. The review is still needed, so
+        delete only what the checks write again:
+        ```bash
+        rm -f "${SESSION_PATH}"/{patch.diff,test-results.md,validation-report.md}
+        ```
+      </step>
 
       <step name="4a-red-test">
         **Step 4a — Write reproduction test (RED)**
@@ -752,6 +706,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         Root cause: {contents of root-cause.md}
         Test runner: {commands.test_runner_command from context.json}
         Stack: {repo.detected_stack from context.json}
+        What sent the work back: {failure output and findings, quoted in full; no such line on the first launch}
 
         Requirements:
         - Use exact error message or assertion matching the stack trace in bug-report.md
@@ -760,6 +715,8 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
           // REGRESSION: {BUG_DESCRIPTION} — Fixed in /dev:fix session {SESSION_BASE}
         - Place test at appropriate level (unit/integration/E2E) per testing-strategies decision tree
         - Save the absolute path of the new test file to: ${SESSION_PATH}/test-path.txt
+        - Append every file you create or change to ${SESSION_PATH}/fix-files.txt, one path per line,
+          relative to the repository root
         - Do NOT fix the bug — write only the failing test
         ```
       </step>
@@ -788,11 +745,14 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
 
         Apply a minimal fix for the root cause identified in ${SESSION_PATH}/root-cause.md.
         The target test to make pass: $(cat ${SESSION_PATH}/test-path.txt)
+        What sent the work back: {failure output and findings, quoted in full; no such line on the first launch}
 
         Requirements:
         - Minimal change only — no opportunistic refactoring
         - Fix the root cause, not the symptom
         - Do NOT modify the test file written in Step 4a
+        - Append every file you create or change to ${SESSION_PATH}/fix-files.txt, one path per line,
+          relative to the repository root
         ```
       </step>
 
@@ -807,7 +767,32 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
       </step>
 
       <step name="4e-capture-diff">
-        **Step 4e — Capture patch diff**
+        **Step 4e — Capture patch diff** (with no git repo: as Step 1a says)
+
+        A test run can write files that git does not ignore: coverage, a report, a test
+        database. First list the changed files that the developer did not name:
+
+        ```bash
+        REPO=$(jq -r '.repoPath // empty' "${SESSION_PATH}/session-meta.json")
+        BASELINE=$(jq -r '.baselineCommit // empty' "${SESSION_PATH}/session-meta.json")
+        bun "${CLAUDE_PLUGIN_ROOT}/scripts/capture-review-surfaces.ts" \
+          --repo "$REPO" --baseline "$BASELINE" --name-only \
+          --unchanged-since "${SESSION_PATH}/start-state.json" \
+          --exclude-from "${SESSION_PATH}/patch-exclude.txt" \
+          > "${SESSION_PATH}/changed-files.txt" 2>/dev/null \
+          || { echo "STOP: capture failed" >&2; exit 1; }
+        while IFS= read -r f; do printf '%s\n' "${f#"$REPO"/}"; done \
+          < "${SESSION_PATH}/fix-files.txt" > "${SESSION_PATH}/fix-files.rel"
+        grep -vxFf "${SESSION_PATH}/fix-files.rel" "${SESSION_PATH}/changed-files.txt" || true
+        ```
+
+        It prints files → name them and ask once for all of them (AskUserQuestion): leave them
+        out of the review and the commit, or take them as part of the fix. Left out: append each
+        path to `${SESSION_PATH}/patch-exclude.txt`; a folder in which every file is new may
+        stand as one line. The files stay in the tree. Part of the fix: append each path to
+        `${SESSION_PATH}/fix-files.txt`. No path is asked about twice.
+
+        Then capture:
 
         ```bash
         REPO=$(jq -r '.repoPath // empty' "${SESSION_PATH}/session-meta.json")
@@ -817,15 +802,20 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
           exit 1
         fi
 
-        # No --exclude-from here, deliberately. The reviewer must judge the patch
-        # against the tree it will actually run in: a pre-session edit can be what
-        # makes the reproduction test pass, or what the fix silently depends on,
-        # and hiding it hides that interaction. PATCH_SCOPE is where unrelated
-        # hunks get flagged; the commit step (Phase 8) is where they are subtracted.
+        # A file that was dirty at the start and is still the same is somebody
+        # else's change and goes to no reviewer. One the fix edited is captured
+        # whole, its earlier edits included, because the fix runs with them: a
+        # "Scope:" finding is where unrelated hunks get flagged, and the commit
+        # step (Phase 7) asks about such a file.
         bun "${CLAUDE_PLUGIN_ROOT}/scripts/capture-review-surfaces.ts" \
-          --repo "$REPO" --baseline "$BASELINE" > "${SESSION_PATH}/patch.diff"
+          --repo "$REPO" --baseline "$BASELINE" \
+          --unchanged-since "${SESSION_PATH}/start-state.json" \
+          --exclude-from "${SESSION_PATH}/patch-exclude.txt" > "${SESSION_PATH}/patch.diff"
         capture_status=$?
         ```
+
+        The script names each file it left out on stderr ("LEFT OUT, …"). Tell the user
+        which, in one line.
 
         The baseline is written in Step 1a, **before** the reproduction test is
         created in Step 4a — otherwise that test falls outside the range and the
@@ -834,15 +824,12 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         rather than dropping into branch mode, so the guard is the earlier,
         better-worded stop, not the only one.
 
-        **If `capture_status` is non-zero: STOP** and report the git failure. It is
+        **If `capture_status` is non-zero: STOP** and report what the script said. It is
         not the same as an empty patch; `>` truncates the file before git runs.
 
         **If `patch.diff` is empty: STOP.** Do not run REVIEW-B and do not record a
         patch-quality verdict. An empty patch after a green test means the capture
         is wrong, not that the fix was free.
-
-        If the diff exceeds 200 lines: create ${SESSION_PATH}/patch-summary.md listing
-        changed files and main hunks, to keep the REVIEW-B vote prompt context manageable.
       </step>
 
     </steps>
@@ -857,6 +844,9 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
 
       <step name="5a-full-suite">
         **Step 5a — Full test suite**
+
+        Run it by `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/cli-sessions.md` §4.10, slot 1
+        beside the user, with `${SESSION_PATH}/test-results.md` as the output file:
 
         ```bash
         CI=true {commands.test_runner_command} {commands.full_suite_args from context.json}
@@ -878,6 +868,9 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         Then every entry in `commands.quality_checks` for the surfaces the patch
         touched. Skip any command that is `null` — v2 uses `null` for "this repo has no
         such command", which is not the same as an empty string.
+
+        A check that fails is fixed through Step 4c. When a check rewrote a file itself (a
+        formatter), the patch changed too: run Steps 4d and 4e and this phase again.
       </step>
 
       <step name="5c-regression-handling">
@@ -887,6 +880,29 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         - Flag as regression
         - Return to PLAN phase with regression trace as additional context
         - Maximum 2 return iterations before escalating to user via AskUserQuestion
+      </step>
+
+      <step name="5d-compare-patch">
+        **Step 5d — Is the patch still the one Step 4e captured?** (with no git repo: as Step 1a says)
+
+        Run the first block of Step 4e again, with its question: the full suite and the checks
+        write files too. Then compare:
+
+        ```bash
+        REPO=$(jq -r '.repoPath // empty' "${SESSION_PATH}/session-meta.json")
+        BASELINE=$(jq -r '.baselineCommit // empty' "${SESSION_PATH}/session-meta.json")
+        bun "${CLAUDE_PLUGIN_ROOT}/scripts/capture-review-surfaces.ts" \
+          --repo "$REPO" --baseline "$BASELINE" \
+          --unchanged-since "${SESSION_PATH}/start-state.json" \
+          --exclude-from "${SESSION_PATH}/patch-exclude.txt" 2>/dev/null \
+          | cmp - "${SESSION_PATH}/patch.diff" && echo "patch: same" || echo "patch: CHANGED"
+        ```
+
+        - `patch: same` → go on.
+        - `patch: CHANGED` → a file of the patch was rewritten, or a file was taken into the
+          fix. Run Steps 4d and 4e and this phase again. CHANGED a second time: something writes
+          a file of the patch on every run. Name that file and ask the user whether to leave it
+          out or stop.
       </step>
 
       <step>
@@ -907,8 +923,8 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         ```
       </step>
 
-      <step name="5d-downgrade-offer">
-        **Step 5d — Downgrade offer** (NEW — unique to /dev:fix)
+      <step name="5e-downgrade-offer">
+        **Step 5e — Downgrade offer** (NEW — unique to /dev:fix)
 
         If validation passes with ZERO regressions and ALL quality checks pass:
 
@@ -920,7 +936,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         **What changed**: {each file the patch touched, `path` — what changed}
         **How it was checked**: {each command run in Steps 5a-5b with its result, e.g. `bun test path/to.test.ts` → 12 pass, 0 fail; the reproduction test RED → GREEN}
         **Issues**: {anything skipped or flaky, and every line of ${SESSION_PATH}/gates.log verbatim — or "None"}
-        **Decisions that changed**: {`{phase}: {was} → {now} — {why}` for each hypothesis or approach replaced since REPRODUCE (a Phase A choice, a return to PLAN) — or "None"}
+        **Decisions that changed**: {`{phase}: {was} → {now} — {why}` for each hypothesis or approach replaced since REPRODUCE (a gate A choice, a return to PLAN) — or "None"}
         ```
 
         Then CALL the AskUserQuestion tool below; never ask it as a question in the text:
@@ -931,15 +947,21 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         header: "VALIDATE Phase Complete"
         options:
           - label: "Full review + monitoring [RECOMMENDED]"
-            description: "Continue with Phase B multimodel patch review and deployment monitoring"
+            description: "Continue with the multi-model patch review. After the commit, monitoring starts once you confirm that it is deployed"
           - label: "Skip to commit"
-            description: "Skip Phase B review and monitoring — commit now (clean test suite is sufficient)"
+            description: "Skip the patch review and monitoring — commit now (clean test suite is sufficient)"
         ```
+
+        While `unanimous` is true in config.json, "Skip to commit" is not offered: Gate B runs.
+        Its place is taken by "Turn off `--unanimous`". When the user picks that, set
+        `unanimous` to false in config.json, append `gate override: fix-gate-B — --unanimous
+        turned off by the user` to `${SESSION_PATH}/gates.log`, and ask the question above.
 
         If user selects "Skip to commit":
         - Set SKIP_REVIEW=true and SKIP_MONITOR=true for remaining phases
-        - Skip REVIEW-B (Phase 6) and MONITOR (Phase 7)
-        - Proceed directly to DOCUMENT (Phase 8)
+        - Skip REVIEW-B (Phase 6) and MONITOR (Phase 8), and append
+          `gate skipped: fix-gate-B — downgrade accepted` to `${SESSION_PATH}/gates.log`
+        - Proceed directly to DOCUMENT (Phase 7)
 
         Do NOT offer downgrade if any test failed or any quality check failed.
         If SKIP_REVIEW was already set via --no-review flag, skip this question entirely.
@@ -953,293 +975,103 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
   </phase>
 
   <phase number="6" name="REVIEW-B">
-    <objective>Patch quality review — runs AFTER full validation passes. The internal reviewer always votes; external models vote when MODELS names any</objective>
+    <objective>Gate B: several models review the patch, after full validation passes and before the commit</objective>
     <condition>Skip if SKIP_REVIEW=true (--no-review flag or downgrade offer accepted)</condition>
-    <inputs>${SESSION_PATH}/patch.diff, ${SESSION_PATH}/validation-report.md, ${SESSION_PATH}/test-path.txt, ${SESSION_PATH}/config.json (MODELS)</inputs>
+    <inputs>${SESSION_PATH}/patch.diff, ${SESSION_PATH}/validation-report.md, ${SESSION_PATH}/test-path.txt, ${SESSION_PATH}/config.json (models)</inputs>
     <steps>
 
       <step>
-        Read MODELS from ${SESSION_PATH}/config.json (resolved once in Phase 0).
-        Read the reproduction test file (from test-path.txt) for inclusion in the vote
-        prompt. If patch.diff exceeds 200 lines, use patch-summary.md in the vote prompt;
-        the internal reviewer still receives patch.diff itself as TARGET.
-      </step>
-
-      <step>
-        Write the shared context to ${SESSION_PATH}/patch-context.md. The internal
-        reviewer reads this and reviews the patch from TARGET itself:
+        Write ${SESSION_PATH}/patch-context.md:
         ```markdown
-        # Patch Quality Review Request
+        # The patch under review
 
         ## Bug Description
         {BUG_DESCRIPTION}
+
+        ## Root Cause
+        {one sentence from root-cause.md}
 
         ## Reproduction Test
         {contents of test file from test-path.txt}
 
         ## Validation Results
-        Full test suite: PASS
-        Reproduction test: PASS
-        Quality checks: PASS
-        ```
+        {each command of Steps 5a-5b with its result}
 
-        Then write ${SESSION_PATH}/vote-prompt-patch.md for the external panel only:
-        the contents of patch-context.md, then the patch, then the vote task. The
-        vote schema is the external models' contract. `dev:reviewer` has its own
-        report contract and is never shown this section — the tally step maps its
-        verdict instead.
-        ```markdown
-        ## Patch Diff (or summary if >200 lines)
-        {contents of patch.diff or patch-summary.md}
-
-        ## Your Task
-        Review the patch quality. EVALUATE ONLY — do not propose alternative fixes.
-        Respond ONLY using this exact schema, no other text:
-
-        VERDICT: [APPROVE|REJECT|ABSTAIN]
-        CONFIDENCE: [1-10]
-        SUMMARY: [One sentence on patch correctness]
-        KEY_ISSUES: [Specific concerns, or "None"]
-        REGRESSION_RISK: [HIGH|MEDIUM|LOW]
-        PATCH_SCOPE_ASSESSMENT: [MINIMAL|ACCEPTABLE|TOO_BROAD]
+        Two rules for this patch, beside your usual review:
+        - Behaviour that worked before and can break now is a finding titled "Regression: …".
+        - A change the root cause does not need is a finding titled "Scope: …".
+        Grade both on your own severity scale.
         ```
       </step>
 
       <step>
-        Launch the panel. The internal reviewer is never optional; external models are
-        additive. They are two calls in ONE message, because `agent` applies to every
-        child of a call and the external vote schema differs from the reviewer's
-        report: both `run` calls return at once, and the two panels overlap.
+        Run `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/code-review.md` with:
 
-        Pick the route from Phase 0 (`${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/cli-sessions.md`).
-        On the cli-sessions route both calls below run as CLI sessions by that file,
-        each with its own path as the gate directory. The vote panel is external-only —
-        no internal session, no `internal` key in its slots map, no agent preamble. The
-        internal reviewer is the separate call, one internal session
-        (`claude --agent dev:reviewer`) in its own gate directory. The two take their
-        slots from one `list-slots` read, split between them (that file, §4.2), so
-        each `cli-slots.json` lists only its own panel's slots. On the nested route
-        the vote panel is skipped and the internal reviewer takes that file's nested
-        route, writing `${SESSION_PATH}/claude-vote-patch.md` directly: the nested route
-        has no slots map, so there is nothing to poll or copy.
-
-        External models — only when MODELS is not "none" — via claudish MCP team tool:
-        ```
-        claudish team(mode="run", task_type="code-review", path=${SESSION_PATH},
-          models=[MODELS from config.json],
-          efforts=<per model, from the `code_review` column — claudish:claudish-usage, "Reasoning effort per model">,
-          input_file=${SESSION_PATH}/vote-prompt-patch.md,
-          require_pattern="VERDICT:")
-        ```
-
-        **On the claudish route, `run` starts the panel and returns immediately — it does NOT return the reviews, and `started` is not a result.** This is gate **fix-gate-B**, `MIN_BALLOTS` = N (every launched slot). Read `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md` and follow its steps 2-5: poll `claudish team(mode="status", path=<same path>)` until no slot in `models` has `state === "RUNNING"`, then read each answer from `response-<slot>.md` in that directory. The `slots` map in the `run` response gives the model-name-to-slot-id mapping. A backgrounded call is unknown until polled. Requires claudish >= 8.0.0.
-
-        Pass `input_file` ONLY — never `input` beside it. The pair is rejected with
-        `Pass input_file or input, not both`; on that exact error retry once with
-        `input_file` alone. Any other error is a panel with 0 ballots.
-
-        Do NOT pass `timeout` — it was removed from the schema and is silently ignored,
-        so a leftover one reads as a deadline while enforcing nothing.
-
-        `require_pattern` pins the vote schema at the tool: a model that finished without
-        emitting a `VERDICT:` line is reported in state SHAPE_MISMATCH (claudish before
-        14.29.0: state EMPTY, reason `shape_mismatch`) instead of handing prose to the
-        parse step. Exit code 0 is not
-        a success oracle — it is also 0 on an API error.
-
-        Internal reviewer — always — as the `internal` slot of its own call. It judges
-        the patch it is handed and nothing else; it did not write the diagnosis, so it is
-        not grading its own work. The dispatcher owns MODELS and is what launches
-        externals. The reviewer writes its full report in its own format, ending in its
-        own `**Verdict**:` line; it is not told about APPROVE/REJECT — the tally step
-        maps that line to a vote. First delete `${SESSION_PATH}/claude-vote-patch.md`, so
-        an earlier vote's copy never stands in, then write the brief, with no `OUTPUT:`
-        line, to `${SESSION_PATH}/patch-review-internal/prompt.md` (a re-vote uses a
-        fresh `patch-review-internal-<n>/`):
-        ```
-        TARGET: ${SESSION_PATH}/patch.diff
-        FOCUS: code
-        MODELS: none
-        Read ${SESSION_PATH}/patch-context.md for the bug description, the
-        reproduction test and the validation results, then review TARGET.
-        IMPORTANT: EVALUATE the patch as presented. Do NOT propose alternative
-        patches. Do NOT investigate further.
-        Return the full report as your answer.
-        ```
-        Then, in the same message as the vote panel:
-        ```
-        claudish team(mode="run", task_type="code-review", path=${SESSION_PATH}/patch-review-internal,
-          models=["internal"],
-          efforts=<per model, from the `code_review` column — claudish:claudish-usage, "Reasoning effort per model">,
-          agent="dev:reviewer",
-          input_file=${SESSION_PATH}/patch-review-internal/prompt.md,
-          require_pattern="\*\*Verdict(?:\*\*:|:\*\*)\s*\*{0,2}(PASS|CONDITIONAL|FAIL)\b",
-          min_output_bytes=400)
-        ```
-        On the claudish route, poll it like the vote panel, then copy its
-        `response-<slots.internal>.md` to `${SESSION_PATH}/claude-vote-patch.md` — only
-        when that slot is `COMPLETED` and matched `require_pattern`; otherwise re-run it
-        once, alone, in a fresh `<gate dir>/internal-retry/` path —
-        `${SESSION_PATH}/patch-review-internal/internal-retry/`, or under
-        `patch-review-internal-<n>/` for a re-vote. On the cli-sessions route the same
-        copy and re-run rules apply, with that gate directory's `cli-slots.json` as the
-        slots map; the nested route already wrote the file. Rules:
-        `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md`, "The internal slot".
-      </step>
-
-      <step>
-        Count ballots before collecting anything: a ballot is an external slot that
-        settled COMPLETED with a `VERDICT:` line. **Fewer ballots than `MIN_BALLOTS`
-        (every launched slot) is GATE NOT MET**: append
-        `gate not met: fix-gate-B — <ballots>/<N> ballots, minimum <N>; failed: <slot>=<reason>`
-        to `${SESSION_PATH}/gates.log`, do not tally, and stop with the team-gate
-        skill's three options. Ballots count the vote panel's external slots only — the
-        internal reviewer's call is not one of them. With MODELS "none" no external slot
-        was launched, N = 0, and the gate is met by the internal reviewer alone.
-
-        Collect the votes:
-        - ${SESSION_PATH}/claude-vote-patch.md (the copy of the internal slot's report) —
-          the reviewer's own report ending in `**Verdict**: PASS | CONDITIONAL | FAIL`,
-          not a vote. The tally step maps it.
-        - External model votes from `${SESSION_PATH}/response-<slot>.md` — on the
-          claudish route once `team(mode="status")` reports every slot out of
-          `RUNNING`, on the cli-sessions route once `cli-sessions.md` §4.7 has decided
-          each session, with `${SESSION_PATH}/cli-slots.json` as the slots map. They are
-          **not** in the `run` response — that returns before any model has answered.
-          With MODELS "none", or on the nested route, nothing was launched, so there is
-          nothing to poll.
-
-        **The internal vote is never a ballot.** Its own call checks the report's shape,
-        and the copy is made only from a slot that passed; a slot that failed twice
-        leaves no file. A missing file, or one with no `**Verdict**:` line, MUST fall
-        through the ABSTAIN rule below — an absent internal vote is never agreement.
-      </step>
-
-      <step>
-        Tally the votes. Who tallies depends on MODELS:
-
-        **Map the internal report to a vote first.** This mapping lives here, in the
-        vote's owner — the reviewer never sees it. Read the terminal `**Verdict**:`
-        line of claude-vote-patch.md (case-insensitive) and map:
-
-        | Reviewer verdict | Vote |
+        | Input | Value |
         |---|---|
-        | PASS | APPROVE |
-        | FAIL | REJECT |
-        | CONDITIONAL | ABSTAIN |
-        | file missing, or no `**Verdict**:` line | ABSTAIN, CONFIDENCE 0 |
+        | REPO | `repoPath` from ${SESSION_PATH}/session-meta.json |
+        | TARGET | `${SESSION_PATH}/patch.diff`, which Step 4e captured. With no git repo FILES instead: Step 1a |
+        | CONTEXT | `${SESSION_PATH}/patch-context.md` |
+        | MODELS | `models` from config.json; nothing when it is null |
+        | GATE_DIR | `${SESSION_PATH}/gate-b/iter-<n>` |
+        | INTERNAL | `${SESSION_PATH}/patch-review-internal.md` |
+        | OUT | `${SESSION_PATH}/patch-review.md` |
+        | GATES | `${SESSION_PATH}/gates.log` |
 
-        The mapped vote carries no CONFIDENCE, REGRESSION_RISK or
-        PATCH_SCOPE_ASSESSMENT — the reviewer's contract does not emit them. Record
-        `—` in those columns and show the source verdict in parentheses, e.g.
-        `APPROVE (PASS)`. The report's CRITICAL and HIGH findings are its evidence.
-
-        **MODELS is "none"** — the single mapped vote is the tally. Apply the mapping
-        and the fault tolerance below yourself; that vote is the verdict. Do not
-        dispatch dev:aggregator — its output is a tally, and one vote needs none.
-
-        **MODELS names any model** — dispatch dev:aggregator, foreground, with every vote
-        path. It is given votes, never the code, and it does not review:
-        ```
-        Agent(
-          subagent_type: "dev:aggregator",
-          run_in_background: false,
-          description: "Consolidate patch votes",
-          prompt: "SESSION_PATH: ${SESSION_PATH}
-                   REVIEWS: ${SESSION_PATH}/claude-vote-patch.md
-                            ${SESSION_PATH}/response-<slot>.md   (one line per external slot of the vote panel)
-                   THRESHOLDS: <the mapping table above, the fault tolerance below, and
-                                the <consensus_rules> block, all quoted verbatim — not
-                                the escalation rules, and not CONSENSUS_MODE>
-                   OUTPUT: ${SESSION_PATH}/patch-consolidated.md
-                   N: <the voters launched: the internal reviewer plus each external slot the vote panel launched>
-                   claude-vote-patch.md is a code-review report; map its terminal
-                   `**Verdict**:` line to a vote exactly as THRESHOLDS says. Every
-                   response-<slot>.md carries VERDICT, CONFIDENCE, REGRESSION_RISK and
-                   PATCH_SCOPE_ASSESSMENT. Parse them case-insensitively. A review that is
-                   missing, malformed, or whose slot reported FAILED, EMPTY or SHAPE_MISMATCH counts as
-                   ABSTAIN with CONFIDENCE=0; an explicit VERDICT: ABSTAIN keeps the
-                   CONFIDENCE it states.
-                   Tabulate | Model | Verdict | Confidence | Regression Risk | Patch Scope |,
-                   count APPROVE / REJECT / ABSTAIN as A-R-X, and state which row of the
-                   tally rule in THRESHOLDS the counts meet at this N. List every
-                   KEY_ISSUES entry, and every CRITICAL or HIGH finding from the report,
-                   with the reviewers that raised it.
-                   You are given votes, never code. Do not review."
-        )
-        ```
-
-        Fault tolerance — applies whoever tallies:
-        - External votes: extract VERDICT, REGRESSION_RISK, PATCH_SCOPE_ASSESSMENT
-          (case-insensitive). Internal report: map per the table above.
-        - Malformed output, or a slot whose `status.models[<slot>].state` is FAILED or
-          EMPTY or SHAPE_MISMATCH → treat as ABSTAIN with CONFIDENCE=0. A slot still `RUNNING` at your poll
-          ceiling is also an ABSTAIN, and must be reported as still running, not crashed.
-        - An explicit `VERDICT: ABSTAIN` is a well-formed vote, not a malformed one:
-          it counts as ABSTAIN and keeps the CONFIDENCE it states.
-        - Count APPROVE, REJECT, ABSTAIN as `A-R-X`; A + R + X = N
-
-        Report votes in tabular form:
-        | Model | Verdict | Confidence | Regression Risk | Patch Scope |
+        For steps 6 and 7 of that file the name of this gate is `fix-gate-B`.
       </step>
 
       <step>
-        Tally per <consensus_rules> — the counts A-R-X against the resolved N; the
-        aggregator's `VERDICT:` line is that word when it ran.
+        Act on the last `VERDICT:` line of OUT, once step 7 of code-review.md has ended: it has
+        checked what only one reviewer found (`team-gate/SKILL.md`, step 5b). A finding under
+        `### Settled after review` is closed and matches no row below.
 
-        **Before you act on the word**, also on STRONG, run the single-reviewer finding step:
-        `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md`, step 5b. Here
-        `--severe-from` is 1 when the internal report holds a CRITICAL or HIGH finding, else 0:
-        ```bash
-        bun --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/review-verdict.ts" single --approve <A> --reject <R> --abstain <X> --severe-from <0|1> [--unanimous]
-        ```
-        When that step ends in SETTLED_SINGLE, proceed to DOCUMENT and skip the list below.
-        Otherwise, a shared finding or HIGH regression risk included, act on the word for
-        what is still open:
-        - STRONG → proceed to DOCUMENT (under --unanimous only when A = N; any
-          other STRONG is handled as DIVERGENT)
-        - REJECT + any REGRESSION_RISK:HIGH → block commit → AskUserQuestion:
-          "Phase B review detected HIGH regression risk in this patch.
-           Full verdicts: {table}. How would you like to proceed?"
-        - REJECT + PATCH_SCOPE_ASSESSMENT:TOO_BROAD → return to PATCH for narrower fix →
-          re-vote once (max 1 re-vote)
-        - Still REJECT after re-vote → AskUserQuestion with all verdicts; require user decision
-        - DIVERGENT → AskUserQuestion with full evidence; require user decision
-        - Any other REJECT that is left, the mapped internal report included →
-          AskUserQuestion with every open point as the evidence; require user decision, and
-          commit nothing before it
+        Read the `Regression:` and `Scope:` titles from the reports themselves, every path in
+        GATE_DIR/ballots.txt, because the merge rewords findings.
+        Read the table top-down, first match:
 
-        With MODELS "none", N = 1 and the mapped vote is the result: APPROVE (PASS)
-        is STRONG, REJECT (FAIL) is REJECT, and ABSTAIN — CONDITIONAL, a missing file, or
-        a report with no `**Verdict**:` line — is DIVERGENT. A FAIL, and a CONDITIONAL with
-        a HIGH finding, are a single reviewer's: the step above comes first, and the list
-        gets only what it leaves open.
-      </step>
+        | Result | Action |
+        |---|---|
+        | `--unanimous` and a seat asked for is not PASS, a FAILED one included | only the three options of `--unanimous` (critical_constraints), whatever the verdict |
+        | any `Regression:` finding at CRITICAL or HIGH in any report that is not settled, whatever the verdict | do not commit; ask with the finding |
+        | there are open CRITICAL or HIGH findings, and every one of them is `Scope:`, first pass | back to PATCH for the narrower change, then one new pass |
+        | PASS | DOCUMENT; MONITOR follows the commit when it was chosen |
+        | no verdict | stop before the commit |
+        | anything else | ask with every open finding; commit nothing before the user's decision, and record it |
 
-      <step>
-        Write ${SESSION_PATH}/patch-review.md with:
-        - All vote file contents
-        - Parsed verdicts table (Model | Verdict | Confidence | REGRESSION_RISK | PATCH_SCOPE_ASSESSMENT)
-          — taken from patch-consolidated.md when the aggregator ran; the internal
-          row shows the mapped vote with the reviewer's verdict in parentheses
-        - The tally `A-R-X`, N, the <consensus_rules> row it matched, and MODELS as resolved
-        - Action taken (PROCEED | SETTLED_SINGLE | BLOCK | NARROW_AND_REVOTE | MANUAL_DECISION)
+        Asking is AskUserQuestion with the findings quoted. The options depend on the row:
+        - the row with the `Regression:` finding: `fix it and review once more` and `stop here`,
+          and no other. A patch that may break what worked is not committed;
+        - the last row: `fix them and review once more`, `commit as it is` and `stop here`.
+
+        `commit as it is` goes on as PASS does. Record it in `${SESSION_PATH}/gates.log` as
+        `gate override: fix-gate-B — user <chose what>`. Fixing goes back to PATCH and ends in one
+        new pass. `stop here` commits nothing and goes to the report. A finding that step 5b already
+        asked about is not asked again: that answer is the answer here.
+
+        A verdict holds only for the code it read. Going back to PATCH means Steps 4c to 4e
+        and VALIDATE again, so that the next pass reads a fresh `patch.diff`. A fix that the
+        check of a single reviewer's finding made needs no new pass: that check brings
+        `patch.diff` up to date and runs the tests of VALIDATE.
+
+        Show the user the `## Panel` lines, the lines under `### Settled after review`, and the
+        CRITICAL and HIGH findings that are still open.
       </step>
 
     </steps>
-    <output>${SESSION_PATH}/patch-review.md</output>
-    <estimated_duration>2-4 minutes (including ~55s parallel vote)</estimated_duration>
+    <output>${SESSION_PATH}/patch-review.md, ${SESSION_PATH}/patch-review-internal.md</output>
+    <estimated_duration>the slowest of the three reviews</estimated_duration>
   </phase>
 
-  <phase number="7" name="MONITOR" optional="true">
-    <objective>Detect error signature reduction in production after deployment</objective>
-    <condition>Skip if SKIP_MONITOR=true (--no-monitor flag or downgrade offer accepted)</condition>
+  <phase number="7" name="DOCUMENT">
+    <objective>Git commit with review-informed message; produce full fix session report</objective>
     <steps>
 
-      <step name="tier-detection">
-        Auto-detect monitoring tier from environment variables:
+      <step name="monitor-baseline">
+        Skip when SKIP_MONITOR=true. Monitoring compares the deployed fix with the code before it, so
+        take the baseline now, before the commit. First find the tier:
         ```bash
-        if [ -n "$SENTRY_AUTH_TOKEN" ] && [ -n "$SENTRY_ISSUE_ID" ]; then
+        if [ -n "$SENTRY_AUTH_TOKEN" ] && [ -n "$SENTRY_ORG" ] && [ -n "$SENTRY_ISSUE_ID" ]; then
           echo "MONITORING_TIER=sentry"
         elif [ -n "$AWS_PROFILE" ] && [ -n "$AWS_LOG_GROUP" ]; then
           echo "MONITORING_TIER=cloudwatch"
@@ -1249,134 +1081,82 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
           echo "MONITORING_TIER=none"
         fi
         ```
+        Then count the error once, with the count command of that tier in Phase 8. Write the tier, the
+        count and the time to ${SESSION_PATH}/monitor-baseline.txt. With the tier `none` there is
+        nothing to count. `no count` is no baseline: write it there with the error, and the outcome
+        is `SKIPPED — <error>`.
       </step>
-
-      <tier name="Tier 1 — Sentry" condition="SENTRY_AUTH_TOKEN and SENTRY_ISSUE_ID set">
-        Capture pre-deploy baseline, then poll for error count reduction.
-        Poll 9 times at 60s intervals (9 minutes max — within Bash 10-min timeout):
-        ```bash
-        BASELINE=$(curl -s -H "Authorization: Bearer $SENTRY_AUTH_TOKEN" \
-          "https://sentry.io/api/0/issues/${SENTRY_ISSUE_ID}/" | jq '.count')
-        echo "Baseline error count: ${BASELINE}"
-        MONITORING_RESULT="TIMEOUT"
-        for i in $(seq 1 9); do
-          sleep 60
-          COUNT=$(curl -s -H "Authorization: Bearer $SENTRY_AUTH_TOKEN" \
-            "https://sentry.io/api/0/issues/${SENTRY_ISSUE_ID}/" | jq '.count')
-          echo "Poll ${i}/9: count=${COUNT} baseline=${BASELINE}"
-          if [ "$COUNT" -gt "$((BASELINE * 2))" ]; then
-            MONITORING_RESULT="FAIL"
-            break
-          fi
-          if [ "$COUNT" -le "$((BASELINE / 2))" ]; then
-            MONITORING_RESULT="VERIFIED"
-            break
-          fi
-        done
-        echo "MONITORING_RESULT=${MONITORING_RESULT}"
-        ```
-      </tier>
-
-      <tier name="Tier 2 — CloudWatch" condition="AWS_PROFILE and AWS_LOG_GROUP set">
-        Start log insights query, poll for results. Same 9-poll / 60s limit:
-        ```bash
-        END_TIME=$(date +%s)
-        START_TIME=$((END_TIME - 3600))
-        ERROR_SIGNATURE="{error_signature_from_bug-report.md}"
-        QUERY_ID=$(aws logs start-query \
-          --log-group-name "$AWS_LOG_GROUP" \
-          --start-time $START_TIME \
-          --end-time $END_TIME \
-          --query-string "fields @timestamp, @message | filter @message like /${ERROR_SIGNATURE}/" \
-          --profile "$AWS_PROFILE" | jq -r '.queryId')
-        for i in $(seq 1 9); do
-          sleep 60
-          RESULTS=$(aws logs get-query-results --query-id "$QUERY_ID" --profile "$AWS_PROFILE")
-          COUNT=$(echo $RESULTS | jq '.results | length')
-          echo "Poll ${i}/9: matching log entries = ${COUNT}"
-        done
-        ```
-      </tier>
-
-      <tier name="Tier 3 — Log file" condition="APP_LOG_PATH file exists">
-        Compare pre/post deploy error counts in log file:
-        ```bash
-        PRE_COUNT=$(grep -c "{error_signature_from_bug-report.md}" "$APP_LOG_PATH" 2>/dev/null || echo 0)
-        echo "Pre-deploy error occurrences in log: ${PRE_COUNT}"
-        echo "Note: Re-run this grep after deployment to compare post-deploy count"
-        echo "MONITORING_RESULT=SKIPPED (logfile tier requires manual post-deploy re-check)"
-        ```
-      </tier>
-
-      <tier name="Tier 4 — None" condition="No monitoring env vars detected">
-        Document reason and record outcome:
-        ```
-        No monitoring environment detected:
-        - SENTRY_AUTH_TOKEN / SENTRY_ISSUE_ID: not set
-        - AWS_PROFILE / AWS_LOG_GROUP: not set
-        - APP_LOG_PATH: not set
-
-        Fix is validated by test suite only. MONITORING_RESULT=SKIPPED.
-        ```
-      </tier>
-
-      <step>
-        Monitoring result outcomes and actions:
-        - VERIFIED: error count drops >= 50% → report success with poll metrics
-        - TIMEOUT: no change after 9 polls → document; user decides whether to continue watching
-        - FAIL: error count increases → alert immediately; suggest: `git revert {commit_hash}`
-        - SKIPPED: no monitoring environment → document reason; fix is test-suite-validated only
-      </step>
-
-      <step>Append monitoring outcome to ${SESSION_PATH}/validation-report.md</step>
-    </steps>
-    <estimated_duration>0-10 minutes depending on tier and outcome</estimated_duration>
-  </phase>
-
-  <phase number="8" name="DOCUMENT">
-    <objective>Git commit with review-informed message; produce full fix session report</objective>
-    <steps>
 
       <step name="security-sitting">
-        Before the commit, run
+        After Gate B and before the commit, run
         `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/security-sitting.md`, "The step", also when
         a review was skipped. It asks nothing when no security decision is waiting. When it ends
         in `Stop`, skip the commit step and write the report. While a child waits for its
         manager, commit nothing. Once it has passed, commit right after its last `check`
-        (item 7 there), with nothing in between.
+        (item 7 there), with nothing in between: that check runs between the two blocks of the
+        commit step, after the question that may stand there.
+
+        `Change some` can change code that Gate B has read. "Code that changed after Gate B" there
+        says what follows: with `--unanimous` Gate B runs again on the new patch before the sitting
+        goes on. Without it gates.log and the report say
+        `patch changed after fix-gate-B — security sitting, at the user's wish`. This holds in a
+        child session too, before the changed entries go back to the manager.
       </step>
 
       <step name="git-commit">
+        With no git repo there is no commit: skip this step and never create a repo for it.
+
         Git commit — include key findings from root-cause.md and patch-review.md:
         ```bash
-        # Stage exactly the paths Step 4e reviewed, MINUS what was already dirty
-        # when the session started (Step 1a's snapshot). The capture script is the
-        # only implementor of that range; a plain name-only diff against HEAD would
-        # miss the reproduction test, which is still untracked at this point, and
-        # a commit baseline alone would stage pre-session edits as if they were
-        # the fix. An empty REPO/BASELINE makes the script exit 2, which the
-        # `||` below turns into a STOP — no caller-side -z guard is needed here.
+        # The files Step 4e reviewed. The capture script is the only implementor of
+        # that range; a plain name-only diff against HEAD would miss the reproduction
+        # test, which is still untracked at this point. An empty REPO/BASELINE or a
+        # missing start snapshot makes the script exit 2, which the `||` turns into
+        # a STOP — no caller-side -z guard is needed here.
         REPO=$(jq -r '.repoPath // empty' "${SESSION_PATH}/session-meta.json")
         BASELINE=$(jq -r '.baselineCommit // empty' "${SESSION_PATH}/session-meta.json")
-        DIRTY="${SESSION_PATH}/dirty-at-start.txt"
-        [ -f "$DIRTY" ] \
-          || { echo "STOP: ${DIRTY} missing — Step 1a did not run; staging without it would commit pre-session work" >&2; exit 1; }
-        # Also exclude the session's OWN artifacts. Nothing guarantees ${SESSION_PATH}
-        # is git-ignored in the repo /dev:fix runs in, and everything written since
-        # Step 1a (root-cause.md, patch.diff, the reviews, this list) is untracked
-        # at this point — it would be staged as part of the fix. A directory entry
-        # excludes everything beneath it. Root-relative like every other line:
-        # SESSION_PATH is relative to the cwd, which need not be the toplevel.
-        SESSION_REL=$(cd "$SESSION_PATH" && pwd -P); SESSION_REL="${SESSION_REL#"$REPO"/}"
-        grep -qxF "$SESSION_REL" "$DIRTY" || echo "$SESSION_REL" >> "$DIRTY"
         bun "${CLAUDE_PLUGIN_ROOT}/scripts/capture-review-surfaces.ts" \
-          --repo "$REPO" --baseline "$BASELINE" --name-only --exclude-from "$DIRTY" \
+          --repo "$REPO" --baseline "$BASELINE" --name-only \
+          --unchanged-since "${SESSION_PATH}/start-state.json" \
+          --exclude-from "${SESSION_PATH}/patch-exclude.txt" \
           > "${SESSION_PATH}/changed-files.txt" \
           || { echo "STOP: capture failed; nothing staged" >&2; exit 1; }
+        # Those among them that held uncommitted edits before the session
+        jq -r '.paths | keys[]' "${SESSION_PATH}/start-state.json" > "${SESSION_PATH}/edited-at-start.txt" \
+          || { echo "STOP: the start snapshot cannot be read" >&2; exit 1; }
+        grep -xFf "${SESSION_PATH}/edited-at-start.txt" "${SESSION_PATH}/changed-files.txt" || true
+        ```
+
+        It prints nothing → commit. It prints files → commit nothing yet. Name them and ask
+        (AskUserQuestion), with exactly these options:
+        - commit each file whole, its earlier edits included: the commit message names them;
+        - leave these files uncommitted: take them out of changed-files.txt, and say which part
+          of the fix the commit then lacks;
+        - stop: commit nothing.
+
+        Then run the last `check` of the security sitting, and commit at once when it passes:
+
+        ```bash
+        REPO=$(jq -r '.repoPath // empty' "${SESSION_PATH}/session-meta.json")
+        BASELINE=$(jq -r '.baselineCommit // empty' "${SESSION_PATH}/session-meta.json")
+        # Gate B read patch.diff. Commit only when the tree still holds exactly that patch.
+        if grep -q '^gate skipped: fix-gate-B' "${SESSION_PATH}/gates.log" 2>/dev/null; then
+          [ "$(jq -r .unanimous "${SESSION_PATH}/config.json")" = false ] \
+            || { echo "STOP: --unanimous is on and Gate B did not run; nothing staged" >&2; exit 1; }
+        else
+          bun "${CLAUDE_PLUGIN_ROOT}/scripts/capture-review-surfaces.ts" \
+            --repo "$REPO" --baseline "$BASELINE" \
+            --unchanged-since "${SESSION_PATH}/start-state.json" \
+            --exclude-from "${SESSION_PATH}/patch-exclude.txt" 2>/dev/null \
+            | cmp -s - "${SESSION_PATH}/patch.diff" \
+            || { echo "STOP: the code changed after Gate B read it; nothing staged" >&2; exit 1; }
+        fi
         [ -s "${SESSION_PATH}/changed-files.txt" ] \
           || { echo "STOP: empty path list — git add over nothing is a silent no-op" >&2; exit 1; }
 
-        # One path per line: deletions and both sides of a rename stage correctly
+        # One path per line: deletions and both sides of a rename stage correctly.
+        # A name is a name, never a pattern
+        export GIT_LITERAL_PATHSPECS=1
         git -C "$REPO" add --pathspec-from-file=- < "${SESSION_PATH}/changed-files.txt"
 
         # Commit with review-informed message
@@ -1386,8 +1166,8 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
 
         - Root cause: {root_cause statement from root-cause.md}
         - Reproduction test: {test_file_path from test-path.txt}
-        - Patch scope: {PATCH_SCOPE_ASSESSMENT from patch-review.md, or "N/A — review skipped"}
-        - Multimodel review: Phase A {APPROVE|SKIP}, Phase B {APPROVE|SKIP}
+        - Review: root cause {PASS|CONDITIONAL|FAIL|SKIPPED}, patch {PASS|CONDITIONAL|FAIL|SKIPPED}
+        - Includes earlier uncommitted edits in: {files; leave the line out when there are none}
         - Session: {SESSION_BASE}
         COMMIT_MSG
         )" < "${SESSION_PATH}/changed-files.txt"
@@ -1412,25 +1192,27 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         {contents of changed-files.txt — the capture-review-surfaces --name-only output}
 
         ## Not Committed
-        {contents of dirty-at-start.txt — paths dirty before the session started, plus the
-        session directory itself; none were committed. A path the user had already staged
-        is left in the index as it was. "none" if only the session directory}
+        {the paths in edited-at-start.txt that are not in changed-files.txt: they held
+        uncommitted edits before the session. A path the user had already staged is left in
+        the index as it was. Mark a file of the fix that the user chose to leave out. Then the
+        files in patch-exclude.txt that a test or check wrote and the user left out. Or "none"}
 
         ## Validation
         - Reproduction test: `{command}` → {result}
         - Full test suite: `{command}` → {N pass, N fail}
         - Quality checks: {each command run, `{command}` → {result}}
-        - Monitoring: {VERIFIED|TIMEOUT|SKIPPED|FAIL}
+        - Monitoring: {`pending — not deployed`, with the query of Phase 8 to run later and the
+          baseline; or `SKIPPED — <reason>`. Phase 8 replaces this line once it has measured}
 
         ## Issues
         {known issues, anything skipped or still failing, and every line of gates.log verbatim, the `single finding:` lines included — or "None"}
 
         ## Decisions That Changed
-        {one line each, `{phase}: {was} → {now} — {why}` (a replaced hypothesis, a Phase A/B choice, a return to PLAN) — or "None"}
+        {one line each, `{phase}: {was} → {now} — {why}` (a replaced hypothesis, a choice at a gate, a return to PLAN) — or "None"}
 
         ## Review Results
-        - Phase A (root cause): {consensus verdict or SKIPPED}
-        - Phase B (patch quality): {consensus verdict or SKIPPED}
+        - Gate A (root cause): {PASS|CONDITIONAL|FAIL|SKIPPED}, then the `## Panel` lines of root-cause-review.md
+        - Gate B (patch): {PASS|CONDITIONAL|FAIL|SKIPPED}, then the `## Panel` lines of patch-review.md
 
         ## Session Artifacts
         - Bug report:         {SESSION_PATH}/bug-report.md
@@ -1448,6 +1230,105 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
     <estimated_duration>1-2 minutes</estimated_duration>
   </phase>
 
+  <phase number="8" name="MONITOR" optional="true">
+    <objective>Measure in production whether the deployed fix reduced the error</objective>
+    <condition>Skip if SKIP_MONITOR=true (--no-monitor flag or downgrade offer accepted), or when DOCUMENT committed nothing: there is no revision to deploy. The report then says `SKIPPED — <reason>`</condition>
+    <inputs>${SESSION_PATH}/monitor-baseline.txt, the commit hash</inputs>
+    <steps>
+
+      <step name="deployed">
+        This command deploys nothing, and before the fix is deployed production still runs the old
+        code. With the tier `none`, or without a baseline, ask nothing: the outcome is `SKIPPED`. Otherwise ask with AskUserQuestion,
+        and poll nothing before the answer:
+        ```yaml
+        question: "Is commit {commit_hash} deployed where the error happens?"
+        header: "Monitoring"
+        options:
+          - label: "Yes, it is deployed"
+            description: "Wait 10 minutes, count the error in them and compare with the 10 minutes before the commit"
+          - label: "Not deployed yet"
+            description: "Measure nothing now. The report gives the query to run later"
+        ```
+        Only a yes to this commit starts the polling. `Not deployed yet`, a dismissed question, a
+        child session, or a run where nobody can answer: poll nothing. The report says
+        `Monitoring: pending — not deployed`, with the baseline and the query of the tier, its
+        placeholders filled in and its secrets left as variable names. A patch that is not deployed
+        is never called `VERIFIED`.
+
+        After the yes wait 10 minutes, so that the window holds nothing of the old code: two Bash
+        calls of `sleep 300`, each with a timeout of 360000 ms, because one call may last 10 minutes
+        at most. Then run the count command of the tier in a call of its own. `no count` is never
+        read as 0. Run it once more; still `no count`: `SKIPPED — <error>`.
+      </step>
+
+      <tier name="Tier 1 — Sentry" condition="SENTRY_AUTH_TOKEN, SENTRY_ORG and SENTRY_ISSUE_ID set">
+        The count command, for the baseline and after the deployment: the events of the last 10 minutes.
+        ```bash
+        BODY=$(curl -sSf -H "Authorization: Bearer $SENTRY_AUTH_TOKEN" \
+          "https://sentry.io/api/0/organizations/${SENTRY_ORG}/issues/${SENTRY_ISSUE_ID}/events/?statsPeriod=10m&per_page=100") \
+          && printf '%s' "$BODY" | jq -e 'if type == "array" then length else error("not a list of events") end' \
+          || echo "no count"
+        ```
+        One page is enough: 100 means 100 or more. When a count is 100 and the outcome would be
+        `TIMEOUT`, it is `SKIPPED — Sentry count stops at 100, compare on the issue page` instead.
+      </tier>
+
+      <tier name="Tier 2 — CloudWatch" condition="AWS_PROFILE and AWS_LOG_GROUP set">
+        The count command, for the baseline and after the deployment: the matches of the last 10 minutes.
+        ```bash
+        END_TIME=$(date +%s)
+        START_TIME=$((END_TIME - 600))
+        ERROR_SIGNATURE="{error_signature_from_bug-report.md}"
+        QUERY_ID=$(aws logs start-query \
+          --log-group-name "$AWS_LOG_GROUP" \
+          --start-time $START_TIME \
+          --end-time $END_TIME \
+          --query-string "filter @message like /${ERROR_SIGNATURE}/ | stats count(*) as n" \
+          --profile "$AWS_PROFILE" --query queryId --output text) \
+          && sleep 15 \
+          && BODY=$(aws logs get-query-results --query-id "$QUERY_ID" --profile "$AWS_PROFILE" --output json) \
+          && printf '%s' "$BODY" | jq -er 'if .status == "Complete" then (.results[0][0].value // "0") else error("query is \(.status)") end' \
+          || echo "no count"
+        ```
+      </tier>
+
+      <tier name="Tier 3 — Log file" condition="APP_LOG_PATH file exists">
+        The count command, for the baseline and after the deployment: the matches in the whole file.
+        ```bash
+        grep -cF -- "{error_signature_from_bug-report.md}" "$APP_LOG_PATH" || [ $? -eq 1 ] || echo "no count"
+        ```
+        Report both counts. A log file only grows, so they show no reduction by themselves:
+        `SKIPPED — log file, compare the counts by hand`.
+      </tier>
+
+      <tier name="Tier 4 — None" condition="No monitoring env vars detected">
+        Document reason and record outcome:
+        ```
+        No monitoring environment detected:
+        - SENTRY_AUTH_TOKEN / SENTRY_ORG / SENTRY_ISSUE_ID: {the ones not set}
+        - AWS_PROFILE / AWS_LOG_GROUP: not set
+        - APP_LOG_PATH: not set
+
+        Fix is validated by test suite only. MONITORING_RESULT=SKIPPED.
+        ```
+      </tier>
+
+      <step>
+        Monitoring result outcomes and actions:
+        - VERIFIED: the fix is deployed and the count is at most half the baseline, which was above 0
+          → report success with both counts
+        - TIMEOUT: neither a clear drop nor a clear increase → document; the user decides whether to continue watching
+        - FAIL: the count is more than twice the baseline → alert immediately; suggest: `git revert {commit_hash}`
+        - pending — not deployed: nothing was measured → the report gives the query to run later
+        - SKIPPED: nothing to measure with, no count, a count at its limit where the outcome would be `TIMEOUT`, or nothing to deploy → document reason; fix is test-suite-validated only
+      </step>
+
+      <step>Write the outcome on the Monitoring line of ${SESSION_PATH}/fix-report.md, then print the completion message.</step>
+    </steps>
+    <output>the Monitoring line of ${SESSION_PATH}/fix-report.md</output>
+    <estimated_duration>0-12 minutes depending on tier and outcome</estimated_duration>
+  </phase>
+
 </instructions>
 
 <failure_handling>
@@ -1458,30 +1339,32 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
   | Cannot reproduce bug | AskUserQuestion for more context (exact error message, reproduction steps, env) |
   | LOCALIZE finds 0 candidates | Widen keyword search in Strategy B; AskUserQuestion to ask user to point to suspect file |
   | Strategy A unavailable (no stack trace) | Fall back to Strategy B keyword grep; note reduced signal in localization.md |
-  | Phase A or B: `review-verdict.ts single` prints `true` | The single-reviewer finding step (`team-gate/SKILL.md`, step 5b) comes first, whatever the word; the Phase A and Phase B rows below are for what it leaves open |
-  | Phase A DIVERGENT | Surface every diagnosis via AskUserQuestion; require manual hypothesis selection |
-  | Phase A still REJECT after re-vote | AskUserQuestion with all vote outputs; require user to select or provide root cause |
+  | At either gate `review-verdict.ts single` prints `true` | The single-reviewer finding step (`team-gate/SKILL.md`, step 5b) comes first, whatever the verdict; the gate rows below are for what it leaves open. Not with `--unanimous` |
+  | `--unanimous` and a seat asked for is not PASS, at either gate | Only its three options: run those reviewers again, turn the flag off for this run, or stop. The gate rows below hold only after it was turned off |
+  | Gate A is not PASS after the second pass | AskUserQuestion with each diagnosis and the findings against it; the user selects or provides the root cause |
   | RED test passes unexpectedly (Step 4b) | Return to Step 4a with: "Test passed unexpectedly — revise to correctly trigger the bug" |
   | GREEN test still fails after patch (Step 4d) | Return to Step 4c with failure output; max 2 iterations |
   | Full suite regression after patch | Return to PLAN with regression trace as additional context; max 2 iterations |
   | >3 files changed in patch diff | Note to user via inline comment in VALIDATE; optionally AskUserQuestion to confirm scope |
-  | Phase B REJECT + REGRESSION_RISK:HIGH | Block commit; AskUserQuestion with all verdicts and severity |
-  | Phase B REJECT + PATCH_SCOPE:TOO_BROAD | Regenerate narrower patch; re-vote once; if still REJECT → AskUserQuestion |
-  | Phase B re-vote still REJECT | AskUserQuestion with full evidence; user decides |
-  | Monitoring FAIL (error count increases) | Alert immediately; provide: `git revert {commit_hash}` |
-  | Monitoring TIMEOUT after 9 polls | Document; user decides whether to continue watching |
-  | External slot FAILED, EMPTY, SHAPE_MISMATCH, or still RUNNING at the poll ceiling | It is not a ballot. Both gates set `MIN_BALLOTS` = every launched slot, so one missing ballot is GATE NOT MET: `gate not met:` line in `gates.log`, no tally, AskUserQuestion with re-run / proceed-with-override / stop. ABSTAIN with CONFIDENCE=0 applies only to a malformed vote inside a met gate |
-  | `team` tool_result is_error "Pass input_file or input, not both" | Retry once with `input_file` alone; a second failure is a panel with 0 ballots, which is GATE NOT MET |
-  | MODELS resolves to "none" | Each gate runs its internal voter alone and that verdict stands; no external panel, no dev:aggregator dispatch; Phase B's internal reviewer still runs in its own session; record MODELS "none" in the review file and `gate skipped: fix-gate-A — MODELS none` / `fix-gate-B` in `gates.log`, except on the nested route, whose `gate route:` line is the record |
+  | Gate B: a `Regression:` finding at CRITICAL or HIGH in any one report that the single-reviewer finding step did not settle | Do not commit; AskUserQuestion with the finding and two options: `fix it and review once more`, `stop here` |
+  | Gate B: every open CRITICAL and HIGH finding is `Scope:`, first pass | Back to PATCH for the narrower change, validate, capture, one new pass |
+  | Gate B: any other result that is not PASS | AskUserQuestion with the findings; user decides |
+  | The fix is not deployed when MONITOR starts, or nobody can be asked | Poll nothing; the report says `Monitoring: pending — not deployed`, with the query to run later |
+  | Monitoring FAIL (the deployed fix, error count increases) | Alert immediately; provide: `git revert {commit_hash}` |
+  | Monitoring TIMEOUT (no clear change) | Document; user decides whether to continue watching |
+  | A reviewer FAILED, timed out or answered without a verdict line | It counts in the panel and is listed as FAILED; whether enough reviews are left is decided by code-review.md step 5 |
+  | `team` tool_result is_error "Pass input_file or input, not both" | Retry once with `input_file` alone; a second failure is GATE NOT MET |
+  | The user asked for the internal reviewer alone | It reviews at both gates and its verdict stands; the report says that no multi-model review ran |
   | claudish absent | Both gates take the route `team-gate/cli-sessions.md` picks once in Phase 0: CLI sessions in terminal slots, the nested route inside a claudish child, or a stop naming what to install — never a subagent fallback |
-  | `--models` names an id no installed CLI carries (claudish absent) | Skip it and log `gate skipped: <gate> slot <id> — no installed CLI carries it`; it is not a panel member, so it is not in N |
-  | `--models` names an id the catalog does not carry | Stop in Phase 0; show the id and the live alternatives from `list_models`; never substitute a near match or a lower version |
-  | Internal Phase B slot FAILED, or its report without a `**Verdict**:` line | Re-run it once, alone; still no report → ABSTAIN with CONFIDENCE=0 — never counted as agreement; with MODELS "none" that is DIVERGENT → AskUserQuestion |
-  | Internal Phase B verdict CONDITIONAL | Maps to ABSTAIN; with a HIGH finding and MODELS "none", the single-reviewer finding step; what it leaves open, or no HIGH finding: DIVERGENT → AskUserQuestion with the report's findings |
-  | Internal Phase B verdict FAIL | Maps to REJECT; it carries no REGRESSION_RISK or PATCH_SCOPE field, so what the single-reviewer finding step leaves open goes to AskUserQuestion with the report's CRITICAL and HIGH findings |
-  | Step 1a or Step 4e finds no repoPath/baselineCommit | STOP before any capture — the script would also exit 2 on the empty value; this stop names the step that did not run |
-  | Tree already dirty at Step 1a | One line to the user, then continue; those paths are excluded from the commit, never stashed or committed |
-  | `dirty-at-start.txt` missing at the commit step | STOP — Step 1a did not run; staging without the subtraction commits pre-session work |
+  | `--models` names an id that does not resolve | Name it and what the catalog or CLI offers, and keep it: the gate shows it as a failed seat. Never substitute a near match or a lower version |
+  | The internal review FAILED | Run once more, alone; still no report → GATE NOT MET |
+  | No git repo at all, by the test Step 1a names | Go on without a snapshot, a diff and a commit, as Step 1a says: the reviewers read the files of the fix whole |
+  | Step 1a or Step 4e finds no repoPath/baselineCommit, and there is a repo | STOP before any capture — the script would also exit 2 on the empty value; this stop names the step that did not run |
+  | Tree already dirty at Step 1a | One line to the user, then continue; never stash. Paths the fix does not touch stay out of the commit |
+  | A file of the fix held uncommitted edits before the session, staged or not | Commit nothing yet; ask: commit it whole with those edits named, leave it uncommitted, or stop |
+  | A test or a check wrote a file into the tree | Steps 4e and 5d ask once: leave it out of review and commit, or take it into the fix |
+  | The tree no longer matches `patch.diff` at the commit step | Nothing is committed. Say which files changed since; run Steps 4d and 4e, VALIDATE and Gate B again |
+  | `start-state.json` missing at Step 4e or the commit step | STOP — Step 1a did not run; without it the user's own edits look like the fix |
 </failure_handling>
 
 <examples>
@@ -1489,7 +1372,7 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
     <user_request>/dev:fix production panic: runtime error: invalid memory address in handlers/users.go:142 — critical</user_request>
     <execution>
       PHASE 0: No flags; establish dev-fix-{ts}-{rand} session; load dev:systematic-debugging;
-        the `team` tool is registered → claudish route, MODELS = two reviewers from list_models
+        the `team` tool is registered → claudish route; no --models → the default panel
       PHASE 1 (REPRODUCE): stack-detector → Go; reproduce via: go test -run TestGetUser ./handlers/...
       PHASE 2 (LOCALIZE):
         Strategy A: handlers/users.go:142 — HIGH — direct stack frame
@@ -1497,37 +1380,32 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         Strategy C: Expand GetUser handler (lines 130-178) and ScanUser method (lines 83-96)
         Context budget: ~3,200 tokens — under limit
       PHASE 3 (PLAN): debugger → root cause: db.QueryRow returns nil when user not found, no nil check before .Scan()
-        Phase A review (internal + 2 models from `list_models`, parallel):
-        | Model   | Verdict | Confidence | Root Cause |
-        | internal| APPROVE | 9          | nil check missing before .Scan() |
-        | model A | APPROVE | 8          | QueryRow nil dereference |
-        | model B | APPROVE | 7          | nil pointer on missing user |
-        Tally 3-0-0, N=3 → STRONG (A = N) → proceed to PATCH
+        Gate A (internal + 2 models of two families, one team call):
+        - internal (<model>): PASS — 0 CRITICAL, 0 HIGH
+        - model A: PASS — 0 CRITICAL, 0 HIGH
+        - model B: PASS — 0 CRITICAL, 0 HIGH
+        VERDICT: PASS → proceed to PATCH
       PHASE 4 (PATCH):
         4a: developer writes TestGetUserNotFound — RED
         4b: CI=true go test -run TestGetUserNotFound → FAIL (confirmed RED)
         4c: developer adds nil check before .Scan() in handlers/users.go:142
         4d: CI=true go test -run TestGetUserNotFound → PASS (confirmed GREEN)
-        4e: capture-review-surfaces.ts --baseline → patch.diff (22 lines — under 200, no summary needed)
+        4e: capture-review-surfaces.ts --baseline → patch.diff (22 lines)
       PHASE 5 (VALIDATE): go test ./... PASS, go vet PASS, golangci-lint PASS, gofmt PASS
-        Downgrade offer: "All checks pass cleanly. Skip Phase B + monitoring?"
+        Downgrade offer: "All checks pass cleanly. Skip the patch review + monitoring?"
         User: "Full review + monitoring [RECOMMENDED]"
-      PHASE 6 (REVIEW-B): two `run` calls in one message — the vote panel for MODELS, and
-        the internal reviewer's own call (the `internal` slot, agent dev:reviewer) on
-        TARGET patch.diff; its report (Verdict: PASS) is copied to claude-vote-patch.md;
-        dev:aggregator maps that to APPROVE and tallies the three files:
-        | Model        | Verdict        | Confidence | REGRESSION_RISK | PATCH_SCOPE |
-        | dev:reviewer | APPROVE (PASS) | —          | —               | —           |
-        | model A      | APPROVE        | 8          | LOW             | MINIMAL     |
-        | model B      | APPROVE        | 8          | LOW             | MINIMAL     |
-        Tally 3-0-0, N=3 → STRONG (A = N) → proceed to commit
-      PHASE 7 (MONITOR): SENTRY_AUTH_TOKEN detected → poll starts
-        Poll 1/9: count=42 baseline=48
-        Poll 3/9: count=19 baseline=48 → drops >50% → MONITORING_RESULT=VERIFIED
-      PHASE 8 (DOCUMENT): capture-review-surfaces.ts --name-only --exclude-from dirty-at-start.txt
+      PHASE 6 (REVIEW-B): code-review.md on patch.diff, dev:reviewer in every seat:
+        - internal (<model>): PASS — 0 CRITICAL, 1 HIGH
+        - model A: PASS — 0 CRITICAL, 0 HIGH
+        - model B: FAILED — timeout
+        VERDICT: PASS; only the internal review holds a HIGH → checked in the code, not real:
+        settled with the evidence, VERDICT: PASS → proceed
+      PHASE 7 (DOCUMENT): the three SENTRY variables are set → baseline 48 events in 10 minutes, before the commit; capture-review-surfaces.ts --name-only --unchanged-since start-state.json
         → changed-files.txt (handlers/users.go, handlers/users_test.go);
         git add --pathspec-from-file=- and git commit --pathspec-from-file=- over that
         same list; fix-report.md
+      PHASE 8 (MONITOR): "Is commit {hash} deployed where the error happens?" → "Not deployed yet"
+        → nothing is polled; Monitoring: pending — not deployed, with the query to run later
     </execution>
   </example>
 
@@ -1541,12 +1419,12 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
         User provides log with DB connection timeout trace
       PHASE 2 (LOCALIZE): Strategy A (from log trace) + B identify handlers/orders.go and db/connection.go
       PHASE 3 (PLAN): debugger → root cause: connection pool exhausted under concurrent load
-        Phase A: SKIPPED (SKIP_REVIEW=true)
+        Gate A: SKIPPED (SKIP_REVIEW=true)
       PHASE 4 (PATCH): RED test simulates N concurrent requests → FAIL; add pool timeout config → GREEN
       PHASE 5 (VALIDATE): All tests PASS; downgrade offer SKIPPED (SKIP_REVIEW already set)
       PHASE 6 (REVIEW-B): SKIPPED (SKIP_REVIEW=true)
-      PHASE 7 (MONITOR): SKIPPED (SKIP_MONITOR=true)
-      PHASE 8 (DOCUMENT): commit + fix-report.md
+      PHASE 7 (DOCUMENT): commit + fix-report.md
+      PHASE 8 (MONITOR): SKIPPED (SKIP_MONITOR=true)
     </execution>
   </example>
 
@@ -1558,19 +1436,19 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
       PHASE 2 (LOCALIZE): Strategy A: OrderList.tsx:67 — HIGH; Strategy B: useOrders hook — MEDIUM
         Strategy C: expand renderItems function (lines 58-80)
       PHASE 3 (PLAN): debugger → root cause: useOrders returns undefined before data loads, no guard
-        Phase A review: internal APPROVE (9), model A APPROVE (8), model B APPROVE (7) — tally 3-0-0 → STRONG
+        Gate A: internal PASS, model A PASS, model B PASS → VERDICT: PASS
       PHASE 4 (PATCH):
         4a: Write test asserting loading state renders without crash — RED
         4b: Verify RED (test fails with TypeError)
         4c: Add loading guard: if (!orders) return null
         4d: Verify GREEN (test passes)
       PHASE 5 (VALIDATE): bun test PASS, bun run lint PASS, bun run typecheck PASS
-        Downgrade offer: "All checks pass cleanly. Skip Phase B + monitoring?"
+        Downgrade offer: "All checks pass cleanly. Skip the patch review + monitoring?"
         User: "Skip to commit"
         → SKIP_REVIEW=true, SKIP_MONITOR=true
       PHASE 6 (REVIEW-B): SKIPPED (downgrade accepted)
-      PHASE 7 (MONITOR): SKIPPED (downgrade accepted)
-      PHASE 8 (DOCUMENT): git commit + fix-report.md
+      PHASE 7 (DOCUMENT): git commit + fix-report.md
+      PHASE 8 (MONITOR): SKIPPED (downgrade accepted)
     </execution>
   </example>
 </examples>
@@ -1579,9 +1457,8 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
   <communication_style>
     - Announce session path at Phase 0 completion: "Session: {SESSION_BASE} | Path: {SESSION_PATH}"
     - Show phase transitions as the one-line `**Phase N — starting.**` / `**Phase N — complete.**` from <phase_reporting>
-    - Report vote results in tabular form: Model | Verdict | Confidence | Key Fields
-    - Explain the tally explicitly, counts first: "2-1-0 at N=3 — A/V = 2/3 → STRONG"
-    - Show monitoring poll progress: "Poll 3/9: error count = 19 (baseline = 48)"
+    - Report each gate as its `## Panel` lines, one per model, a failed one included, then the CRITICAL and HIGH findings
+    - Show both monitoring counts: "19 errors in 10 minutes after the deployment (baseline 48)"
     - For downgrade offer: explain what gets skipped and what is retained
     - Be systematic and comprehensive — this is the production-grade path
     - Show quality check results individually, not just a single pass/fail
@@ -1611,24 +1488,25 @@ allowed-tools:  Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Ski
 
 **Issues**: {known issues, anything skipped or still failing — or "None"; gate lines are listed under Gates below}
 
-**Decisions that changed**: {one line each, `{phase}: {was} → {now} — {why}` (a replaced hypothesis, a Phase A/B choice, a return to PLAN) — or "None"}
+**Decisions that changed**: {one line each, `{phase}: {was} → {now} — {why}` (a replaced hypothesis, a choice at a gate, a return to PLAN) — or "None"}
 
-**Multimodel Review**:
-- Phase A (root cause): {STRONG | REJECT | DIVERGENT} ({A-R-X}, N={N}) | SKIPPED
-- Phase B (patch quality): {STRONG | REJECT | DIVERGENT} ({A-R-X}, N={N}) | SKIPPED
-- REGRESSION_RISK: {HIGH|MEDIUM|LOW | N/A}
+**Reviews**:
+- Gate A (root cause): {PASS | CONDITIONAL | FAIL | SKIPPED}
+  {the `## Panel` lines of root-cause-review.md, with the line above them when it says that no multi-model review ran}
+- Gate B (patch): {PASS | CONDITIONAL | FAIL | SKIPPED}
+  {the `## Panel` lines of patch-review.md, likewise}
 
 **Gates** (`${SESSION_PATH}/gates.log`, verbatim):
-{every line of gates.log — `gate skipped: …`, `gate not met: …`, `gate override: …`, `single finding: …` — or the one line `no gate skipped, no gate below minimum`}
+{every line of gates.log — `gate skipped: …`, `gate not met: …`, `gate override: …`, `single finding: …`, `patch changed after fix-gate-B — …` — or the one line `no gate skipped, no gate below minimum`}
 
 **Security decisions**: {none | S1, S2 approved | not approved: S1 — nothing was committed}
 
-**Monitoring**: {VERIFIED (Sentry/CloudWatch) | SKIPPED (no env vars) | TIMEOUT | FAIL}
+**Monitoring**: {VERIFIED (Sentry/CloudWatch, deployed commit) | TIMEOUT | FAIL | pending — not deployed, then the query to run later | SKIPPED — reason}
 
-**Commit**: {git commit hash}
+**Commit**: {git commit hash | none: no git repo}
 
 **Session Artifacts**: {SESSION_PATH}
 - bug-report.md, localization.md, root-cause.md, patch.diff
-- root-cause-review.md, patch-review.md (+ patch-consolidated.md when MODELS was not "none"), validation-report.md, fix-report.md
+- root-cause-review.md, patch-review.md, gate-a/, gate-b/, validation-report.md, fix-report.md
   </completion_message>
 </formatting>

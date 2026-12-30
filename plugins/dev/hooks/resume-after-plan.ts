@@ -22,13 +22,17 @@
  * WHY IT IS GUARDED.
  *
  * It fires for every `ExitPlanMode` in any session, most of which have nothing to do with
- * this plugin. Without the marker it would tell an unrelated plan-mode session to resume
- * Phase 4 of a pipeline it never started. See lib/dev-run-marker.ts for why the marker is
- * a file and not a session-directory check.
+ * this plugin. Without this process's start record it would tell an unrelated plan-mode
+ * session to resume a pipeline it never started. See lib/dev-run-marker.ts. The record is
+ * used up here: a later ExitPlanMode is the user planning something else.
  */
-import { consumeDevRunMarker } from "./lib/dev-run-marker.ts";
+import { join } from "node:path";
+import { readDevRunMarker, removeDevRunMarker } from "./lib/dev-run-marker.ts";
+import { callerFor, claudePid, liveProbe, readRun } from "./lib/dev-session-state.ts";
+import { planHandoff } from "./lib/plan-handoff.ts";
 
 interface HookInput {
+  session_id?: string;
   cwd?: string;
   tool_name?: string;
   toolName?: string;
@@ -48,35 +52,41 @@ const tool = String(input.tool_name ?? input.toolName ?? "");
 if (tool !== "ExitPlanMode") process.exit(0);
 
 const cwd = input.cwd ?? process.cwd();
-if (!consumeDevRunMarker(cwd, Date.now())) process.exit(0);
+let runPath: string | null = null;
+try {
+  const probe = liveProbe(cwd);
+  const caller = callerFor(input.session_id ?? "", claudePid(), probe);
+  const marker = readDevRunMarker(cwd, caller, probe.now());
+  if (marker === null) process.exit(0);
+  removeDevRunMarker(cwd, caller);
+  if (marker.run !== undefined) {
+    runPath = join(cwd, "ai-docs/sessions", marker.run);
+    if (readRun(runPath, probe).finished) process.exit(0);
+  }
+} catch {
+  process.exit(0); // a broken hook must never cost the user their turn
+}
 
 /**
  * Deliberately imperative and specific about the NEXT action.
  *
  * "Continue the workflow" is too weak here — the model has spent several turns being told
- * it is planning, so the instruction has to name the phase, name the artifact, and say
- * explicitly that no further approval is needed. The approval that just happened WAS the
- * gate.
+ * it is planning, so the instruction has to name the artifacts and say explicitly that no
+ * further approval is needed. The approval that just happened WAS the gate.
  */
 const RESUME = `<dev-resume-after-plan>
 The plan was approved and the session has left plan mode. **/dev:dev is not finished —
 resume it now.** Do not stop here, and do not summarise the plan back; the user has
 already read and approved it.
 
-Next actions, in order:
+${runPath === null ? "" : `Session directory: ${runPath}\n\n`}${planHandoff(runPath)}
 
-1. Write the approved plan to \${SESSION_PATH}/architecture.md. It is the Phase 3
-   artifact. If \${SESSION_PATH} does not exist yet, create it now — plan mode was what
-   prevented that, and plan mode has ended.
-2. Say in one line: **Phase 3 — complete.** Artifacts: architecture.md
-3. Continue at **Phase 4 (implementation)** and run the remaining phases for the depth
-   this run selected.
+Go on through the remaining phases of this run's depth.
 
-Do NOT ask for approval to proceed. ExitPlanMode's dialog was the Phase 3.8 gate and the
-user answered it. Asking again is the same question twice.
+Do NOT ask the user to approve this design again. ExitPlanMode's dialog was the Phase 3.8
+gate and the user answered it.
 
-Writing is permitted now. The phase-artifact gate still runs when the turn ends and will
-refuse it if a phase is left half done.
+Writing is permitted now.
 </dev-resume-after-plan>`;
 
 process.stdout.write(

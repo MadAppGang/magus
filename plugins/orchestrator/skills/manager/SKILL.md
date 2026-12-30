@@ -441,9 +441,10 @@ of its own, joins no layout, and needs no `child-pane layout`; an isolated slot 
 screen. On both tmux and herdr, a slot is counted by the pane that opened it: another
 agent's slot, a window slot the user moved into your window, a slot from a tmux-mcp too old
 to record its opener, and a pane the user opened all count as foreign. A beside slot an
-earlier session left in this same pane still counts as yours. `layout` exit 15 means the
-layout was refused for panes the orchestrator did not open: tell the user the stderr sentence
-once per session.
+earlier session left in this same pane still counts as yours. A session pane claudish opened
+for you counts as yours. Run `child-pane layout` after a dispatch that opened some, and after
+they close. `layout` exit 15 means the layout was refused for panes the orchestrator did not
+open: tell the user the stderr sentence once per session.
 
 ## Every child
 

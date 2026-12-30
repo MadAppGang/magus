@@ -1,7 +1,7 @@
 ---
 name: debug
 description: "Structured debugging — routes to quick patch (inline), standard debug (skill), or production-grade fix (/dev:fix)"
-allowed-tools: Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skill
+allowed-tools: Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skill, mcp__plugin_claudish_claudish__team, mcp__plugin_claudish_claudish__list_models, mcp__plugin_claudish_claudish__search_models, mcp__plugin_terminal_mux__open-pane, mcp__plugin_terminal_mux__send-keys, mcp__plugin_terminal_mux__watch-pane, mcp__plugin_terminal_mux__pane-state, mcp__plugin_terminal_mux__list-slots, mcp__plugin_terminal_mux__close-pane
 ---
 
 <role>
@@ -27,6 +27,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skil
 
   **`/dev:debug` — Structured Debugging Workflow**
   Beyond what Claude does natively, this command adds:
+  - The finished patch is reviewed by several models before the commit (`--no-review` turns it off)
   - 3 depth levels: quick patch / systematic 6-phase debug / production-grade TDD fix
   - Fault localization with stack trace, keyword, and AST strategies
   - Auto-inference detects the right depth from your description
@@ -42,6 +43,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skil
   - Stack detection → dev:stack-detector agent
   - Error analysis → dev:debugger agent (standard debug path only, via skill)
   - Applying fixes → dev:developer agent
+  - Patch review → `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/code-review.md`, which runs dev:reviewer in a session of its own
 
   QUICK-PATCH: root cause analysis is INLINE (no agent delegation)
   DO NOT use code-search:analyze (READ-ONLY agent, not for fixing)
@@ -63,8 +65,12 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skil
 <scope_selection>
   **MANDATORY: Determine debugging scope before starting.**
 
+  First take `--no-review` out of the arguments and remember it, then choose the depth. The flag
+  says nothing about depth, and whichever depth runs receives it: the quick patch, workflow.md, or
+  the `/dev:fix` line.
+
   In a child session the scope is Standard debug, unless the prompt names another one. Skip the
-  rules below.
+  auto-inference rules and the question, and go on at "Decision".
 
   Auto-inference rules (skip the question when any of these match):
   - Stack trace present + single file mentioned → Quick patch
@@ -81,10 +87,11 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skil
 
   Decision:
   - "Quick patch" → execute the Quick-Patch Workflow below
-  - "Standard debug" → load dev:systematic-debugging and follow workflow.md exactly
-  - "Production-grade fix" → output: "Scope: Production-grade fix. Run `/dev:fix {bug description}` for the full TDD + review workflow." then STOP.
+  - "Standard debug" → load dev:systematic-debugging and follow workflow.md exactly; its Phase 0 receives `--no-review` when it was given
+  - "Production-grade fix" → output: "Scope: Production-grade fix. Run `/dev:fix {bug description}` for the full TDD + review workflow." then STOP. With `--no-review` the command in that line is `/dev:fix --no-review {bug description}`
     In a child session nobody can type that command: start it yourself with
-    `Skill(skill: "dev:fix", args: "{bug description}")`.
+    `Skill(skill: "dev:fix", args: "{bug description}")`, with `--no-review` in front of the
+    description when it was given.
 </scope_selection>
 
 <quick_patch_workflow>
@@ -93,9 +100,18 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skil
   **Phase 0: Initialize**
   - Follow dev:systematic-debugging → session-setup.md for session setup (prefix: "dev-debug-quickfix")
   - Parse flags from $ARGUMENTS:
-    - --review: opt-in multimodel patch quality vote at Phase 4
+    - --no-review: leave out the patch review before the commit
     - --tdd: write RED test before applying patch
     - --interactive: approval gate before PATCH phase
+  - Before the first edit, record what the review will need: REPO = `git rev-parse --show-toplevel`,
+    BASE = `git rev-parse HEAD`, and a snapshot of the changes that are already in the tree:
+    ```bash
+    bun "${CLAUDE_PLUGIN_ROOT}/scripts/capture-review-surfaces.ts" --repo "$REPO" \
+      --snapshot "${SESSION_PATH}/start-state.json"
+    ```
+    With no git repo, by the test in step 2 of code-review.md ("With no git repo"), REPO is the folder that
+    holds the work, and there is no BASE, no snapshot and no commit: the review gets FILES instead, the
+    files of the fix and its test.
 
   **Phase 1: REPRODUCE**
   - Use context from session-setup.md
@@ -140,10 +156,6 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skil
 
   - Capture patch summary
 
-  Optional review gate (if --review flag):
-  - Run multimodel patch quality vote (same pattern as /dev:fix Phase B, but opt-in)
-  - Record vote result: APPROVE / REJECT
-
   Escalation check #3: if patch touches > 3 files → offer upgrade to Standard debug
 
   **Phase 5: VALIDATE**
@@ -154,7 +166,32 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skil
   Escalation check #4: if no test suite found → offer upgrade to Standard debug
 
   - Write validation-report.md to session directory
-  - Git commit with descriptive message referencing the bug
+
+  **Review the patch**, after the last validation retry and before the commit.
+  Unless `--no-review`, run `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/code-review.md` with REPO
+  and BASE from Phase 0, START the snapshot `${SESSION_PATH}/start-state.json`,
+  CONTEXT `${SESSION_PATH}/root-cause.md`, GATE_DIR `${SESSION_PATH}/review/iter-<n>`, INTERNAL
+  `${SESSION_PATH}/review/claude-internal.md`, OUT `${SESSION_PATH}/review/consolidated.md` and
+  GATES `${SESSION_PATH}/gates.log`. A change made before the session goes to no reviewer while its
+  file stays as it was. A file the patch edits is reviewed whole, with the edits it already held.
+
+  With no git repo pass neither BASE nor START. Write the files of the fix and its test, the deleted ones
+  included, to `${SESSION_PATH}/fix-files.txt`, one path per line, and pass that file as FILES. REPO is
+  the folder that holds the work; the other inputs stay.
+
+  - PASS → commit.
+  - Otherwise fix the CRITICAL and HIGH findings through `dev:developer`, validate again and review
+    once more. Still not PASS → show the findings and ask.
+  - No verdict → stop before the commit.
+  - A verdict holds only for the code it read: any edit after it, a validation retry included, needs
+    a new patch review before the commit. A fix that code-review.md step 7 made and checked does not.
+  - With `--no-review`, append the skip line of code-review.md step 1 to
+    `${SESSION_PATH}/gates.log`, with the reason `--no-review`.
+
+  - Commit by Step 5c of `${CLAUDE_PLUGIN_ROOT}/skills/discipline/systematic-debugging/workflow.md`:
+    only the files of the fix, as an explicit path list on `git commit`. When one of them held
+    uncommitted edits before the session, staged or not, it stops and asks instead.
+    With no git repo skip this step: nothing is committed, and the report says `none: no git repo`
 </quick_patch_workflow>
 
 <escalation_behavior>
@@ -167,7 +204,8 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skil
   2. If user chooses upgrade:
      - Load dev:systematic-debugging (see workflow.md)
      - Resume from Phase 2 (Localize) using already-gathered context
-     - Do NOT restart from scratch
+     - Do NOT restart from scratch: BASE and start-state.json stay as Phase 0 recorded them,
+       and so does `--no-review`
 
   3. If user declines upgrade:
      - Narrow scope to the single highest-confidence candidate file/function
@@ -183,9 +221,11 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skil
   **Root Cause**: {one sentence}
   **Fix Applied**: {what changed, file:line}
   **Files Modified**: {list}
-  **Validation**: Test suite PASS, Quality checks PASS, Patch review {APPROVE|SKIPPED}
-  **Commit**: {hash}
+  **Validation**: Test suite PASS, Quality checks PASS, Patch review {PASS|CONDITIONAL|FAIL|SKIPPED}
+  {the `## Panel` lines of review/consolidated.md, or nothing when the review was skipped}
+  **Commit**: {hash | none: no git repo}
   **Session**: {SESSION_PATH}
+  **Gates**: {every line of gates.log verbatim, or `no gate skipped, no gate below minimum`}
 
   **Standard debug completion**: handled by dev:systematic-debugging → workflow.md (not here).
 
@@ -194,7 +234,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, Glob, Grep, Write, Edit, Skil
 
 <examples>
   - "TypeError: Cannot read property 'id' of undefined at UserCard.tsx:42" → stack trace + single file → **auto Quick patch**
-  - "auth token validation failing across multiple services, intermittent" → keyword "intermittent" → **auto Standard debug**
+  - "auth token validation failing across multiple services, intermittent" → keyword "intermittent" → **routes to /dev:fix**
   - "production panic in handlers/users.go:142 — critical" → keywords "production" + "critical" → **routes to /dev:fix**
   - `/dev:debug --downgrade "weird test failure"` → --downgrade flag → **Standard debug directly**
   - `/dev:debug --tdd "cart total calculates wrong when discount applied"` → no stack trace but simple cause → **Quick patch with TDD path**

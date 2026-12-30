@@ -196,6 +196,80 @@ for (const [verb, args] of Object.entries(verbArguments) as [Verb, string[]][]) 
     }), programTestLimit);
 }
 
+const partialRepoMarkers = [
+  ["HEAD"], ["objects"], ["refs"],
+  ["HEAD", "objects"], ["HEAD", "refs"], ["objects", "refs"],
+] as const;
+
+for (const [verb, args] of Object.entries(verbArguments) as [Verb, string[]][]) {
+  for (const markers of partialRepoMarkers) {
+    test(`[REQ-8151] ${verb} exits 5 with only ${markers.join(" and ")}`, () =>
+      inScratch((root) => {
+        const cwd = outsideGit(root);
+        for (const marker of markers) {
+          if (marker === "HEAD") writeFileSync(join(cwd, marker), "ref: refs/heads/main\n");
+          else mkdirSync(join(cwd, marker));
+        }
+
+        expect(call(cwd, 5, ...args)).toEqual(noRepo);
+      }), programTestLimit);
+  }
+
+  for (const location of ["repo root", "child folder"] as const) {
+    for (const refusal of ["explicit bare policy", "dubious ownership"] as const) {
+      test(`[REQ-8151] ${verb} exits 1 with Git's ${refusal} reason from the ${location}`, () =>
+        inScratch((root) => {
+          const child = outsideGit(root);
+          const repo = dirname(child);
+          const config = join(root, "gitconfig");
+          const bare = refusal === "explicit bare policy";
+          if (bare) {
+            git(repo, "init", "-q", "--bare", "--initial-branch=main");
+            writeFileSync(config, "[safe]\n\tbareRepository = explicit\n");
+          } else {
+            initGit(repo);
+          }
+          const cwd = location === "repo root" ? repo : child;
+          const env = {
+            PATH: process.env.PATH,
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_CONFIG_GLOBAL: config,
+            ...(bare ? {} : { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" }),
+          };
+          const reason = bare ? /cannot use bare repository.*safe\.bareRepository.*explicit/i : /detected dubious ownership/i;
+          const probe = spawnSync("git", ["rev-parse", "--git-common-dir"], {
+            cwd, env, encoding: "utf8", timeout: 30_000,
+          });
+          expect(probe.error).toBeUndefined();
+          expect(probe.status, probe.stderr).toBe(128);
+          expect(probe.stderr).toMatch(reason);
+
+          const branchArgs = [...args, "--branch", "main"];
+          const result = runBun(program, cwd, { args: branchArgs, env });
+          const reply = readReply(result, 1, branchArgs);
+          expect(reply.error).toMatch(reason);
+        }), programTestLimit);
+    }
+
+    test(`[REQ-8151] ${verb} works from the ${location} of a readable bare repo`, () =>
+      inScratch((root) => {
+        const child = outsideGit(root);
+        const repo = dirname(child);
+        git(repo, "init", "-q", "--bare", "--initial-branch=main");
+        const common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir");
+        const path = join(common, "magus", "security", "main.md");
+        if (verb === "list" || verb === "check" || verb === "approve") {
+          mkdirSync(dirname(path), { recursive: true });
+          const status = verb === "check" ? `approved ${hash(first)}` : "draft";
+          writeFileSync(path, title() + entry(first, status));
+        }
+
+        const cwd = location === "repo root" ? repo : child;
+        expectRepoResult(verb, path, call(cwd, 0, ...args));
+      }), programTestLimit);
+  }
+}
+
 test("[REQ-1511] path, missing and repeated init distinguish an empty file from an unchecked branch", () =>
   inScratch((root) => {
     const cwd = scratchGit(root);

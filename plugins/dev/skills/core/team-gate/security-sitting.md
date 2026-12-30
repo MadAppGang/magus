@@ -80,27 +80,31 @@ that "In a release" names.
 
 1. Run `init`, then `check`. Exit 0: the step has passed; go on without a question.
    Exit 5: "With no git repo".
-2. Run one review panel over the entries that are not approved: the internal reviewer, and the
-   run's external models when it has any. It is the gate **security** of `SKILL.md` in this folder,
-   called like a code review with the agent `dev:reviewer`, in a fresh gate folder
-   `${SESSION_PATH}/reviews/security/iter-<n>/`, or `ai-docs/sessions/security-<timestamp>/` in a
-   run with no session folder. The brief is the same for every reviewer; its `MODELS: none` only
-   keeps a reviewer from starting a panel of its own:
+2. Run one review panel over the entries that are not approved, with `dev:reviewer` in every seat.
+   First write
+   `<dir>/iter-<n>/entries.md`, where `<dir>` is `${SESSION_PATH}/reviews/security`, or
+   `ai-docs/sessions/security-<timestamp>` in a run with no session folder:
 
    ```
-   TARGET: <the files that the entries name under Where>
-   FOCUS: security
-   MODELS: none
-
    Judge each security decision below against the code: is the risk stated in full, and is the
    alternative better?
    <every such entry, in full>
-   Return the full report as your answer.
    ```
 
-   The panel informs; the user decides. When a reviewer fails, or the panel stays below its
-   minimum, log it as that gate says, but do not ask its question: go on to 3 and say there who
-   gave no answer.
+   Then run steps 1 to 6 of `code-review.md` in this folder with:
+
+   | Input | Value |
+   |---|---|
+   | REPO | the checkout that holds the work |
+   | TARGET | the files that the entries name under Where; with none, `entries.md` |
+   | FOCUS, CONTEXT | `security`, and `entries.md` |
+   | MODELS | what this run's code review got |
+   | GATE_DIR, INTERNAL, OUT | `<dir>/iter-<n>`, `<dir>/claude-internal.md`, `<dir>/consolidated.md` |
+   | GATES | the run's gates.log, or `<dir>/gates.log`; its lines name the gate `security` |
+
+   The panel informs; the user decides, so its verdict stops nothing. When a reviewer fails, or the
+   panel stays below its minimum, log it as that step says, but do not ask its question: go on
+   to 3 and say there who gave no answer.
 3. Print every such entry in full, with its digest and what the panel said about it. Then ask with
    one AskUserQuestion call: `Approve these security decisions?`, with the options `Approve all`,
    `Change some` and `Stop`.
@@ -111,8 +115,9 @@ that "In a release" names.
 5. **`Change some`:** change the named entries, in the code and in the file. An entry with a
    `From:` line is a child's: send it the change instead, as "In a child session" says. Then run
    that gate's checks again, from the table in step 5b of `SKILL.md`: the row `code-review` in
-   `/dev:dev`, the row `fix-gate-B` in `/dev:fix`. At Quick depth and in `/dev:release` there is no
-   capture, so run the project's tests, types and lint only. Fix a failing check first. Then start
+   `/dev:dev`, the row `fix-gate-B` in `/dev:fix`. At Quick depth and in `/dev:release` run
+   the project's tests, types and lint only. Fix a failing check first.
+   In `/dev:fix`, when code changed, do what "Code that changed after Gate B" says. Then start
    again at 2.
 6. **`Stop`, or a dismissed question:** no merge. In `/dev:fix` there is no commit either: the patch
    stays in the work tree. Say so in the report, and name the entries.
@@ -126,6 +131,17 @@ title, as not approved.
 
 No automation level and no earlier "do it all yourself" answers this question. When nobody can be
 asked, it ends as `Stop`.
+
+## Code that changed after Gate B
+
+In `/dev:fix` a change made at this sitting changes code that Gate B did not read. This rule holds in
+"The step", item 5, and in "In a child session", item 4:
+
+- With `--unanimous`, run Gate B again on the new patch, as a new pass, and go on only when it lets
+  the patch through.
+- Without it, append this line to gates.log, once, and repeat it in the report:
+  `patch changed after fix-gate-B — security sitting, at the user's wish`.
+- When Gate B was skipped, do neither: the log already says that nobody reviewed the patch.
 
 ## In a release
 
@@ -180,7 +196,8 @@ own last check.
    is still open.
 3. `Security sitting stopped: S1, S2`: approve nothing, and name the entries in your report. You
    have stopped, which is the `Stop` of the step above.
-4. A reply with changes: change the code and the entry, run that gate's checks again, and send the
+4. A reply with changes: change the code and the entry, and run that gate's checks again. In
+   `/dev:fix`, when code changed, do what "Code that changed after Gate B" says. Only then send the
    changed entries in full with their new digests.
 
 **A manager** that receives entries:

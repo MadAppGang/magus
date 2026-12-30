@@ -1,11 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { inScratch, initGit, programTestLimit, runBun, scratchGit } from "../gate-program-test-support.ts";
+import { PHASE_ARTIFACTS } from "../hooks/lib/dev-session-state.ts";
 import {
-  canComplete,
   emptyMeta,
-  reopenPlan,
   recordResult,
   startIteration,
   type SessionMeta,
@@ -24,10 +23,9 @@ function withResults(scores: Array<[string, number | undefined]>): SessionMeta {
 }
 
 describe("startIteration", () => {
-  test("increments and moves the checkpoint to phase3", () => {
+  test("opens the first iteration without exhausting the budget", () => {
     const out = startIteration(meta());
     expect(out.iteration).toBe(1);
-    expect(out.meta.checkpoint.nextPhase).toBe("phase3");
     expect(out.maxReached).toBe(false);
   });
 
@@ -90,76 +88,144 @@ function withIterationRepo(run: (cwd: string, sessionPath: string, planPath: str
   });
 }
 
-test.each(["planning", "pending", "approved", "absent"] as const)(
-  "[REQ-1517] start-iteration resets %s only if a plan file exists and leaves it alone at the limit",
+test.each(["planning", "pending", "approved"] as const)(
+  "[REQ-1517] start-iteration resets an existing %s plan record to planning with a finite timestamp on first start and retry",
   (state) => withIterationRepo((cwd, sessionPath, planPath) => {
     const metaPath = join(sessionPath, "session-meta.json");
-    const initial = meta();
-    initial.outerLoop.currentIteration = initial.outerLoop.maxIterations;
-    writeFileSync(metaPath, JSON.stringify(initial));
-    if (state !== "absent") writeFileSync(planPath, planRecord(state));
-    const run = () => runBun(outerLoopProgram, cwd, { args: ["start-iteration", sessionPath] });
+    let current = meta();
+    for (const iteration of [1, 2]) {
+      writeFileSync(metaPath, JSON.stringify(current));
+      writeFileSync(planPath, planRecord(state));
 
-    const exhausted = run();
-    expect(exhausted.status, exhausted.stderr).toBe(2);
-    if (state === "absent") expect(existsSync(planPath)).toBe(false);
-    else expect(readFileSync(planPath, "utf8")).toBe(planRecord(state));
+      const result = runBun(outerLoopProgram, cwd, { args: ["start-iteration", sessionPath] });
 
-    initial.outerLoop.currentIteration = 0;
-    writeFileSync(metaPath, JSON.stringify(initial));
-    const started = run();
-    expect(started.status, started.stderr).toBe(0);
-    const saved = JSON.parse(readFileSync(metaPath, "utf8")) as SessionMeta;
-    expect(saved.outerLoop.currentIteration).toBe(1);
-    expect(saved.checkpoint.nextPhase).toBe("phase3");
-    if (state === "absent") expect(existsSync(planPath)).toBe(false);
-    else {
+      expect(result.status, result.stderr).toBe(0);
+      const saved = JSON.parse(readFileSync(metaPath, "utf8")) as SessionMeta;
+      expect(saved.outerLoop.currentIteration).toBe(iteration);
       const plan = JSON.parse(readFileSync(planPath, "utf8"));
       expect(plan.schema).toBe(1);
       expect(plan.state).toBe("planning");
       expect(Number.isFinite(plan.at)).toBe(true);
+      current = recordResult(saved, "FAIL", NOW).meta;
     }
   }),
   programTestLimit,
 );
 
-test("[REQ-1536] start-iteration removes the previous iteration's validation override from disk", () =>
+test.each(["planning", "pending", "approved", "absent"] as const)(
+  "[REQ-1517] start-iteration exits 2 at the limit and leaves the %s plan record untouched",
+  (state) => withIterationRepo((cwd, sessionPath, planPath) => {
+    const metaPath = join(sessionPath, "session-meta.json");
+    const initial = withResults([["FAIL", 40], ["FAIL", 50], ["FAIL", 60]]);
+    expect(initial.outerLoop.currentIteration).toBe(initial.outerLoop.maxIterations as number);
+    const before = JSON.stringify(initial);
+    const planBytes = Buffer.from(JSON.stringify({ schema: 1, state, at: 42 }, null, 2) + "\n");
+    writeFileSync(metaPath, before);
+    if (state !== "absent") writeFileSync(planPath, planBytes);
+
+    const result = runBun(outerLoopProgram, cwd, { args: ["start-iteration", sessionPath] });
+
+    expect(result.status, result.stderr).toBe(2);
+    expect(readFileSync(metaPath, "utf8")).toBe(before);
+    if (state === "absent") expect(existsSync(planPath)).toBe(false);
+    else expect(readFileSync(planPath)).toEqual(planBytes);
+  }),
+  programTestLimit,
+);
+
+test("REQ-817-4 [REQ-1536]: a retry archives validation and uses only a plan from the current iteration", () =>
   withIterationRepo((cwd, sessionPath) => {
     const metaPath = join(sessionPath, "session-meta.json");
-    const initial = withResults([["FAIL", 40], ["FAIL", 60]]);
-    writeFileSync(metaPath, JSON.stringify({ ...initial, validation_override: true }));
+    const { outerLoop } = withResults([["FAIL", 40]]);
+    writeFileSync(metaPath, JSON.stringify({
+      depth: "full", status: "in_progress", phase0Done: true, outerLoop,
+      skippedPhases: ["phase1", "phase2"].map(phase => ({ phase, reason: "Already addressed" })),
+    }));
+    const result = "validation/result.md";
+    const failed = "# Validation\n\n- Status: FAIL\n";
+    mkdirSync(join(sessionPath, "validation"));
+    writeFileSync(join(sessionPath, result), failed);
+    const planningNotes = "# Plan\n\nRequirements, acceptance criteria, risks and validation scenarios.\n";
+    const writePlan = () => {
+      for (const { file, minSize } of PHASE_ARTIFACTS.phase3.required) {
+        const path = join(sessionPath, file);
+        mkdirSync(join(path, ".."), { recursive: true });
+        const body = file.endsWith(".json") ? "{}"
+          : file.startsWith("reviews/plan-review/")
+            ? "# Plan review\n\nOne minor issue: clarify the validation scenario names.\n"
+            : planningNotes;
+        writeFileSync(path, body.padEnd(minSize) + (file.endsWith("/consolidated.md") ? "\nVERDICT: PASS\n" : ""));
+      }
+    };
+    const architecture = join(sessionPath, "architecture.md");
+    writePlan();
+    const beforeRetry = new Date(Date.now() - 60_000);
+    utimesSync(architecture, beforeRetry, beforeRetry);
 
     const started = runBun(outerLoopProgram, cwd, { args: ["start-iteration", sessionPath] });
     expect(started.status, started.stderr).toBe(0);
     const saved = JSON.parse(readFileSync(metaPath, "utf8"));
-    expect(saved.outerLoop.currentIteration).toBe(3);
-    expect(saved.checkpoint.nextPhase).toBe("phase3");
+    expect(saved.outerLoop.currentIteration).toBe(2);
+    expect(saved.checkpoint ?? {}).not.toHaveProperty("nextPhase");
     expect(saved).not.toHaveProperty("validation_override");
+    expect(existsSync(join(sessionPath, result))).toBe(false);
+    expect(readFileSync(join(sessionPath, "iteration-1", result), "utf8")).toBe(failed);
+
+    const stateProgram = join(import.meta.dir, "run-state.ts");
+    const show = () => {
+      const reader = runBun(stateProgram, cwd, { args: ["show", sessionPath] });
+      expect(reader.status, reader.stderr).toBe(0);
+      return JSON.parse(reader.stdout);
+    };
+    const expectStatus = (next: string) => {
+      const status = runBun(outerLoopProgram, cwd, { args: ["get-status", sessionPath] });
+      expect(status.status, status.stderr).toBe(0);
+      expect(status.stdout).toContain(`Next phase: ${next}`);
+    };
+    const stale = show();
+    expect(stale.next).toBe("phase3");
+    expect(stale.phases[3]?.state).toBe("partial");
+    expect(stale.phases[3]?.errors).toContain("architecture.md is from an earlier iteration");
+    expectStatus("phase3");
+
+    writePlan();
+    const afterRetry = new Date(Date.now() + 60_000);
+    utimesSync(architecture, afterRetry, afterRetry);
+    const accepted = runBun(stateProgram, cwd, { args: ["accept", sessionPath, "phase3"] });
+    expect(accepted.status, accepted.stderr).toBe(0);
+    const fresh = show();
+    expect(fresh.phases[3]?.state).toBe("complete");
+    expect(fresh.next).toBe("phase4");
+    expectStatus("phase4");
   }), programTestLimit);
 
-test("[REQ-1517] reopenPlan records the supplied time and never creates a missing record", () =>
-  withIterationRepo((_cwd, sessionPath, planPath) => {
-    reopenPlan(sessionPath, 1234);
-    expect(existsSync(planPath)).toBe(false);
+test("[REQ-1517] start-iteration never creates a missing plan record on first start or retry", () =>
+  withIterationRepo((cwd, sessionPath, planPath) => {
+    const metaPath = join(sessionPath, "session-meta.json");
+    let current = meta();
+    for (const iteration of [1, 2]) {
+      writeFileSync(metaPath, JSON.stringify(current));
 
-    writeFileSync(planPath, planRecord("approved"));
-    reopenPlan(sessionPath, 1234);
-    expect(JSON.parse(readFileSync(planPath, "utf8"))).toEqual({
-      schema: 1, state: "planning", at: 1234,
-    });
+      const result = runBun(outerLoopProgram, cwd, { args: ["start-iteration", sessionPath] });
+
+      expect(result.status, result.stderr).toBe(0);
+      const saved = JSON.parse(readFileSync(metaPath, "utf8")) as SessionMeta;
+      expect(saved.outerLoop.currentIteration).toBe(iteration);
+      expect(existsSync(planPath)).toBe(false);
+      current = recordResult(saved, "FAIL", NOW).meta;
+    }
   }), programTestLimit);
 
 describe("recordResult", () => {
-  test("PASS advances the checkpoint to phase8", () => {
-    const { meta: m, result } = recordResult(meta(), "pass", NOW, { score: 94 });
+  test("records a passing result and its score", () => {
+    const { result } = recordResult(meta(), "pass", NOW, { score: 94 });
     expect(result.status).toBe("PASS");
     expect(result.score).toBe(94);
-    expect(m.checkpoint.nextPhase).toBe("phase8");
   });
 
-  test("FAIL loops back to phase3", () => {
-    const { meta: m } = recordResult(meta(), "fail", NOW, { reason: "button colour" });
-    expect(m.checkpoint.nextPhase).toBe("phase3");
+  test("records a failing result and its reason", () => {
+    const { meta: m, result } = recordResult(meta(), "fail", NOW, { reason: "button colour" });
+    expect(result.status).toBe("FAIL");
     expect(m.outerLoop.phase7Results[0].reason).toBe("button colour");
   });
 
@@ -170,28 +236,5 @@ describe("recordResult", () => {
   test("a non-numeric score becomes null instead of NaN", () => {
     const { result } = recordResult(meta(), "PASS", NOW, { score: Number.NaN });
     expect(result.score).toBeNull();
-  });
-});
-
-describe("canComplete — the Phase 8 gate", () => {
-  test("blocks when no Phase 7 result exists", () => {
-    const v = canComplete(meta());
-    expect(v.ok).toBe(false);
-    expect(v.reason).toContain("no Phase 7 result");
-  });
-
-  test("blocks on a failing Phase 7 and says why", () => {
-    const v = canComplete(withResults([["FAIL", 40]]));
-    expect(v.ok).toBe(false);
-    expect(v.reason).toContain("FAIL");
-  });
-
-  test("allows after a passing Phase 7", () => {
-    expect(canComplete(withResults([["PASS", 96]])).ok).toBe(true);
-  });
-
-  test("judges only the most recent result", () => {
-    expect(canComplete(withResults([["PASS", 96], ["FAIL", 20]])).ok).toBe(false);
-    expect(canComplete(withResults([["FAIL", 20], ["PASS", 96]])).ok).toBe(true);
   });
 });

@@ -17,41 +17,54 @@
  *   compact  /compact, or auto-compaction, mid-run. The summary keeps a paraphrase; the
  *            command's 46 KB of orchestrator rules do not survive it.
  *
- * WHAT IT DOES. Reads the run's state from disk (lib/dev-session-state.ts) and injects it
- * with ONE instruction: re-invoke the orchestrator in resume mode. The orchestrator's own
- * <resume_protocol> then restores depth and automation from session-meta.json and
- * continues at the first phase whose artifacts are incomplete. The hook carries state,
- * never the pipeline rules — those live in commands/dev.md, and re-expanding that file is
- * the whole point of resuming through the Skill tool rather than "continuing" in place.
+ * WHAT IT DOES. Reads the runs from disk (lib/dev-session-state.ts), keeps those this session
+ * is offered (offeredRuns below), and injects them with ONE instruction: re-invoke the
+ * orchestrator in resume mode. The orchestrator's own <resume_protocol> then restores depth
+ * and automation and continues at the run's next phase. The hook carries state, never the
+ * pipeline rules — those live in commands/dev.md, and re-expanding that file is the whole
+ * point of resuming through the Skill tool rather than "continuing" in place.
  *
  * WHY THE PLAN'S <dev-flow> FOOTER ALSO EXISTS. Plan mode adopted before Phase 0 has no
- * session directory to read, and this hook can be disabled. The footer is the belt to
- * this hook's braces: written into the plan file by the plan-mode protocol, it rides
- * inside the only text guaranteed to reach the next context.
+ * session directory to read, and this hook can be disabled. The footer is written into the
+ * plan file by the plan-mode protocol, and rides inside the only text guaranteed to reach
+ * the next context.
+ *
+ * It only reads the start record: the resumed run still has its ExitPlanMode to come.
  *
  * Never throws, never blocks: exit 0 with nothing on stdout is "not a dev run".
  */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { consumeDevRunMarker, peekDevRunMarker, writeDevRunMarker } from "./lib/dev-run-marker.ts";
+import { readDevRunMarker } from "./lib/dev-run-marker.ts";
 import {
   askedIn,
-  deriveRunState,
-  inProgressSessions,
-  type RunState,
+  callerFor,
+  claudePid,
+  listRuns,
+  liveProbe,
+  mayBeMine,
+  offer,
+  OLD_PLAN,
+  ownership,
+  sittingIsDue,
+  type Caller,
+  type Probe,
+  type Run,
 } from "./lib/dev-session-state.ts";
 import { childRules, managedRole, type ManagedRole } from "./lib/managed-role.ts";
-import type { Deps } from "./phase-completion-validator.ts";
+import { planHandoff } from "./lib/plan-handoff.ts";
 
 export type ClearSource = "clear" | "compact";
 
 interface HookInput {
   cwd?: string;
   source?: string;
-  agent_type?: string;
   session_id?: string;
+  agent_type?: string;
 }
+
+/** How long after its start this hook still asks about processes. hooks.json stops it at 5 s. */
+const LOOK_MS = 3_500;
 
 const RESUME_SKILL = 'Skill(skill: "dev:dev", args: "--resume <session-id>")';
 
@@ -67,113 +80,108 @@ function clean(value: unknown, fallback = "unknown", max = 200): string {
   return s.length === 0 ? fallback : s.slice(0, max);
 }
 
-function describePhases(state: RunState): string[] {
-  return state.phases.map((p) => {
-    const detail = p.errors.length > 0 ? ` — ${p.errors.join("; ")}` : "";
-    return `  - ${p.phase} ${p.name}: ${p.state}${detail}`;
-  });
-}
-
 /** What waits for an answer in this run; nothing when nothing does. */
-function describeWaits(state: RunState): string[] {
+function describeWaits(run: Run): string[] {
   const lines: string[] = [];
-  if (state.waiting === "damaged") {
+  if (run.waiting === "damaged") {
     lines.push(
-      `Waiting:    a question of this run has no answer yet, but ${join(state.sessionPath, "waiting.json")} is damaged. Say so and name the file.`,
+      `Waiting:    a question of this run has no answer yet, but ${join(run.path, "waiting.json")} is damaged. Say so and name the file.`,
     );
-  } else if (state.waiting) {
-    const { step, question, options, to } = state.waiting;
+  } else if (run.waiting) {
+    const { step, question, options, to } = run.waiting;
     lines.push(
       `Waiting:    at ${clean(step)}, for the answer of ${clean(to, "the manager session")}. Do not go past that step, whatever the artifacts say.`,
       `  Question: ${clean(question, "unknown", 2000)}`,
     );
     if (options.length > 0) lines.push(`  Options:  ${options.map((o) => clean(o)).join(" | ")}`);
   }
-  if (state.sittingPending) {
+  if (sittingIsDue(run)) {
     lines.push(
-      "Waiting:    the security sitting of Phase 8 has not ended. If report.md is missing or incomplete, run Phase 8 from Step 8.2. If it is complete, do not write it again: print the summary of Step 8.7, then go to Step 8.7b.",
+      run.depth === "quick"
+        ? "Waiting:    the security sitting has not ended. Print the report of the run, then run the sitting as the Quick depth text of dev.md says. Start no other phase."
+        : "Waiting:    the security sitting of Phase 8 has not ended. If report.md is missing or incomplete, run Phase 8 from Step 8.2. If it is complete, do not write it again: print the summary of Step 8.7, then go to Step 8.7b.",
     );
   }
   return lines;
 }
 
-function describeSession(state: RunState): string[] {
-  const meta = state.meta;
-  const checkpoint = meta?.checkpoint;
-  const id = clean(meta?.sessionId, "");
-  const lines = [
-    `Session:    ${state.sessionPath}${id ? ` (id: ${id})` : ""}`,
-    `Feature:    ${clean(meta?.feature)}`,
-    `Depth:      ${clean(meta?.depth)}   Automation: ${clean(meta?.automation)}   (session-meta.json; "unknown" means ask once, or read the plan's <dev-flow> footer)`,
-  ];
-  if (checkpoint && typeof checkpoint === "object") {
-    lines.push(
-      `Checkpoint: lastCompletedPhase=${clean(checkpoint.lastCompletedPhase, "?")} nextPhase=${clean(checkpoint.nextPhase, "?")}   (as recorded — may be stale)`,
-    );
-  }
-  lines.push(...describeWaits(state));
-  if (state.unprovenIteration) {
-    lines.push(
-      `Iteration:  ${state.unprovenIteration}, with no passing validation on record. The artifacts on disk may be of the iteration before.`,
-    );
-  }
-  lines.push("Artifacts on disk — the evidence; trust these over the checkpoint:");
-  lines.push(...describePhases(state));
+function describeRun(run: Run): string[] {
+  const phases = run.phases
+    .filter((p) => p.state !== "not-in-depth")
+    .map((p) => {
+      const detail = p.state === "skipped" ? [clean(p.reason, "no reason recorded")] : p.errors;
+      return `  - ${p.phase} ${p.name}: ${p.state}${detail.length > 0 ? ` — ${detail.join("; ")}` : ""}`;
+    });
+  const oldPlan = run.phases.some((p) => p.phase === "phase3" && p.errors.includes(OLD_PLAN));
   // A step outside the phase files, or a damaged file, cannot be placed in the phase list.
-  const questionDecides = state.waiting && askedIn(state.waiting) === null;
-  lines.push(
-    questionDecides
-      ? `Derived next phase: ${state.nextPhase ?? "none"} from the artifacts — but the question above decides, not the phase`
-      : state.nextPhase
-        ? `Derived next phase: ${state.nextPhase}`
-        : "Derived next phase: none — every gated phase has its artifacts; only Phase 8 reporting may remain",
+  const questionDecides = run.waiting !== null && askedIn(run.waiting) === null;
+  return [
+    `Session:    ${run.path} (id: ${clean(run.id)})`,
+    `Feature:    ${clean(run.feature)}`,
+    `Depth:      ${clean(run.depth)}   Automation: ${clean(run.automation)}   (session-meta.json; "unknown" means ask once, or read the plan's <dev-flow> footer)`,
+    ...describeWaits(run),
+    ...(oldPlan
+      ? [
+          `Plan:       ${OLD_PLAN}. Unless the next message brings the plan of this one, start Phase 3 at Step 3.3 with the validation feedback, and do not review or build the plan on disk.`,
+        ]
+      : []),
+    "Phases, from the files on disk:",
+    ...phases,
+    `Derived next phase: ${run.next ?? (sittingIsDue(run) ? "none — the security sitting is due" : "none")}${questionDecides ? " from the artifacts — but the question above decides, not the phase" : ""}`,
+  ];
+}
+
+/**
+ * The runs to tell this session about, in the order given. Those that can be its own are
+ * looked at first: other owners' processes may answer so slowly that the time is used up.
+ *
+ * A triage or manager session is told about no other run. It directs the work of other
+ * sessions, so a run that it is not known to own is not its own to pick up. The same pid is not
+ * enough where the start time differs or cannot be read, because pids are given out again.
+ */
+export function offeredRuns(runs: Run[], caller: Caller, probe: Probe, role: ManagedRole | null): Run[] {
+  const own = runs.filter((run) => mayBeMine(run, caller));
+  const ownOnly = role === "triage" || role === "manager";
+  const others = ownOnly ? [] : runs.filter((run) => !own.includes(run));
+  const offered = new Set(
+    [...own, ...others].filter(
+      (run) => (!ownOnly || ownership(run, caller, probe) === "mine") && offer(run, caller, probe),
+    ),
   );
-  return lines;
+  return runs.filter((run) => offered.has(run));
+}
+
+export interface ComposeInput {
+  source: ClearSource;
+  /** The runs this session is told about, newest first. */
+  runs: Run[];
+  /** This process was given a /dev:dev command that has no session directory yet. */
+  startedWithoutRun: boolean;
+  /** This session's orchestrator role. A child is also told how it asks. */
+  role?: ManagedRole | null;
 }
 
 /**
  * The injected text. Pure, so the tests can pin every branch.
  *
- * Deliberately imperative about the FIRST action and explicit about the three things
- * the next message can be. The model reading this has no memory of the run, and the
- * plan that follows it says "Implement the following plan" — a direct instruction this
- * block has to out-rank by being specific about why not.
+ * Deliberately explicit about what the next message can be. The model reading this has no
+ * memory of the run, and the plan that follows it says "Implement the following plan" — a
+ * direct instruction this block has to out-rank by being specific about why not.
  */
-export interface ComposeInput {
-  source: ClearSource;
-  /** Open /dev:dev sessions, newest first. */
-  states: RunState[];
-  /** A run marker younger than six hours exists. */
-  markerRecent: boolean;
-  /**
-   * Any `dev-feature-*` directory exists, open or not. With sessions on disk and none
-   * open, a live marker is left over from a finished run — a quick-depth run never enters
-   * plan mode, so nothing consumed it — and asserting "a run was in progress" would be
-   * false on every /clear for six hours (review finding, 2026-09-08).
-   */
-  anySessionDirs: boolean;
-  /** This session's orchestrator role. A child is also told how it asks. */
-  role?: ManagedRole | null;
-}
-
 export function composeResumeContext(input: ComposeInput): string | null {
-  const { source, states, markerRecent, anySessionDirs } = input;
+  const { source, runs, startedWithoutRun } = input;
   const isChild = input.role === "child";
   // The question on disk decides too: after /clear the role may not be bound to the new
   // session id yet when this hook runs.
-  const hasQuestion = states.some((s) => s.waiting);
-  const verb = source === "clear" ? "CLEARED" : "COMPACTED";
-
-  if (states.length === 0) {
-    // The marker-only case is exactly one shape: a clear during planning that was adopted
-    // before Phase 0. A compaction cannot be that (plan mode is still running), and a
-    // directory of finished runs means the marker is stale, not a run.
-    if (!markerRecent || source !== "clear" || anySessionDirs) return null;
-  }
+  const hasQuestion = runs.some((run) => run.waiting !== null);
+  // Only a clear can end a planning that has no directory yet: a compaction leaves plan
+  // mode running. The command given last is then the run, whatever older ones exist.
+  const planningCleared = startedWithoutRun && source === "clear";
+  if (runs.length === 0 && !planningCleared) return null;
 
   const head = [
     "<dev-resume-after-clear>",
-    `The context was just ${verb} while a /dev:dev run was in progress. Everything the`,
+    `The context was just ${source === "clear" ? "CLEARED" : "COMPACTED"} while a /dev:dev run was in progress. Everything the`,
     "orchestrator knew is gone from context. It is all on disk, and this is it:",
     "",
     ...(isChild ? [childRules(), ""] : []),
@@ -195,81 +203,48 @@ export function composeResumeContext(input: ComposeInput): string | null {
     "      action, before implementing anything, is to re-invoke the orchestrator:",
     `        ${RESUME_SKILL}`,
     "      Its <resume_protocol> restores depth and automation from session-meta.json, skips",
-    "      the phases whose artifacts are complete, and continues at the derived next phase.",
+    "      the phases that are complete, and continues at the derived next phase.",
     "      It re-expands the full command, which is the point — the rules did not survive.",
     "      A plan handed over this way was approved in the plan-approval dialog with \"clear",
     '      context" and has NOT been saved to the session: ExitPlanMode was denied to trigger',
     "      the clear, so Phase 3 Step 3.9 never ran. The resume protocol writes it to",
     "      architecture.md and continues. Do NOT implement it directly — the pipeline still",
-    "      owes Phase 4 onward and their gates.",
+    "      owes the remaining phases and their gates.",
     "",
     "  (b) Anything else. Do not start the pipeline. Say in one line that the run can be",
     "      resumed with /dev:dev --resume <id>, and answer the message.",
     "</dev-resume-after-clear>",
   ];
 
-  if (states.length === 0) {
+  if (planningCleared) {
     return [
       ...head,
-      "A run marker says /dev:dev was invoked within the last six hours, and no session",
-      "directory exists: plan mode was adopted before Phase 0, so nothing could be written",
-      "except the plan file. The plan's <dev-flow> footer carries the feature, depth and",
-      "automation. With no session id, the resume protocol reads that footer, runs Phase 0",
-      "to create the session, materialises the plan as architecture.md, and continues at",
-      "Phase 4.",
+      "This process was given a /dev:dev command within the last six hours, and that run has",
+      "no session directory yet: under plan mode nothing could be written except the plan",
+      "file. The plan's <dev-flow> footer carries the feature, depth and automation. The",
+      "resume protocol reads it and turns the plan into the run's files:",
+      "",
+      planHandoff(null),
       ...tail.map((l) => l.replace(RESUME_SKILL, 'Skill(skill: "dev:dev", args: "--resume")')),
     ].join("\n");
   }
 
-  if (states.length > 1) {
+  if (runs.length > 1) {
     return [
       ...head,
-      `${states.length} sessions are open. Pick the one named on the \`session:\` line of the`,
+      `${runs.length} sessions are open. Pick the one named on the \`session:\` line of the`,
       `plan's <dev-flow> footer; if there is no plan in context, ask ${isChild ? "your manager" : "the user"} which one.`,
       ...(hasQuestion ? ["A manager's reply belongs to the session whose question waits."] : []),
       "",
-      ...states.flatMap((s) => [...describeSession(s), ""]),
+      ...runs.flatMap((run) => [...describeRun(run), ""]),
       ...tail,
     ].join("\n");
   }
 
-  return [...head, ...describeSession(states[0]), ...tail].join("\n");
+  return [...head, ...describeRun(runs[0]!), ...tail].join("\n");
 }
 
 // ── Entry point ─────────────────────────────────────────────────────────────
-
-function liveDeps(cwd: string): Deps {
-  return {
-    sizeOf: (p) => {
-      try {
-        return statSync(p).size;
-      } catch {
-        return null;
-      }
-    },
-    read: (p) => {
-      try {
-        return readFileSync(p, "utf-8");
-      } catch {
-        return null;
-      }
-    },
-    sessions: () => {
-      const dir = join(cwd, "ai-docs/sessions");
-      if (!existsSync(dir)) return [];
-      try {
-        return readdirSync(dir)
-          .filter((d) => d.startsWith("dev-feature-"))
-          .map((d) => join(dir, d));
-      } catch {
-        return [];
-      }
-    },
-    // Unused here: artifact presence is derived from files, and the git evidence check
-    // belongs to the completion gate, not to a state report.
-    dirtyPaths: () => [],
-  };
-}
 
 async function main(): Promise<void> {
   const chunks: Uint8Array[] = [];
@@ -288,29 +263,20 @@ async function main(): Promise<void> {
   if (typeof input.agent_type === "string" && input.agent_type !== "") process.exit(0);
 
   const cwd = input.cwd ?? process.cwd();
-  const now = Date.now();
 
   let text: string | null = null;
   try {
-    const deps = liveDeps(cwd);
-    const anySessionDirs = deps.sessions().length > 0;
-    const states = inProgressSessions(deps).map((p) => deriveRunState(p, deps));
-    // On clear the plan-approval gate has passed (or the run was abandoned) — either way
-    // the ExitPlanMode hint the marker arms is stale, so consume it. A compaction during
-    // planning leaves plan mode running, so only look.
-    const markerRecent =
-      source === "clear" ? consumeDevRunMarker(cwd, now) : peekDevRunMarker(cwd, now);
-    const role = managedRole(input.session_id, process.env, process.env.HOME || homedir());
-    text = composeResumeContext({ source, states, markerRecent, anySessionDirs, role });
-    // The resumed run is re-invoked through the Skill tool, which never passes
-    // UserPromptSubmit, so nothing else re-arms the marker. If planning is still ahead —
-    // Phase 3 not done, or no session yet — the resumed run WILL call ExitPlanMode again
-    // and needs resume-after-plan.ts to speak. Re-arm it for exactly that case. A child
-    // has no plan mode to leave.
-    if (text !== null && source === "clear" && role !== "child") {
-      const planningAhead = states.length === 0 || states.some((s) => s.nextPhase === "phase3");
-      if (planningAhead) writeDevRunMarker(cwd, now);
-    }
+    const probe = liveProbe(cwd, undefined, performance.timeOrigin + LOOK_MS);
+    const caller = callerFor(input.session_id ?? "", claudePid(), probe);
+    const marker = readDevRunMarker(cwd, caller, probe.now());
+    const runs = listRuns(probe);
+    const role = managedRole(input.session_id, process.env, process.env.HOME || homedir(), caller);
+    text = composeResumeContext({
+      source,
+      runs: offeredRuns(runs, caller, probe, role),
+      startedWithoutRun: marker !== null && marker.run === undefined,
+      role,
+    });
   } catch {
     process.exit(0);
   }

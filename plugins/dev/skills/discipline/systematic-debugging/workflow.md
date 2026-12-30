@@ -2,13 +2,15 @@
 
 The "middle path" — thorough systematic debugging with 3-strategy fault localization,
 root cause confirmation with self-critique, minimal-change implementation, and full
-validation. More rigorous than quick-patch; no multimodel review gates or deployment
-monitoring (those belong to production-grade).
+validation. More rigorous than quick-patch. The finished patch is reviewed by several models
+before the commit, on by default (`--no-review` turns it off); a root-cause gate and
+deployment monitoring belong to production-grade.
 
 **Agent delegation rules for this workflow:**
 - Stack detection → `dev:stack-detector`
 - Error analysis and root cause → `dev:debugger`
 - Fix implementation → `dev:developer`
+- Patch review → `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/code-review.md` (Step 4e)
 - The orchestrator does NOT write or edit code directly
 
 ---
@@ -30,6 +32,19 @@ See `session-setup.md` for:
 1. Stack detection via `dev:stack-detector` agent — saves `${SESSION_PATH}/context.json`
 2. Reproduction attempt (if bug description includes reproduction steps)
 3. Bug report written to `${SESSION_PATH}/bug-report.md`
+
+Take `--no-review` out of the arguments, or accept it from `/dev:debug`, which already did.
+Before the first edit, record what the review will need: REPO = `git rev-parse --show-toplevel`,
+BASE = `git rev-parse HEAD`, and a snapshot of the changes that are already in the tree:
+```bash
+bun "${CLAUDE_PLUGIN_ROOT}/scripts/capture-review-surfaces.ts" --repo "$REPO" \
+  --snapshot "${SESSION_PATH}/start-state.json"
+```
+A quick patch that was upgraded here recorded both already: keep them.
+
+With no git repo, by the test in step 2 of code-review.md ("With no git repo"), REPO is the folder that
+holds the work, and there is no BASE, no snapshot and no commit: the review gets FILES instead, the
+files of the fix and its test.
 
 Read `${SESSION_PATH}/context.json` after the shared init completes. It is a
 [context.json v2](../../context-detection/references/context-schema.md) document; extract:
@@ -305,6 +320,28 @@ Write `${SESSION_PATH}/validation-report.md`:
 - Return to Phase 2 with the new failure information appended to BUG_DESCRIPTION
 - Maximum 2 retry iterations before escalating to the user with a summary of what was attempted
 
+**Step 4e — Review the patch**, after the last validation retry and before the commit in Phase 5.
+
+Unless `--no-review`, run `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/code-review.md` with REPO
+and BASE from Phase 0, START the snapshot `${SESSION_PATH}/start-state.json`,
+CONTEXT `${SESSION_PATH}/root-cause.md`, GATE_DIR `${SESSION_PATH}/review/iter-<n>`, INTERNAL
+`${SESSION_PATH}/review/claude-internal.md`, OUT `${SESSION_PATH}/review/consolidated.md` and
+GATES `${SESSION_PATH}/gates.log`. A change made before the session goes to no reviewer while its
+file stays as it was. A file the patch edits is reviewed whole, with the edits it already held.
+
+With no git repo pass neither BASE nor START. Write the files of the fix and its test, the deleted ones
+included, to `${SESSION_PATH}/fix-files.txt`, one path per line, and pass that file as FILES. REPO is
+the folder that holds the work; the other inputs stay.
+
+- PASS → commit.
+- Otherwise fix the CRITICAL and HIGH findings through `dev:developer`, validate again and review
+  once more. Still not PASS → show the findings and ask.
+- No verdict → stop before the commit.
+- A verdict holds only for the code it read: any edit after it, a validation retry included, needs
+  a new patch review before the commit. A fix that code-review.md step 7 made and checked does not.
+- With `--no-review`, append the skip line of code-review.md step 1 to
+  `${SESSION_PATH}/gates.log`, with the reason `--no-review`.
+
 ---
 
 ## Phase 5: Documentation
@@ -333,6 +370,9 @@ Write `${SESSION_PATH}/debug-report.md`:
 ## Regression Test
 {test name and file, or "Not added — reason"}
 
+## Commit
+{hash, filled in after Step 5c | none: no git repo | not committed — reason}
+
 ## Prevention Recommendations
 {1–3 actionable steps to prevent this class of bug in the future}
 - {recommendation}
@@ -345,17 +385,42 @@ Show the user:
 - The one-sentence root cause
 - Files modified (from fix-summary.md)
 - Test suite result
+- The review verdict and its `## Panel` lines
 - Link to full debug report: `${SESSION_PATH}/debug-report.md`
 
-Then run `git status` to show the working tree state.
+Then run `git status` to show the working tree state. With no git repo leave it out and say
+`Commit: none: no git repo`.
 
 **Step 5c — Git commit:**
 
-Propose a commit message following the repository's convention. Create the commit:
+With no git repo skip this step, and never create a repo for it: the report says `none: no git repo`.
+
+Commit only on Step 4e's word: a PASS, the user's answer to its question, or `--no-review`.
+Write `${SESSION_PATH}/commit-files.txt`: the files of the fix and its test, one path per line,
+relative to REPO, nothing else. Then look for edits these files held before the session:
 
 ```bash
-git add {specific modified files — never use -A or .}
-git commit -m "$(cat <<'EOF'
+jq -r '.paths | keys[]' "${SESSION_PATH}/start-state.json" > "${SESSION_PATH}/edited-at-start.txt" \
+  || { echo "STOP: the start snapshot cannot be read" >&2; exit 1; }
+grep -xFf "${SESSION_PATH}/edited-at-start.txt" "${SESSION_PATH}/commit-files.txt" || true
+```
+
+It prints nothing → commit. It prints files → commit nothing yet. Name them and ask
+(AskUserQuestion), with exactly these options:
+- commit each file whole, its earlier edits included: add
+  `Includes earlier uncommitted edits in: <files>` to the message;
+- leave these files uncommitted: take them out of commit-files.txt, and say which part of the fix
+  the commit then lacks;
+- stop: commit nothing.
+
+Propose a commit message following the repository's convention. Create the commit with the list
+on `git commit` itself: without it, git commits everything that is staged, the user's other work
+included.
+
+```bash
+[ -s "${SESSION_PATH}/commit-files.txt" ] || { echo "STOP: no file left to commit" >&2; exit 1; }
+git -C "$REPO" --literal-pathspecs add --pathspec-from-file=- < "${SESSION_PATH}/commit-files.txt"
+git -C "$REPO" --literal-pathspecs commit --pathspec-from-file=- -m "$(cat <<'EOF'
 fix({scope}): {one-line description of what was fixed}
 
 Root cause: {one-sentence root cause}
@@ -363,9 +428,8 @@ Regression test: {added|not applicable}
 
 Session: ${SESSION_BASE}
 EOF
-)"
+)" < "${SESSION_PATH}/commit-files.txt"
 ```
-
 ---
 
 ## Stack-Specific Debugging Tips
@@ -436,9 +500,12 @@ Present this at the end of Phase 5:
 - Lint: PASS
 - Type check: PASS
 
+**Patch review:** {PASS|CONDITIONAL|FAIL|SKIPPED}
+{the `## Panel` lines of review/consolidated.md, or nothing when the review was skipped}
+
 **Regression test:** {added to {file} | not applicable}
 
 **Full report:** {SESSION_PATH}/debug-report.md
 
-Implementation ready for review.
+**Gates:** {every line of gates.log verbatim, or `no gate skipped, no gate below minimum`}
 ```

@@ -87,3 +87,38 @@ describe("task_type reaches every claudish call /team makes", () => {
     expect(rounds).toMatch(/Round 2:[\s\S]*?the same `task_type`/);
   });
 });
+
+// REQ-10
+test("the research rule orders Exa, Firecrawl and WebSearch and requires opened URLs", () => {
+  const sections = TEAM_MD.split(/^#{1,6}\s+/m);
+  const candidates = sections.flatMap(text => {
+    const starts = [...text.matchAll(/^.*\bresearch\b.*$/gim)];
+    return starts.map(({ index }) => text.slice(index).split(/^\s*(?:[-*]\s+|\*\*)(?!.*\bresearch\b)[^\n]*\bRULE\b/im)[0]!
+      .replace(/\s+/g, " "));
+  });
+  const rule = candidates.find(text =>
+    /\bRULE\b/i.test(text) && /\b(?:Exa|Firecrawl|WebSearch)\b/i.test(text));
+  expect(rule).toBeDefined();
+  const toolOrder = [...new Set(rule!.match(/\b(?:Exa|Firecrawl|WebSearch)\b/gi)?.map(name => name.toLowerCase()))];
+  expect(toolOrder).toEqual(["exa", "firecrawl", "websearch"]);
+  expect(rule).toMatch(/\bURL\b.{0,120}\bopen(?:ed)?\b|\bopen(?:ed)?\b.{0,120}\bURL\b/i);
+  expect(rule).toMatch(/\bNot established\b/i);
+});
+
+test("the shared second round carries the research rule", () => {
+  const marker = "**Round 2 (any shared type).**";
+  const start = TEAM_MD.indexOf(marker);
+  expect(start).toBeGreaterThanOrEqual(0);
+  const template = TEAM_MD.slice(start + marker.length);
+  const [assembly] = template.split(/\r?\n[ \t]*\r?\n/, 1);
+  expect(assembly).toMatch(/head\.md[\s\S]*?answers\.md[\s\S]*?tail\.md/);
+
+  const tail = /^`tail\.md`:[ \t]*\r?\n```[^\r\n]*\r?\n([\s\S]*?)^```[ \t]*\r?$/m.exec(template);
+  expect(tail?.[1]).toContain("{RULE}");
+});
+
+test("the researcher does not require a session path or give the withdrawn uncertainty label", () => {
+  const researcher = readFileSync(join(import.meta.dir, "../../dev/agents/researcher.md"), "utf8");
+  expect(researcher).not.toMatch(/Unknown\s*[-–—]\s*requires verification/i);
+  expect(researcher).not.toMatch(/SESSION_PATH\W+is\W+MANDATORY/i);
+});

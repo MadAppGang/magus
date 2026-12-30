@@ -2,279 +2,110 @@
 
 **Objective:** Multi-model code review with iteration until pass
 
-**Iteration limit:** Read from ${SESSION_PATH}/iteration-config.json (default: 3)
+**Iteration limit:** `innerLoops.codeReview` in ${SESSION_PATH}/iteration-config.json, 3 when absent
 
 ## Steps
 
 ### Step 5.1: Announce the phase
 Say, in one line: **Phase 5 — starting.**
 
-### Step 5.2: Read iteration config
+### Step 5.2: Read the limit
 ```bash
-code_review_limit=$(cat ${SESSION_PATH}/iteration-config.json | jq -r '.innerLoops.codeReview')
+code_review_limit=$(jq -r '(.innerLoops.codeReview // 3)' "${SESSION_PATH}/iteration-config.json" 2>/dev/null || echo 3)
 ```
+The limit is 3 when the file is absent, as it is at Quick depth.
 
-### Step 5.3: Prepare code diff
+### Step 5.3: Run the code-review step
 
-Read `repoPath` and `baselineCommit` from `session-meta.json` and capture with the
-plugin's script. **Do not `cd`** — `SESSION_PATH` is relative to the main worktree,
-so changing directory sends both the read and the write somewhere else.
+Run `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/code-review.md`, which owns the models, the
+capture, the launch, the ballots and the consolidated review, with:
 
-```bash
-REPO=$(jq -r '.repoPath // empty' "${SESSION_PATH}/session-meta.json")
-BASELINE=$(jq -r '.baselineCommit // empty' "${SESSION_PATH}/session-meta.json")
-if [ -z "$REPO" ] || [ -z "$BASELINE" ]; then
-  echo "STOP: session-meta.json is missing or lacks repoPath/baselineCommit — Phase 0 Step 0.4 did not run" >&2
-  exit 1
-fi
+| Input | Value |
+|---|---|
+| REPO, BASE | `repoPath` (`<checkout>` in dev.md) and `baselineCommit`, as `bun "${CLAUDE_PLUGIN_ROOT}/scripts/run-state.ts" show "${SESSION_PATH}"` prints them |
+| START | `${SESSION_PATH}/start-state.json`, the snapshot Phase 0 took |
+| GATE_DIR | `${SESSION_PATH}/reviews/code-review/iter-<n>`, a new one for each pass |
+| INTERNAL | `${SESSION_PATH}/reviews/code-review/claude-internal.md` |
+| OUT | `${SESSION_PATH}/reviews/code-review/consolidated.md` |
+| GATES | `${SESSION_PATH}/gates.log` |
+| MODELS | the reviewers the user's request named, as ids; `none` when it asked for the internal reviewer alone. After a resume take them from `selectedModels` in `${SESSION_PATH}/iteration-config.json`, when `configured` is true: its `models`, or `none` for an empty list. Nobody chose: leave MODELS out |
+| LOADOUT | `context.agent_loadouts.reviewer`, when `${SESSION_PATH}/context.json` exists |
 
-bun "${CLAUDE_PLUGIN_ROOT}/scripts/capture-review-surfaces.ts" \
-  --repo "$REPO" --baseline "$BASELINE" > "${SESSION_PATH}/code-changes.diff"
-capture_status=$?
-```
+Do not `cd`: `SESSION_PATH` is relative to the main worktree. Copy the capture to
+`${SESSION_PATH}/code-changes.diff` before the reviewers start: it is an artifact of this phase, and
+the one of an earlier pass must not stand beside a new verdict. When step 7 of code-review.md
+fixed something, copy its new capture there before the closing line of the finding is written
+(`team-gate/SKILL.md`, step 5b, item 4). A `tests/test-results.md` from an earlier
+Phase 6 then holds the test run of that repair (`team-gate/SKILL.md`, step 5b, item 2).
 
-**If the `-z` guard fires: STOP.** Do not call the script with what you have. The
-script itself also refuses an empty `--repo` or `--baseline` (exit 2) rather than
-dropping into branch mode, so the guard is the earlier, better-worded stop, not
-the only one — it names the step that did not run. A missing `session-meta.json`
-makes `jq` exit 2 with empty output, which is exactly that case.
+With no git repo `baselineCommit` is null, and "With no git repo" in step 2 of code-review.md holds.
+Pass no BASE and no START. Write FILES, `${SESSION_PATH}/changed-files.txt`, from the files that
+`${SESSION_PATH}/implementation-log.md` names, the deleted ones included; when the log leaves any
+out, ask the developer that wrote them. CONTEXT is that log, because it says what changed in each
+file. The artifact `code-changes.diff` is then a copy of `files.txt`.
 
-`capture_status` is 3 when git itself failed, which is NOT the same as an empty
-capture — `>` truncates the file before git runs, so testing for an empty file
-alone conflates the two.
+No verdict means stop. The user may go on without one. First close every finding that is still open
+in gates.log for `code-review` with `accepted by the user` (`team-gate/SKILL.md`, step 5b, item 4),
+then write the decision down:
+`bun "${CLAUDE_PLUGIN_ROOT}/scripts/run-state.ts" skip "${SESSION_PATH}" phase5 "<reason>"`.
 
-**If `capture_status` is non-zero: STOP.** Report the git failure. Do not review.
+### Step 5.4: Review loop
+At most `code_review_limit` passes. A review repeated because Phase 6 changed the code starts a
+new count.
 
-**If `code-changes.diff` is empty: STOP.** Do not launch reviewers, do not write
-`reviews/code-review/consolidated.md`, and do not emit `PASS`, `FAIL` or
-`CONDITIONAL`. Report that the capture found nothing and name the baseline and repo
-path it used. An empty capture usually means the baseline is wrong, not that the
-work is clean.
+Once step 7 of `code-review.md` has ended, read
+`${SESSION_PATH}/reviews/code-review/consolidated.md` and act on its last `VERDICT:` line: it alone is
+the verdict. That step has checked what only one reviewer found
+(`${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md`, step 5b); what stands under
+`### Settled after review` is closed, a CRITICAL included. This phase applies the verdict; only step
+5b recomputes it.
 
-### Step 5.4: Resolve MODELS (P1b — NO RE-ASKING)
+- **PASS** → exit the loop.
+- **CONDITIONAL or FAIL, with passes left** → first record that this pass, and any test result,
+  no longer cover the code. A run interrupted during the fixes then comes back here and not to a later phase:
+  `bun "${CLAUDE_PLUGIN_ROOT}/scripts/run-state.ts" review-again "${SESSION_PATH}"`.
+  Then close every finding of `code-review` that is still open in gates.log with `new round`.
+  Only then delegate the fixes to the developer agent, in REPO, and run Step 5.3 again as pass
+  n+1, with the same REPO, BASE and START and its own capture.
+- **The limit is reached and the verdict is still not PASS** → do not run `review-again` yet: a
+  pass it marked cannot be accepted any more. Escalate to the user (AskUserQuestion):
 
-Read model selection from ${SESSION_PATH}/iteration-config.json:
-```bash
-selected_models=$(cat ${SESSION_PATH}/iteration-config.json | jq '.selectedModels')
-```
+  "Code review has reached maximum iterations ({limit}).
 
-Use the same models as Phase 3 (already configured in Step 1f). Never re-ask.
+   Remaining Issues (without the settled ones):
+   - CRITICAL: {count}
+   - HIGH: {count}
 
-Pick the route once for this phase: read
-`${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/cli-sessions.md`, "the review-session
-routes", §1. Presence is the `mcp__plugin_claudish_claudish__team` tool being registered
-in this session — never the binary on PATH, and never whether the `multimodel` plugin is
-installed.
+   Options:
+   1. Continue anyway (accept current state)
+   2. Allow {limit} more iterations
+   3. Cancel feature development
+   4. Take manual control"
 
-- **claudish**, `selectedModels.models` non-empty → `MODELS: <the ids, comma-separated>`.
-  Display: "Code review using same models as plan review: {model list}".
-- **cli-sessions** → each `selectedModels` id goes to the CLI of its family with that
-  exact id (§4.1 of that file); an id no installed CLI carries is skipped and logged
-  there. `MODELS:` lists the ids that will run.
-- **nested** → `MODELS: none`; the external panel is skipped and logged by that file.
-- **stop** → stop the phase as that file says. Never fall back to a subagent.
-- No ids to run → `MODELS: none` on every route, the internal reviewer alone; this gate
-  never takes `cli-sessions.md`'s default panel, which is `/dev:fix`'s. The internal
-  reviewer runs regardless; it is never optional. Append nothing here: an empty list got the gate's one skip line when Step 1f
-  stored it (`dev.md`, "Complete the run record"), and a stored id no CLI carries got its
-  slot line from `cli-sessions.md` §4.1. The completion message
-  repeats `gates.log` (`${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md`, steps 6-7).
+  On "Continue anyway" first close every finding of `code-review` that is still open in gates.log
+  with `accepted by the user`: an open one keeps the phase open. Then, whatever the answer is and
+  before you act on it, write it to `${SESSION_PATH}/gates.log` as
+  `answer: phase5-review.md, Step 5.4 — <answer>`.
 
-### Step 5.5: Launch the reviews
+  "Allow more" starts a new round, as above. "Continue anyway" records the user's decision, so a
+  later session does not ask again:
+  `bun "${CLAUDE_PLUGIN_ROOT}/scripts/run-state.ts" accept "${SESSION_PATH}" phase5`.
 
-The internal reviewer always runs, in a session of its own, with the contract lines, its
-loadout from `context.json`, and nothing else. It owns its own checklist, severity scale
-and thresholds; this phase does not restate them. The loadout is repo knowledge to review
-*against* — `security-audit.md`, the stack's own patterns, an architecture leaf for a
-`refactor` or `new_subsystem` — chosen for this task by the detector; it is not review rules.
-
-Each pass through this step is iteration `<n>` (1 on the first, +1 on each Step 5.8
-re-run) and gets a fresh gate directory, so no earlier iteration's file can satisfy this
-one. Delete the fixed internal path first:
-```bash
-GATE_DIR="${SESSION_PATH}/reviews/code-review/iter-<n>"
-mkdir -p "$GATE_DIR"
-rm -f "${SESSION_PATH}/reviews/code-review/claude-internal.md"
-```
-
-Write the brief to `${GATE_DIR}/prompt.md` **always**, whatever MODELS is —
-`input_file` names that path, so the file must exist before the call:
-```
-TARGET: ${SESSION_PATH}/code-changes.diff
-FOCUS: code
-MODELS: none
-
-**YOUR LOADOUT** (from context.agent_loadouts.reviewer.read in
-${SESSION_PATH}/context.json — at most 5, chosen for this agent and this task;
-read them before the diff, mandatory first):
-{for each path in context.agent_loadouts.reviewer.read}
-- {path}{if path in context.agent_loadouts.reviewer.mandatory} ← MANDATORY{end}
-{end}
-{if context.agent_loadouts.reviewer.note}
-Note: {context.agent_loadouts.reviewer.note}
-{end}
-
-Return the full report as your answer.
-```
-`MODELS: none` and no `OUTPUT:` line: every slot is a reviewer, and a reviewer neither
-launches reviewers nor persists anywhere but its own slot file. An `OUTPUT:` line would
-make it return a summary, which fails `min_output_bytes`.
-
-`TARGET:` names the capture file, so the reviewer runs in CAPTURE mode: it states which
-surfaces were present and the baseline they were resolved against, and it emits no
-verdict over an empty file. Step 5.3 already stopped on an empty capture; this is the
-second lock on the same door.
-
-**claudish route** — the internal reviewer is the `internal` slot of the one panel call;
-with no externals the call still runs, as `models=["internal"]`:
-
-```
-claudish team(mode="run", task_type="code-review", path=${GATE_DIR},
-  models=["internal", ...selectedModels.models],
-  efforts=<per model, from the `code_review` column — claudish:claudish-usage, "Reasoning effort per model">,
-  agent="dev:reviewer",
-  input_file=${GATE_DIR}/prompt.md,
-  require_pattern="\*\*Verdict(?:\*\*:|:\*\*)\s*\*{0,2}(PASS|CONDITIONAL|FAIL)\b",
-  min_output_bytes=400)
-```
-
-**cli-sessions or nested route** — run the same brief by
-`${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/cli-sessions.md`, with `${GATE_DIR}` as the
-gate directory, `agent="dev:reviewer"`, the `require_pattern` and `min_output_bytes`
-above, and `${SESSION_PATH}/reviews/code-review/claude-internal.md` as the internal path.
-
-`require_pattern` is the line the reviewer's report format mandates, so a slot that
-exited 0 with a shapeless response is reported FAILED rather than joining the consensus
-count as a reviewer that found nothing. `min_output_bytes` floors the rest: 400 bytes is
-well below any real review and catches a stub.
-
-Pass `input_file` ONLY — never `input` beside it. The pair is rejected with
-`Pass input_file or input, not both`; on that exact error retry once with `input_file`
-alone. Any other error is a panel with 0 ballots.
-
-This gate is **code-review**, `MIN_BALLOTS` = 2 when N ≥ 3, otherwise N, with N and
-ballots over external slots only, on every route
-(`${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md`). **Ballots below `MIN_BALLOTS`
-is GATE NOT MET**: append the `gate not met:` line to `${SESSION_PATH}/gates.log`, skip
-Step 5.6, and stop with the skill's three options.
-
-**claudish route — `run` does not wait, and `started` is not a result.** Follow the
-skill's steps 2-5 before consolidating: poll `claudish team(mode="status", path=${GATE_DIR})`
-until no slot in `models` has `state === "RUNNING"` (bounded; `idle_seconds_by_slot` with
-`activity_by_slot` tells a slow test suite apart from a wedged slot), then read every
-`response-<slot>.md` and count ballots. A backgrounded call is unknown until polled.
-Requires claudish >= 8.0.0. Then, on the claudish route, copy the internal review by the
-skill's "The internal slot": only a `COMPLETED` `response-<slots.internal>.md` that
-matched `require_pattern` becomes `${SESSION_PATH}/reviews/code-review/claude-internal.md`.
-
-**cli-sessions route** — there is no `team` tool to poll. `cli-sessions.md` §4.7 decides
-each session by its OUTPUT file, `${GATE_DIR}/response-<slot>.md`, and §4.2 writes the
-slots map to `${GATE_DIR}/cli-slots.json`; the same copy and ballot rules apply over
-those files, with `cli-slots.json` as the slots map.
-
-**nested route** — the Agent writes `claude-internal.md` directly; there is no slots map
-and no external panel, so there is nothing to poll, copy or count.
-
-A failed internal reviewer, on any route, is re-run once, alone; a second failure is GATE
-NOT MET (`gate not met: code-review — internal reviewer failed twice: <reason>`). A FAILED
-`launch` on the bypass warning is not retried — the skill's "The internal slot" says why
-and what the report leads with.
-
-### Step 5.6: Consolidate
-
-`consolidated.md` is a required artifact of this phase. Count the reviews that
-completed first.
-
-**One review** (MODELS was none, the nested route, or every external slot failed) — do not dispatch
-`dev:aggregator`; aggregating one review can only subtract from it. Copy
-`claude-internal.md` to `consolidated.md` unchanged, then append a blank line and
-`VERDICT: <word>`, the word being the review's own `**Verdict**:` checked against the
-reviewer's thresholds (read them from `${CLAUDE_PLUGIN_ROOT}/agents/reviewer.md`, Phase
-5). If externals were launched, list each external slot that did not complete, and why,
-directly above the `VERDICT:` line. The internal slot's own `response-<slot>.md` is the
-same review as `claude-internal.md`, never a second one.
-
-**Two or more reviews** — consolidation is `dev:aggregator`'s job: never done inline by
-the orchestrator, never by a reviewer. It merges them with consensus levels.
-
-```
-Agent(
-  subagent_type: "dev:aggregator",
-  run_in_background: false,
-  description: "Consolidate code reviews",
-  prompt: "REVIEWS: ${SESSION_PATH}/reviews/code-review/claude-internal.md
-           ${GATE_DIR}/response-<slot>.md   (one line per external slot that completed, this iteration only — never slots.internal)
-           THRESHOLDS: <the three lines under 'Apply verdict thresholds' in
-                        ${CLAUDE_PLUGIN_ROOT}/agents/reviewer.md, Phase 5, quoted verbatim>
-           OUTPUT: ${SESSION_PATH}/reviews/code-review/consolidated.md
-           Compute the verdict line from your counts against THRESHOLDS.
-           You are given reviews, never code. Do not review."
-)
-```
-
-Quote the thresholds from the reviewer's file when you build this prompt — read them,
-do not recall them. They live in exactly one place so that the reviewer and the phase
-that judges its verdict cannot drift apart.
-
-Either way `consolidated.md` ends in `VERDICT: PASS|CONDITIONAL|FAIL`.
-
-### Step 5.7: Read the verdict
-
-First run the single-reviewer finding step:
-`${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md`, step 5b.
-
-Then read the last `VERDICT:` line from `${SESSION_PATH}/reviews/code-review/consolidated.md`.
-Once step 5b has ended, it alone is the verdict; what stands under `### Settled after review` is closed, a CRITICAL included.
-It is PASS, CONDITIONAL or FAIL, computed against the reviewer's thresholds. This phase
-applies the verdict; only step 5b recomputes it.
-
-### Step 5.8: Review loop
-Review Loop (max code_review_limit iterations):
-
-If CONDITIONAL or FAIL:
-  a. Delegate fixes to developer agent
-  b. Re-run the Step 5.3 capture verbatim — the same script, the same baseline,
-     and the SAME two STOP conditions. A regeneration that quietly falls back to
-     a bare `git diff` reintroduces the bug this loop is fixing.
-  c. Re-run Step 5.5 — the reviews, as iteration n+1 in a fresh `iter-<n+1>/`
-  d. Re-run Step 5.6 — the consolidation
-  e. Re-read the verdict (Step 5.7)
-  f. Iteration counter++
-
-If PASS:
-  a. Exit loop
-
-If max iterations reached and still FAIL:
-  a. Escalate to user (AskUserQuestion):
-     "Code review has reached maximum iterations ({limit}).
-
-      Remaining Issues (without the settled ones):
-      - CRITICAL: {count}
-      - HIGH: {count}
-
-      Options:
-      1. Continue anyway (accept current state)
-      2. Allow {limit} more iterations
-      3. Cancel feature development
-      4. Take manual control"
-  b. Before you act on the answer, write it to `${SESSION_PATH}/gates.log` as
-     `answer: phase5-review.md, Step 5.8 — <answer>`
-
-### Step 5.9: Announce the phase complete
+### Step 5.5: Announce the phase complete
 Say, in one line: **Phase 5 — complete**, naming the artifacts you wrote.
 Do this only once those files exist. The Stop hook checks for them and reports a
 phase started and left half done — it does not block the turn, so a missing artifact
 is yours to notice and produce; nothing will hold you to it.
 
 ## Quality Gate
-Review verdict PASS or CONDITIONAL with user approval.
+Review verdict PASS, or one the user accepted.
 Required artifacts:
 - ${SESSION_PATH}/reviews/code-review/consolidated.md (with verdict)
 - ${SESSION_PATH}/reviews/code-review/claude-internal.md
 - ${SESSION_PATH}/code-changes.diff (non-empty)
 
-All three are enforced by `phase-completion-validator`. The internal review is listed
-because step 5.5 writes it — the copy of the internal slot, made only when that slot
-completed with a verdict line — and a phase must not pass on the consolidation alone. The
-capture is listed because a PASS written over a 0-byte capture used to satisfy the gate.
-The per-iteration `iter-<n>/` directories hold the raw slot files behind them.
+All three are required by `hooks/lib/dev-session-state.ts`: without them the phase does not
+count as complete, and the Stop hook reports it without blocking the turn. The internal review
+is listed because a phase must not pass on the consolidation alone, and the capture because a
+verdict over an empty capture reviews nothing. The `iter-<n>/` directories hold the raw files
+behind them.

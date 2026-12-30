@@ -143,7 +143,8 @@ Benefits:
 
 ```
 # Via create_session MCP tool (timeout handled by the tool)
-create_session(model="grok", prompt=PROMPT, timeout_seconds=300)
+create_session(model="grok", prompt=PROMPT, timeout_seconds=300,
+  effort=<its level in the task's column — claudish:claudish-usage, "Reasoning effort per model">)
 
 # Nothing is pushed. Poll list_sessions(include_completed=true) about every 10 s
 # and read the session's row:
@@ -157,8 +158,10 @@ create_session(model="grok", prompt=PROMPT, timeout_seconds=300)
 # removed, and passing one is silently ignored. You bound the wait yourself by
 # bounding the poll loop.
 team(mode="run", path=SESSION_DIR, models=["grok"], input_file=INPUT_MD,
+  efforts=<per model, from the task's column — same section>,
   require_pattern=<regex for the shape PROMPT mandates>)
-team(mode="status", path=SESSION_DIR)   # poll until no slot has state === "RUNNING"
+team(mode="status", path=SESSION_DIR)   # poll until every slot has ended; a slot at
+# AWAITING_DIALOG has not: claudish:claudish-usage, "Dialogs"
 # Check per-model status in the SETTLED status response, not the run response — run
 # returns before any model has answered. A slot reported SHAPE_MISMATCH (claudish
 # before 14.29.0: EMPTY with reason shape_mismatch) is a FAILURE to recover from, not
@@ -273,8 +276,9 @@ In multi-model workflows, it's common for some models to succeed while others fa
 ```
 // External models: one team call, then read the SETTLED status
 team(mode="run", path=SESSION_DIR, models=[...resolved live...], input_file=INPUT_MD,
+  efforts=<per model, from the task's column — claudish:claudish-usage, "Reasoning effort per model">,
   require_pattern=<shape the prompt mandates>)
-team(mode="status", path=SESSION_DIR)   // until no slot is RUNNING
+team(mode="status", path=SESSION_DIR)   // until every slot has ended
 
 const successful = slots.filter(s => status.models[s].state === "COMPLETED");
 const failed     = slots.filter(s => status.models[s].state !== "COMPLETED");
@@ -802,7 +806,8 @@ Step 4: Consolidation (multi-model-validation)
 
 ```
 Attempt 1:
-  create_session(model="grok", prompt=PROMPT, timeout_seconds=300)
+  create_session(model="grok", prompt=PROMPT, timeout_seconds=300,
+    effort=<its level in the `code_review` column>)
   Result: list_sessions row TIMEOUT after 300s — get_diagnostics shows it was mid-test-run
 
   Notify user:
@@ -815,7 +820,8 @@ Attempt 1:
   User selects: 1 (Retry)
 
 Attempt 2:
-  create_session(model="grok", prompt=PROMPT, timeout_seconds=900)
+  create_session(model="grok", prompt=PROMPT, timeout_seconds=900,
+    effort=<the same level>)
   Result: list_sessions row COMPLETED after 7 min
 
   Log: "Grok review completed on retry (7 min)"

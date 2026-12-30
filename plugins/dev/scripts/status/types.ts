@@ -8,6 +8,8 @@
  * of these facts — a commit, a verification event, a file — or it is not a "done" claim.
  */
 
+import type { Run } from "../../hooks/lib/dev-session-state.ts";
+
 /** Result of running a subprocess. `timedOut` and `missing` are split out because the
  *  gate treats "gh took too long" and "gh is not installed" as different reasons. */
 export interface RunResult {
@@ -251,13 +253,20 @@ export interface PlanFileFacts {
   checkboxes?: { done: number; open: number };
 }
 
-export interface DevSessionFacts {
-  dir: string;
-  checkpoint?: { lastCompletedPhase: string | null; nextPhase: string; resumable: boolean };
-  status?: string;
-  verdicts: string[];
-  validation?: string;
-  hasReport: boolean;
+/** An unfinished /dev:dev run in this directory, whichever session it belongs to. Only where
+ *  it stands is listed: another session's findings are never authority. */
+export interface OpenRun {
+  id: string;
+  next: string;
+  /** How long ago its newest file changed, e.g. "9 h ago". */
+  lastChange: string;
+  owner:
+    | "this session"
+    | "another running session"
+    | "no live session"
+    | "not recorded"
+    | "could not be checked"
+    | "unreadable session-meta.json";
 }
 
 export interface PriorReport {
@@ -311,7 +320,10 @@ export interface Bundle {
   otherSessions: LiveSession[];
   tasks: Task[];
   planFile?: PlanFileFacts;
-  devSessions: DevSessionFacts[];
+  /** The /dev:dev runs this session wrote to. */
+  devSessions: Run[];
+  /** Absent when there is none. */
+  openRuns?: OpenRun[];
   priorReport?: PriorReport;
   gate: Gate;
   errors: string[];

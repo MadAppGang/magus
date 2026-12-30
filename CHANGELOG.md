@@ -4,6 +4,96 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [dev 9.11.0] - 2026-12-30
+
+### Added
+
+- **`/dev:dev` looks at the code before it asks or plans.** It finds the stack and studies the code
+  that your request touches, so the questions that follow are only those the code cannot answer.
+  The later phases read that report and do not start over. Quick depth reads up to four files
+  itself and writes no report.
+- **One code review for every command that changes code.** `/dev:dev`, `/dev:fix`, `/dev:debug`,
+  `/dev:release` and `/dev:audit` share one review step: a Claude reviewer in a session of its own,
+  beside models of two other families, with one verdict. Models that you name are always used. A
+  model that fails is listed and never counts as a pass.
+- **You can watch the reviewers and the test writer.** Each runs in a split pane beside your
+  session, and you can type into it. The report names a session that you typed into, because its
+  answer is no longer blind. This needs a claudish version that can show sessions; with an older
+  one they run in the background as before.
+- **Tests from another model without claudish.** `/dev:qa` and the test phase reach the same model
+  families through their own command-line tools when claudish is missing.
+- **A review in a folder with no git repository.** The reviewers read each changed file whole, and
+  the report says that there was no diff.
+
+### Changed
+
+- **Every depth is reviewed before it is done,** Quick and `/dev:debug` included.
+- **`/dev:fix` acts on findings, not on a vote.** A serious finding is fixed or shown to be wrong;
+  `--unanimous` still asks for the agreement of all reviewers.
+- **A run belongs to the session that started it.** Two sessions cannot take the same run. After a
+  cleared or compacted context you are offered your own run, not one of another session and not one
+  that nobody touched for six hours. A triage or manager session of the orchestrator plugin is told
+  only about a run of its own.
+- **A phase counts as done when its result is accepted,** not when its files exist. A code change
+  after a review sends the run back to the review.
+- **The monitoring step of `/dev:fix` measures the deployed fix.** It counts the errors of ten
+  minutes before the commit and of ten minutes after you confirm the deployment. For Sentry it
+  needs the variable `SENTRY_ORG`.
+- **`/dev:release` reviews each component against its own last tag.**
+
+### Fixed
+
+- **`/dev:status` shows its report in the chat.** It often answered only that the report was saved.
+- **A cleared context loses no open finding, approval or plan.** A resumed run also keeps your
+  request word for word, and does not build a finished feature again.
+- **Files that you changed before the command started never reach the reviewers,** and `/dev:debug`
+  and `/dev:fix` commit only the files of the fix.
+
+---
+
+## [multimodel 6.5.0] - 2026-12-30
+
+### Added
+
+- **Research slots of `/team` search the real web.** Models that are not Claude got nothing back
+  from the built-in web search and took that for "no results". They now search with Exa, then with
+  Firecrawl, and must cite a page they opened for every version, date and price. The report counts
+  the web calls of each slot, and marks its claims as not checked on the web when it made none.
+- **`/team` asks before it runs on code from others.** A model started through claudish runs with
+  permission prompts off and can run any command. One question comes first when the code is not
+  yours or its origin is unknown.
+
+### Changed
+
+- The text on read-only task types says what is enforced and what is only asked of the model.
+
+---
+
+## [orchestrator 0.17.0] - 2026-12-30
+
+### Added
+
+- **Panes of claudish sessions join the layout.** A session pane that claudish opened for a manager
+  is laid out beside its children, and is never typed into or closed as a child.
+
+### Changed
+
+- A child session starts its claudish sessions without panes, because nobody reads its tab.
+
+---
+
+## [claudish 2.20.0] - 2026-12-30
+
+### Added
+
+- **The skill covers sessions that you can see.** It tells Claude to open a pane for each session,
+  to say so when one cannot be shown, and to name a session that you typed into. With a claudish
+  version that cannot show sessions, the work starts once and runs in the background.
+- **The skill covers sessions held at a dialog:** which one Claude answers itself, and which is
+  yours to answer.
+
+---
+
 ## [orchestrator 0.16.0] - 2026-12-30
 
 ### Added

@@ -22,9 +22,14 @@ const PLAN_RULE = "FAIL: any CRITICAL · CONDITIONAL: any HIGH · PASS: otherwis
 const CODE_RULE_RE =
   /^PASS: 0 CRITICAL and fewer than (\d+) HIGH issues CONDITIONAL: 0 CRITICAL and (\d+)-(\d+) HIGH issues FAIL: 1\+ CRITICAL OR (\d+)\+ HIGH issues$/;
 
-/** Exactly one reviewer rejects, or nobody does and exactly one holds a CRITICAL or HIGH finding. Never when the user asked for a unanimous vote. */
+/**
+ * Exactly one reviewer rejects, or nobody does and exactly one holds a CRITICAL or HIGH finding.
+ * Never with fewer than two complete reviews, where there is nobody to stand apart from, and
+ * never when the user asked for a unanimous vote.
+ */
 export function isSingle(v: Votes): boolean {
-  return !v.unanimous && (v.reject === 1 || (v.reject === 0 && v.severeFrom === 1));
+  if (v.unanimous || v.approve + v.reject + v.abstain < 2) return false;
+  return v.reject === 1 || (v.reject === 0 && v.severeFrom === 1);
 }
 
 /** The rule on one line, without its list, quote and bold marks. */

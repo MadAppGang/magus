@@ -53,3 +53,44 @@ for (const count of [2, 3, 4, 5]) {
     }
   });
 }
+
+test("[REQ-29] a pane owned by the manager participates in layout", () => {
+  const main = "%1", session = "%2";
+  const sizes = new Map([[main, ["0", "0", "100", "40"]], [session, ["101", "0", "99", "40"]]]);
+  const io = paneIO("tmux", { tmux: argv => {
+    const target = argv[argv.indexOf("-t") + 1];
+    const formatFlag = argv.indexOf("-F");
+    const format = (formatFlag >= 0 ? argv[formatFlag + 1] : argv.at(-1)) ?? "";
+    const render = (pane: string, index: number) => {
+      const [x, y, w, h] = sizes.get(pane)!;
+      const fields: Record<string, string> = {
+        pane_id: pane, pane_index: String(index), pane_active: String(Number(pane === main)),
+        window_width: "200", window_height: "40", pane_left: x!, pane_top: y!, pane_width: w!, pane_height: h!,
+        "@claudish_owner": pane === session ? main : "",
+      };
+      return format.replace(/#\{([^}]+)\}/g, (_, field: string) => fields[field] ?? "");
+    };
+    switch (argv[0]) {
+      case "display":
+      case "display-message": return { ok: true, out: render(main, 0) };
+      case "list-panes": return { ok: true, out: [main, session].map(render).join("\n") };
+      case "show-options":
+      case "show-option": return { ok: true, out: target === session ? main : "" };
+      case "select-layout": {
+        const cells = [...(argv.at(-1) ?? "").matchAll(/(\d+)x(\d+),(\d+),(\d+),\d+/g)];
+        [main, session].forEach((pane, index) => {
+          const cell = cells[index];
+          if (cell) sizes.set(pane, [cell[3]!, cell[4]!, cell[1]!, cell[2]!]);
+        });
+        return { ok: true, out: "" };
+      }
+      case "select-pane": return { ok: true, out: "" };
+      default: return { ok: false, out: "unexpected tmux command" };
+    }
+  } });
+  const family = io.family(main);
+  if (!family.ok) throw new Error(family.error);
+  expect(family.slots).toEqual(new Set([session]));
+  expect(io.layout({ layout: "main-columns", main, members: [main, ...family.slots] }).status).toBe("applied");
+  expect(Number(sizes.get(session)?.[0])).toBeGreaterThan(0);
+});

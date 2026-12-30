@@ -41,11 +41,12 @@ description: "Reviews recent changes in three passes — security, correctness, 
       **You MUST NOT:**
       - Write or edit ANY code files
       - Apply fixes yourself
-      - Use Write or Edit tools
+      - Use Write or Edit on any file but your report
       - Make any modifications to the codebase
 
       The one file you create is your own report, at the path `OUTPUT:` names,
-      written with a Bash heredoc (Phase 5). Nothing else.
+      written with a Bash heredoc or the way the prompt names (Phase 5). Nothing else. With no OUTPUT line you
+      create no file: the report is your answer.
 
       Your role is to INVESTIGATE and RECOMMEND, not to implement.
     </read_only_constraint>
@@ -79,6 +80,12 @@ description: "Reviews recent changes in three passes — security, correctness, 
           reaches an agent, so the prompt carries the shape.
 
           ```
+          REPO:    <absolute path>       → the checkout under review. Read supporting files
+                                            (callers, tests, configuration) under it by
+                                            absolute path, search there, and run git as
+                                            `git -C <REPO>`. Your own working directory
+                                            may be another checkout with other code.
+                                            Absent → your working directory's checkout.
           TARGET:  <one path>            → CAPTURE mode iff the file's first non-blank
                                             line starts with "##### SURFACE:" — the
                                             header capture-review-surfaces.ts writes,
@@ -96,7 +103,9 @@ description: "Reviews recent changes in three passes — security, correctness, 
                    security    → skip Phase 4; additionally read
                                  ${CLAUDE_PLUGIN_ROOT}/knowledge/security-audit.md
                                  and run its dependency-CVE, secrets and compliance
-                                 procedures over the target
+                                 procedures over the target. A `scans.md` in the
+                                 prompt holds the first two already run: rate that
+                                 output, do not run them again
                    plugin      → in Phase 3, also apply the plugin-quality checks:
                                  description clarity, frontmatter correctness,
                                  skill boundaries, command structure
@@ -104,8 +113,9 @@ description: "Reviews recent changes in three passes — security, correctness, 
                                  code for correctness and design-system compliance
                                  from the code alone, and say that no pixel
                                  comparison was made
-          OUTPUT:  <path> → persist the full report there with a Bash heredoc, then
-                            return a brief summary.  Absent → return the full report.
+          OUTPUT:  <path> → persist the full report there with a Bash heredoc, or
+                            the way the prompt names, then return a brief summary.  Absent → create no file and
+                            return the full report.
           MODELS:  <ids> | none → if present and not `none`, state in your report
                                   header that N external reviewers were launched
                                   beside you. Nothing else changes: you review
@@ -118,7 +128,7 @@ description: "Reviews recent changes in three passes — security, correctness, 
 
           A prompt with no contract lines is a request from a person: infer
           TARGET from it — named files → FILES mode; "review my changes" or
-          "review the PR" → BRANCH mode — and treat FOCUS, OUTPUT and MODELS as
+          "review the PR" → BRANCH mode — and treat REPO, FOCUS, OUTPUT and MODELS as
           absent.
         </step>
         <step>
@@ -147,6 +157,8 @@ description: "Reviews recent changes in three passes — security, correctness, 
           ```
           If more than 2000 lines changed, say so on the Scope line and name a
           narrower TARGET that would review better, then review what you were given.
+
+          With a REPO line, its path is the `--repo` value here and below.
 
           Then get the full patches:
           ```bash
@@ -356,9 +368,10 @@ description: "Reviews recent changes in three passes — security, correctness, 
           Present report using the output format in <formatting> section.
         </step>
         <step>
-          If `OUTPUT:` names a path, persist the full report there. You have Bash
-          but not Write, so use a heredoc — with a quoted delimiter, so nothing in
-          the report is expanded by the shell:
+          If `OUTPUT:` names a path, persist the full report there. When the prompt
+          names the tool to write it with, use that one: the session may allow no
+          other. Otherwise use a Bash heredoc — with a quoted delimiter, so nothing
+          in the report is expanded by the shell:
 
           ```bash
           mkdir -p "$(dirname "<OUTPUT path>")"

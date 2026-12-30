@@ -2,22 +2,27 @@
 /**
  * Outer-loop bookkeeping for `/dev:dev`.
  *
- * Tracks iteration count, Phase 7 validation results, and the resume checkpoint
- * in `<session>/session-meta.json`. This is state, not enforcement: the command
- * invokes it between phases and reads the exit code. Real gating of phase
- * completion lives in hooks/phase-completion-validator.ts, which the runtime
- * calls when the turn ends, whether or not anyone remembers to.
- *
- * Ported from outer-loop-enforcer.js — same on-disk shape and exit codes, so
- * existing sessions keep working.
+ * Tracks the iteration count and the Phase 7 validation results in the run's
+ * session-meta.json, which it reads and writes through hooks/lib/dev-session-state.ts. This
+ * is state, not enforcement: the command invokes it between phases and reads the exit code.
  *
  * Exit codes:
  *   0  proceed
- *   1  blocked (Phase 8 attempted without a passing Phase 7)
+ *   1  blocked (Phase 7 neither passed nor skipped, at a depth that has it)
  *   2  escalate to the user (iteration budget exhausted)
+ *   3  session-meta.json is missing or malformed; nothing was changed
  */
-import { existsSync, readFileSync, writeFileSync, renameSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import {
+  archiveIteration,
+  liveProbe,
+  loadMeta,
+  MetaError,
+  readRun,
+  reopenPlan,
+  updateMeta,
+} from "../hooks/lib/dev-session-state.ts";
 
 export interface Phase7Result {
   iteration: number;
@@ -31,22 +36,18 @@ export interface SessionMeta {
   sessionId: string;
   createdAt: string;
   status: string;
-  /** The user accepted the last iteration without a passing Phase 7. */
-  validation_override?: boolean;
   outerLoop: {
     currentIteration: number;
     maxIterations: number;
     notifyEvery: number;
     phase7Results: Phase7Result[];
     mode: "limited" | "infinite";
-  };
-  checkpoint: {
-    lastCompletedPhase: string | null;
-    nextPhase: string;
-    resumable: boolean;
+    /** When the running iteration began: an architecture.md older than that is not its plan. */
+    iterationStartedAt?: string;
   };
 }
 
+/** The bookkeeping of a run that has started no iteration yet. */
 export function emptyMeta(sessionPath: string, now: string): SessionMeta {
   return {
     sessionId: basename(sessionPath),
@@ -59,7 +60,6 @@ export function emptyMeta(sessionPath: string, now: string): SessionMeta {
       phase7Results: [],
       mode: "limited",
     },
-    checkpoint: { lastCompletedPhase: null, nextPhase: "phase0", resumable: true },
   };
 }
 
@@ -90,9 +90,6 @@ export function startIteration(
   }
 
   ol.currentIteration += 1;
-  delete meta.validation_override; // it was given for the iteration before
-  meta.checkpoint.lastCompletedPhase = "phase2";
-  meta.checkpoint.nextPhase = "phase3";
 
   const results = ol.phase7Results;
   let regression: StartOutcome["regression"] = null;
@@ -134,75 +131,24 @@ export function recordResult(
   };
 
   meta.outerLoop.phase7Results.push(result);
-  if (result.status === "PASS") {
-    meta.checkpoint.lastCompletedPhase = "phase7";
-    meta.checkpoint.nextPhase = "phase8";
-  } else {
-    meta.checkpoint.lastCompletedPhase = "phase7-failed";
-    meta.checkpoint.nextPhase = "phase3"; // loop back
-  }
   return { meta, result };
-}
-
-/** Whether Phase 8 may proceed, and why not when it may not. */
-export function canComplete(meta: SessionMeta): { ok: boolean; reason?: string } {
-  const results = meta.outerLoop?.phase7Results ?? [];
-  const last = results[results.length - 1];
-  if (!last) return { ok: false, reason: "no Phase 7 result recorded" };
-  if (last.status !== "PASS") {
-    return {
-      ok: false,
-      reason: `Phase 7 last recorded ${last.status}${last.reason ? ` — ${last.reason}` : ""}`,
-    };
-  }
-  return { ok: true };
 }
 
 // ── I/O ─────────────────────────────────────────────────────────────────────
 
-function metaPath(sessionPath: string): string {
-  return join(sessionPath, "session-meta.json");
-}
-
-export function loadMeta(sessionPath: string, now: string): SessionMeta {
-  const p = metaPath(sessionPath);
-  if (!existsSync(p)) return emptyMeta(sessionPath, now);
-  try {
-    const raw = JSON.parse(readFileSync(p, "utf-8")) as Partial<SessionMeta>;
-    const base = emptyMeta(sessionPath, now);
-    return {
-      ...base,
-      ...raw,
-      outerLoop: { ...base.outerLoop, ...(raw.outerLoop ?? {}) },
-      checkpoint: { ...base.checkpoint, ...(raw.checkpoint ?? {}) },
-    };
-  } catch {
-    return emptyMeta(sessionPath, now);
-  }
-}
-
-/**
- * A new iteration makes a new plan, so an approval on record no longer holds. Only a run
- * that keeps `plan-approval.json` has one; for the others nothing is written. The states are
- * read by planApproval in hooks/phase-completion-validator.ts.
- */
-export function reopenPlan(sessionPath: string, nowMs: number): void {
-  const p = join(sessionPath, "plan-approval.json");
-  if (!existsSync(p)) return;
-  const tmp = `${p}.tmp.${process.pid}`;
-  writeFileSync(tmp, JSON.stringify({ schema: 1, state: "planning", at: nowMs }));
-  renameSync(tmp, p);
-}
-
-export function saveMeta(sessionPath: string, meta: SessionMeta): void {
-  const p = metaPath(sessionPath);
-  const tmp = `${p}.tmp.${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(meta, null, 2));
-  renameSync(tmp, p);
+/** The loop's bookkeeping, with defaults for what the run has not recorded yet. */
+function readLoop(sessionPath: string, now: string): SessionMeta {
+  const raw = loadMeta(sessionPath) as Partial<SessionMeta>;
+  const base = emptyMeta(sessionPath, now);
+  return {
+    ...base,
+    ...raw,
+    outerLoop: { ...base.outerLoop, ...raw.outerLoop },
+  };
 }
 
 function usage(): never {
-  console.log("Usage: outer-loop.ts <action> <session_path> [options]");
+  console.log("Usage: outer-loop.ts <action> <session_path> [options]   (exit 3 = session-meta.json unusable)");
   console.log("");
   console.log("  start-iteration     begin an iteration (exit 2 = budget exhausted)");
   console.log("  record-result       record Phase 7 outcome: PASS | FAIL | PARTIAL");
@@ -220,10 +166,19 @@ function main(): void {
   }
 
   const now = new Date().toISOString();
-  const meta = loadMeta(sessionPath, now);
 
   switch (action) {
     case "start-iteration": {
+      const meta = readLoop(sessionPath, now);
+      const current = meta.outerLoop.currentIteration;
+      const last = meta.outerLoop.phase7Results.filter((r) => r.iteration === current).at(-1);
+      const failed = last !== undefined && last.status !== "PASS";
+      if (current >= 1 && !failed) {
+        // A resumed session may call this twice; the iteration it opened is still running.
+        console.log(`OUTER LOOP: iteration ${current} is already running; nothing changed.`);
+        process.exit(0);
+      }
+
       let config;
       const configPath = join(sessionPath, "iteration-config.json");
       if (existsSync(configPath)) {
@@ -234,10 +189,20 @@ function main(): void {
         }
       }
       const out = startIteration(meta, config);
-      if (!out.maxReached) reopenPlan(sessionPath, Date.now());
-      saveMeta(sessionPath, out.meta);
-
       const max = out.meta.outerLoop.mode === "infinite" ? "∞" : out.meta.outerLoop.maxIterations;
+      if (out.maxReached) {
+        console.log(`OUTER LOOP: ${current} of ${max} iterations used.`);
+        console.log("Iteration budget exhausted — ask the user how to proceed.");
+        process.exit(2);
+      }
+
+      reopenPlan(sessionPath, Date.now());
+      const save = (stored: Record<string, unknown>) => {
+        stored.outerLoop = { ...out.meta.outerLoop, iterationStartedAt: now };
+      };
+      if (out.iteration === 1) updateMeta(sessionPath, save);
+      else archiveIteration(sessionPath, current, save);
+
       console.log(`OUTER LOOP: iteration ${out.iteration}/${max}`);
       if (out.regression) {
         console.log(
@@ -250,10 +215,6 @@ function main(): void {
           console.log(`  #${r.iteration}: ${r.score ?? "n/a"} ${r.reason ?? r.status}`);
         }
       }
-      if (out.maxReached) {
-        console.log("Iteration budget exhausted — ask the user how to proceed.");
-        process.exit(2);
-      }
       process.exit(0);
     }
 
@@ -261,8 +222,13 @@ function main(): void {
       const status = rest[0] ?? "FAIL";
       const reason = rest[1];
       const score = rest[2] !== undefined ? Number(rest[2]) : undefined;
-      const { meta: next, result } = recordResult(meta, status, now, { reason, score });
-      saveMeta(sessionPath, next);
+      const { meta: next, result } = recordResult(readLoop(sessionPath, now), status, now, {
+        reason,
+        score,
+      });
+      updateMeta(sessionPath, (stored) => {
+        stored.outerLoop = next.outerLoop;
+      });
       console.log(
         `Phase 7 iteration ${result.iteration}: ${result.status}` +
           (result.score !== null ? ` (${result.score}%)` : ""),
@@ -274,24 +240,31 @@ function main(): void {
     }
 
     case "check-can-complete": {
-      const verdict = canComplete(meta);
-      if (!verdict.ok) {
-        console.error(`BLOCKED: ${verdict.reason}.`);
-        console.error("Phase 8 requires a passing Phase 7. Fix and revalidate,");
-        console.error("or have the user accept partial completion.");
-        process.exit(1);
+      loadMeta(sessionPath); // exit 3 when it is unusable
+      const phase7 = readRun(sessionPath, liveProbe(sessionPath)).phases.find((p) => p.phase === "phase7");
+      if (phase7?.state === "not-in-depth") {
+        console.log("Phase 8 may proceed — this depth has no Phase 7.");
+        process.exit(0);
       }
-      console.log(
-        `Phase 8 may proceed — Phase 7 passed after ${meta.outerLoop.currentIteration} iteration(s).`,
-      );
-      process.exit(0);
+      if (phase7?.state === "skipped") {
+        console.log(`Phase 8 may proceed — Phase 7 was skipped: ${phase7.reason}`);
+        process.exit(0);
+      }
+      if (phase7?.state === "complete") {
+        console.log("Phase 8 may proceed — Phase 7 passed.");
+        process.exit(0);
+      }
+      console.error(`BLOCKED: ${phase7?.errors.join("; ") || "Phase 7 has not run"}.`);
+      console.error("Phase 8 requires a passing Phase 7. Fix and revalidate, or, when the user accepts");
+      console.error('the result, run: run-state.ts skip <run> phase7 "<reason>"');
+      process.exit(1);
     }
 
     case "get-status": {
-      const ol = meta.outerLoop;
+      const ol = readLoop(sessionPath, now).outerLoop;
       const max = ol.mode === "infinite" ? "∞" : ol.maxIterations;
       console.log(`Iteration ${ol.currentIteration}/${max} (${ol.mode})`);
-      console.log(`Next phase: ${meta.checkpoint.nextPhase}`);
+      console.log(`Next phase: ${readRun(sessionPath, liveProbe(sessionPath)).next ?? "none"}`);
       if (ol.phase7Results.length === 0) console.log("No Phase 7 results yet.");
       for (const r of ol.phase7Results) {
         console.log(`  #${r.iteration}: ${r.status}${r.score !== null ? ` (${r.score}%)` : ""}`);
@@ -304,4 +277,12 @@ function main(): void {
   }
 }
 
-if (import.meta.main) main();
+if (import.meta.main) {
+  try {
+    main();
+  } catch (e) {
+    if (!(e instanceof MetaError)) throw e;
+    console.error(e.message);
+    process.exit(3);
+  }
+}

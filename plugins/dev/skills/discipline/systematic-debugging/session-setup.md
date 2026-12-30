@@ -151,11 +151,11 @@ values. Everything that is not a flag token (or a bare `--` terminator) is liter
 bug description text. After a bare `--`, all remaining tokens are literal text
 regardless of leading dashes.
 
-### Quick-patch flags
+### Quick-patch and standard-debug flags
 
 | Flag | Variable | Default |
 |---|---|---|
-| `--review` | `ENABLE_REVIEW=true` | `false` |
+| `--no-review` | `SKIP_REVIEW=true` | `false`: the patch review is on by default |
 | `--tdd` | `ENABLE_TDD=true` | `false` |
 | `--interactive` | `INTERACTIVE=true` | `false` |
 
@@ -165,7 +165,7 @@ regardless of leading dashes.
 |---|---|---|
 | `--interactive` | `INTERACTIVE=true` | `false` |
 | `--no-review` | `SKIP_REVIEW=true` | `false` |
-| `--unanimous` | `CONSENSUS_MODE=unanimous` | `2/3 STRONG` |
+| `--unanimous` | `UNANIMOUS=true` | `false` |
 | `--no-monitor` | `SKIP_MONITOR=true` | `false` |
 
 ### Save parsed state
@@ -175,7 +175,7 @@ calling scope name:
 
 Quick-patch example:
 ```json
-{"review": false, "tdd": false, "interactive": false, "scope": "quick-patch"}
+{"skip_review": false, "tdd": false, "interactive": false, "scope": "quick-patch"}
 ```
 
 Production-grade example:

@@ -433,8 +433,9 @@ Message 2: Start the panel (ONE team call)
 
   claudish team(mode="run", path=$SESSION_DIR,
     models=["internal", "grok", "<free-model-a>", "gpt", "<free-model-c>"],
+    efforts=<per model, from the `code_review` column — claudish:claudish-usage, "Reasoning effort per model">,
     input_file="$SESSION_DIR/input.md",
-    require_pattern="\*\*Verdict\*\*: (PASS|CONDITIONAL|FAIL)", agent="dev:reviewer")
+    require_pattern="\*\*Verdict(?:\*\*)?:(?:\*\*)?\s*\*{0,2}(PASS|CONDITIONAL|FAIL)\b", agent="dev:reviewer")
 
   All 5 reviewers run at once as slots of one call: `internal` is the
   always-present internal reviewer, shape-checked like the four externals.
@@ -443,7 +444,9 @@ Message 2: Start the panel (ONE team call)
 
 Message 2b: Poll to completion
   claudish team(mode="status", path=$SESSION_DIR)
-  # repeat until no slot in `models` has state === "RUNNING"
+  # repeat until every slot has ended, as `skills/core/team-gate/SKILL.md` step 4 inside the
+  # dev plugin lists the end states. A slot at AWAITING_DIALOG has not ended:
+  # claudish:claudish-usage, "Dialogs"
   # bound the loop; read idle_seconds_by_slot with activity_by_slot before
   # concluding a quiet slot is stuck
 
@@ -625,9 +628,9 @@ its lineage and escapes the shape check.
 
 - **`/team` itself** — that procedure lives in this plugin's own `commands/team.md`
   (Step 2 onward) and is not restated here.
-- **The code-review panels `dev` dispatches** (`/dev:dev` Phase 5, `/dev:audit`,
-  `/dev:fix` Phase B) — the same slot; with no externals the call is
-  `models=["internal"]`. Without the `team` tool, dev picks the route by §1 of
+- **The code-review panels `dev` dispatches** (`/dev:dev`, `/dev:audit`, `/dev:debug`,
+  `/dev:release` and the patch review of `/dev:fix`) — the same slot. One procedure runs
+  them all, `skills/core/team-gate/code-review.md` inside the dev plugin. Without the `team` tool, dev picks the route by §1 of
   `skills/core/team-gate/cli-sessions.md` inside the dev plugin — CLI sessions in terminal
   slots, or the nested route inside a claudish child (its
   root: the `installPath` of the `dev@` entry in `claude plugin list --json`). Every code-review example in
@@ -637,11 +640,12 @@ its lineage and escapes the shape check.
 completion, then read the reviews off disk.
 ````
 team(mode="run", path=SESSION_DIR, models=["internal", "grok", "gemini"],
+  efforts=<per model, from the `code_review` column — claudish:claudish-usage, "Reasoning effort per model">,
   input_file=`${SESSION_DIR}/input.md`,
-  require_pattern="\*\*Verdict\*\*: (PASS|CONDITIONAL|FAIL)", agent="dev:reviewer")
+  require_pattern="\*\*Verdict(?:\*\*)?:(?:\*\*)?\s*\*{0,2}(PASS|CONDITIONAL|FAIL)\b", agent="dev:reviewer")
   // → { started: true, slots: { "internal": "01", "grok": "02", "gemini": "03" }, ... }
 
-team(mode="status", path=SESSION_DIR)   // until no slot has state === "RUNNING"
+team(mode="status", path=SESSION_DIR)   // until every slot has ended (Message 2b's rule)
   // → copy `response-<slots.internal>.md` to `${SESSION_DIR}/claude-review.md`
   //   when that slot COMPLETED; read `response-<slot>.md` for each external slot
 ````
@@ -664,7 +668,8 @@ never actually received.
 
 **For single-model delegation:**
 ```
-create_session(model="grok", prompt=TASK_PROMPT, timeout_seconds=300)
+create_session(model="grok", prompt=TASK_PROMPT, timeout_seconds=300,
+  effort=<its level in the task's column — claudish:claudish-usage, "Reasoning effort per model">)
 → poll list_sessions(include_completed=true) about every 10 s:
   STARTING → RUNNING → COMPLETED / FAILED / TIMEOUT
 → get_output(session_id) to retrieve result
@@ -682,8 +687,9 @@ create_session(model="grok", prompt=TASK_PROMPT, timeout_seconds=300)
 // ✅ CORRECT: the internal reviewer and every external in ONE team call
 team(mode="run", path=SESSION_DIR,
   models=["internal", "grok", "gemini"],
+  efforts=<per model, from the `code_review` column — claudish:claudish-usage, "Reasoning effort per model">,
   input_file=`${SESSION_DIR}/input.md`,
-  require_pattern="\*\*Verdict\*\*: (PASS|CONDITIONAL|FAIL)", agent="dev:reviewer")
+  require_pattern="\*\*Verdict(?:\*\*)?:(?:\*\*)?\s*\*{0,2}(PASS|CONDITIONAL|FAIL)\b", agent="dev:reviewer")
 
 // …then poll, copy the internal slot to claude-review.md, and read each external
 // slot's review from response-<slot>.md
@@ -1690,7 +1696,7 @@ Step 1: Parallel Execution (multi-model-validation)
 
 Step 2: Error Handling (error-recovery)
   Model 1: Success
-  Model 2: still RUNNING at the poll ceiling → report it; the user decides wait or cancel
+  Model 2: not ended at the poll ceiling → report it; the user decides wait or cancel
   Model 3: FAILED (nonzero_exit) → report it; no automatic retry or substitution
   Model 4: Success
   Model 5: Success
@@ -1714,7 +1720,7 @@ Step 4: Consolidation (multi-model-validation)
 - ✅ Provide cost estimates BEFORE execution
 - ✅ Ask user approval for costs >$0.01
 - ✅ Auto-trigger `dev:aggregator` when the panel settles with N ≥ 2; at N = 1 use the review's own verdict
-- ✅ Start the panel with `team(mode="run")`, then poll `status` until no slot is RUNNING
+- ✅ Start the panel with `team(mode="run")`, then poll `status` until every slot has ended
 - ✅ Write full output to files, return brief summaries
 - ✅ Prioritize by consensus level (unanimous → strong → majority → divergent)
 - ✅ Show model agreement matrix
@@ -1807,14 +1813,15 @@ Message 3: Start the panel (ONE team call)
 
   claudish team(mode="run", path=$SESSION_DIR,
     models=["internal", "grok", "<free-model-a>", "<free-model-c>"],
+    efforts=<per model, from the `code_review` column — claudish:claudish-usage, "Reasoning effort per model">,
     input_file="$SESSION_DIR/input.md",
-    require_pattern="\*\*Verdict\*\*: (PASS|CONDITIONAL|FAIL)", agent="dev:reviewer")
+    require_pattern="\*\*Verdict(?:\*\*)?:(?:\*\*)?\s*\*{0,2}(PASS|CONDITIONAL|FAIL)\b", agent="dev:reviewer")
 
   All 4 reviewers run at once as slots of one call — `internal` and the three
   externals. The team call returns a slots map immediately; poll before
   consolidating:
 
-  claudish team(mode="status", path=$SESSION_DIR)  # until no slot is RUNNING
+  claudish team(mode="status", path=$SESSION_DIR)  # until every slot has ended
   # copy response-<slots.internal>.md to $SESSION_DIR/claude-review.md if it COMPLETED
 
 Message 4: Auto-Consolidation + Statistics Update
@@ -1886,11 +1893,12 @@ Message 2: Start the panel (ONE team call)
 
   claudish team(mode="run", path=$SESSION_DIR,
     models=["internal", "grok", "gemini", "<model-c>"],
+    efforts=<per model, from the `code_review` column — claudish:claudish-usage, "Reasoning effort per model">,
     input_file="$SESSION_DIR/input.md",
-    require_pattern="\*\*Verdict\*\*: (PASS|CONDITIONAL|FAIL)", agent="dev:reviewer")
+    require_pattern="\*\*Verdict(?:\*\*)?:(?:\*\*)?\s*\*{0,2}(PASS|CONDITIONAL|FAIL)\b", agent="dev:reviewer")
 
 Message 3: Poll, then Error Recovery (error-recovery skill)
-  claudish team(mode="status", path=$SESSION_DIR)  # until no slot is RUNNING
+  claudish team(mode="status", path=$SESSION_DIR)  # until every slot has ended
 
   Settled status.models:
     - slot 01 (internal): COMPLETED ✓ — copied to $SESSION_DIR/claude-review.md
@@ -1899,7 +1907,7 @@ Message 3: Poll, then Error Recovery (error-recovery skill)
     - slot 04 (GPT):      COMPLETED ✓
 
   Note there is no "timeout" reason any more — nothing kills a slot on a timer. A
-  slot that is still RUNNING when you hit your poll ceiling is reported as still
+  slot that has not ended when you hit your poll ceiling is reported as still
   running, and cancelling it is YOUR decision (error.reason = "cancelled").
 
   successful.length = 2 (Claude + GPT)
@@ -1953,11 +1961,11 @@ Solution: issue every independent launch in one message
 
 ```
 ❌ Wrong:
-  Message 2: team(mode="run", models=["internal"], ...)
-  Message 3: team(mode="run", models=[the externals], ...)   (two panels, two slots maps to poll and walk; polling Message 2 to settle first runs them one after the other)
+  Message 2: team(mode="run", models=["internal"], efforts=…, ...)
+  Message 3: team(mode="run", models=[the externals], efforts=…, ...)   (two panels, two slots maps to poll and walk; polling Message 2 to settle first runs them one after the other)
 
 ✅ Correct:
-  Message 2: team(mode="run", models=["internal", the externals], ...)   (one call, one panel)
+  Message 2: team(mode="run", models=["internal", the externals], efforts=…, ...)   (one call, one panel)
 ```
 
 ---
@@ -1966,8 +1974,8 @@ Solution: issue every independent launch in one message
 
 Cause: Not waiting for MCP session completion.
 
-Solution: The orchestrating command polls `team(mode="status")` or `list_sessions` until no
-slot is `STARTING` or `RUNNING`. claudish pushes no completion event.
+Solution: The orchestrating command polls `team(mode="status")` or `list_sessions` until
+every slot or session has ended. claudish pushes no completion event.
 External model execution is handled by MCP tools (team/create_session), not by sub-agents.
 
 ```

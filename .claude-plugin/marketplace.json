@@ -83,7 +83,7 @@
       "name": "claudish",
       "source": "./plugins/claudish",
       "description": "MCP runtime for external AI models. Proxies OpenRouter, Ollama and LM Studio, runs blind team voting, manages async sessions, and shows the session's runs live above the prompt, with stop and live-screen tabs. Required by code-search, dev, multimodel and designer.",
-      "version": "2.19.0",
+      "version": "2.20.0",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -103,6 +103,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "2.20.0",
+          "date": "2026-12-30",
+          "kinds": [
+            "Added"
+          ],
+          "summary": "The skill covers sessions that you can see"
+        },
         {
           "version": "2.19.0",
           "date": "2026-12-24",
@@ -135,14 +143,6 @@
             "Fixed"
           ],
           "summary": "A slot that missed the required format is counted as \"wrong format\" in a run's tally, as its\u2026"
-        },
-        {
-          "version": "2.18.2",
-          "date": "2026-11-21",
-          "kinds": [
-            "Fixed"
-          ],
-          "summary": "The status mod ends a team run whose slots end SHAPE_MISMATCH"
         }
       ]
     },
@@ -214,7 +214,7 @@
       "name": "multimodel",
       "source": "./plugins/multimodel",
       "description": "Multi-model collaboration and orchestration. Runs one task across several AI models under a task type (judge, research, plan, debug, brainstorm, implement, test, collaborate), each with its own result, or delegates it to one model running a full Claude Code session.",
-      "version": "6.4.2",
+      "version": "6.5.0",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -238,6 +238,15 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "6.5.0",
+          "date": "2026-12-30",
+          "kinds": [
+            "Added",
+            "Changed"
+          ],
+          "summary": "Research slots of /team search the real web"
+        },
         {
           "version": "6.4.2",
           "date": "2026-11-26",
@@ -269,14 +278,6 @@
             "Fixed"
           ],
           "summary": "/multimodel:team counts a SHAPE_MISMATCH slot as finished and not usable, beside FAILED and\u2026"
-        },
-        {
-          "version": "6.3.0",
-          "date": "2026-11-19",
-          "kinds": [
-            "Changed"
-          ],
-          "summary": "deep-analyst and /multimodel:delegate pass each external model the live catalog's effort for\u2026"
         }
       ]
     },
@@ -284,7 +285,7 @@
       "name": "dev",
       "source": "./plugins/dev",
       "description": "Universal development assistant. Detects the project stack and routes work to specialist agents for architecture, implementation, debugging, review and research, enforcing design-system guardrails on every UI change.",
-      "version": "9.10.0",
+      "version": "9.11.0",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -324,6 +325,16 @@
       "strict": true,
       "releases": [
         {
+          "version": "9.11.0",
+          "date": "2026-12-30",
+          "kinds": [
+            "Added",
+            "Changed",
+            "Fixed"
+          ],
+          "summary": "/dev:dev looks at the code before it asks or plans"
+        },
+        {
           "version": "9.10.0",
           "date": "2026-12-30",
           "kinds": [
@@ -356,14 +367,6 @@
             "Changed"
           ],
           "summary": "/dev:audit's UI scope follows designer 1.0.0's review contract"
-        },
-        {
-          "version": "9.9.1",
-          "date": "2026-11-26",
-          "kinds": [
-            "Changed"
-          ],
-          "summary": "/dev:fix describes a require_pattern miss as state SHAPE_MISMATCH, which claudish 14.29.0 and\u2026"
         }
       ]
     },
@@ -1005,7 +1008,7 @@
       "name": "orchestrator",
       "source": "./plugins/orchestrator",
       "description": "Runs ticket work as three levels of Claude Code sessions: triage owns tickets and the plan, a manager per ticket works in its own tmux window or herdr tab and worktree, a child per isolated task beside it. A status band lists them; a guard leaves tickets to triage. Needs bun, git, tmux or herdr.",
-      "version": "0.16.0",
+      "version": "0.17.0",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -1023,6 +1026,15 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "0.17.0",
+          "date": "2026-12-30",
+          "kinds": [
+            "Added",
+            "Changed"
+          ],
+          "summary": "Panes of claudish sessions join the layout"
+        },
         {
           "version": "0.16.0",
           "date": "2026-12-30",
@@ -1061,15 +1073,6 @@
             "Added"
           ],
           "summary": "A manager opens in your current workspace, and a child in its manager's tab"
-        },
-        {
-          "version": "0.12.0",
-          "date": "2026-12-29",
-          "kinds": [
-            "Fixed",
-            "Changed"
-          ],
-          "summary": "A manager can read its ticket and write progress again"
         }
       ]
     },

@@ -51,8 +51,9 @@ You have a design. Don't let it get planned again.
 /dev:dev implement the sharding plan
 ```
 
-Pick **quick** depth. Quick runs stack detection then goes straight to implementation — it
-skips the planning phase entirely and builds from the plan already in your context.
+Pick **quick** depth. Quick detects your stack, reads up to four files the change touches,
+then goes straight to implementation — it skips the planning phase entirely and builds from
+the plan already in your context. Several models then review the code before the run ends.
 
 At standard or full depth you'd pay for planning twice, and the second pass can quietly
 drift from what you just decided.

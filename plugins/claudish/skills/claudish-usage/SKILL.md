@@ -414,12 +414,13 @@ then read each slot's answer off disk. Requires **claudish >= 8.0.0**.
 ```
 team(mode, path, models, judges, efforts, input, input_file,
      require_pattern, min_output_bytes, agent, claude_flags, slot,
+     option, dialog_id, visible,
      user_required_model, user_required_provider)
 ```
 
 | Parameter | What it does |
 |---|---|
-| `mode` | `"run"` · `"status"` · `"cancel"` · `"judge"` · `"run-and-judge"` |
+| `mode` | `"run"` · `"status"` · `"cancel"` · `"answer"` · `"judge"` · `"run-and-judge"` |
 | `path` | Session directory. **Must be within the current working directory.** |
 | `models` | The panel. Native names are **ordinary entries** — see below. |
 | `judges` | Models that judge the collected responses (`judge` / `run-and-judge`) |
@@ -432,7 +433,9 @@ team(mode, path, models, judges, efforts, input, input_file,
 | `min_output_bytes` | Floor below which a response counts as empty |
 | `agent` | Subagent every child runs as. Applies to EVERY child — there is no per-model form. |
 | `claude_flags` | Any other Claude Code flags, space-separated. An `--agent` here loses to `agent`. |
-| `slot` | `cancel` only — cancel one slot instead of the whole run |
+| `slot` | `cancel`: cancel one slot instead of the whole run. `answer`: the slot whose dialog you answer |
+| `option`, `dialog_id` | `answer` only. See "Dialogs". |
+| `visible` | See "Visible sessions". |
 
 **There is no `timeout` any more, and passing one is silently ignored.** The schema does
 not set `additionalProperties: false`, so a leftover `timeout=180` raises no error — it
@@ -621,7 +624,7 @@ equivalent and must poll.**
 
 ```
 create_session(model, prompt, timeout_seconds, agent, claude_flags, work_dir,
-               effort, task_type, user_required_model, user_required_provider)
+               effort, task_type, visible, user_required_model, user_required_provider)
   → session_id
 ```
 
@@ -677,6 +680,9 @@ all. `run_prompt` writes no session record, so there is nothing to wait on.
    Ceilings: a team run, 30 minutes. A session, its `timeout_seconds` plus two minutes. Above
    30 minutes the wait cannot cover that in one go: when it times out and `get_output` still
    says the session is running, start the same wait again. The session's own timeout ends it.
+
+   The wait ends only with the run. A session held at `AWAITING_DIALOG` keeps it waiting to its
+   ceiling, so read the rows once after the start, and handle that state by "Dialogs".
 
 2. When the wait's line arrives, make the one
    settled call: `get_output` / `get_diagnostics`, or `team(mode="status")`. A wait that
@@ -734,6 +740,38 @@ sets none, so every tool is there.
 | `debug` | `compare_models` |
 
 `channel` is not a group. A server given it warns once on stderr and exposes all 14 tools.
+
+## Visible sessions
+
+Pass `visible: true` on `create_session` and `team`, unless the user asked for hidden sessions.
+Each session gets its own split pane beside this one, where the user can watch it and type
+into it. The answer's `visible` field says what happened to each session:
+
+- status `opened`: nothing to say.
+- status `none` or `closed`: say in one line "NOT VISIBLE: <reason>". The session still runs.
+  claudish opens at most six panes; the seventh session gets none and says so.
+- no `visible` field: this claudish is older, and the work has started. Keep the session id or
+  slots map it returned, never send the request again, and say once: "This claudish cannot show
+  sessions; they run in the background."
+- no answer but an error that refuses the parameter: nothing started. Send the request once more
+  without it, and say the same.
+
+A row's `human_inputs` counts what the user typed into that session. Above 0, name the slot
+in your report as not blind: its answer is no longer independent.
+A line the user types while a tool runs joins that turn and can replace the task.
+`/clear` or `/resume` in the pane ends the session with reason `conversation_left` and keeps the answer so far.
+
+In a claudish child, or an orchestrator child session, do not pass `visible`.
+
+## Dialogs
+
+`AWAITING_DIALOG`: the session waits at a Claude Code dialog and will not go on by itself.
+Read the dialog in the session's `list_sessions` row, or for a team slot in its row of
+`team {mode: "status"}`. If it asks to trust the directory this run created, answer a
+`create_session` session with `send_input {session_id, option, dialog_id}` and a team slot with
+`team {mode: "answer", path, slot, option, dialog_id}`. Anything else is the user's: show it
+and ask. When nobody can be asked, cancel the session and report the dialog as the failure
+reason. A session in any `AWAITING_` state has not ended: never count it, never read its answer.
 
 ## Choosing between the tools
 
@@ -859,7 +897,7 @@ team(mode="run", path=SESSION_DIR, models=["internal", "grok", "gemini"],
 ```
 
 **That call starts the panel and returns a slot map. It does not return votes.** Poll
-`team(mode="status", path=SESSION_DIR)` until no slot is `RUNNING`, then read each vote from
+`team(mode="status", path=SESSION_DIR)` until every slot has ended, then read each vote from
 `response-<slot>.md`. The `slots` map in the `run` response gives the model-name-to-slot-id
 mapping, so responses can still be read blind. Full procedure: **The three-step lifecycle**
 under `team` above.
@@ -999,7 +1037,7 @@ team(mode="run", path=SESSION_DIR, models=["internal", "grok", "gemini"],
   input_file=`${SESSION_DIR}/input.md`, require_pattern="```review", agent="dev:reviewer")
 ```
 
-Then poll `team(mode="status", path=SESSION_DIR)` until no slot is `RUNNING`, and read
+Then poll `team(mode="status", path=SESSION_DIR)` until the run has settled, and read
 `response-<slot>.md` for each slot in the `run` response's `slots` map. Per-slot status
 comes back in `status.models`: check every one. See **The three-step lifecycle** above.
 
@@ -1106,7 +1144,7 @@ advantage. For `team` that status lives in a **settled** `status` response, neve
 
 `run` returns before any model has answered. A workflow that parses its response finds no
 results and reports whatever its empty-case is — for a vote panel, INCONCLUSIVE on every
-run. Poll `status` until no slot is `RUNNING`, bound the loop, then read off disk.
+run. Poll `status` until every slot has ended, bound the loop, then read off disk.
 
 ### 8. ✅ Write long prompts to `input.md` and pass `input_file`
 

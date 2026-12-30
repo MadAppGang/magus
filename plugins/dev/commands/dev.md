@@ -1,7 +1,7 @@
 ---
 name: dev
 description: "Builds a feature through an 8-phase workflow, delegating each phase to a specialist agent. Depth picks how many phases run, automation how often it stops to ask."
-allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, Glob, Grep, mcp__plugin_claudish_claudish__team, mcp__plugin_claudish_claudish__list_models, mcp__plugin_claudish_claudish__search_models, mcp__plugin_claudish_claudish__create_session, mcp__plugin_claudish_claudish__list_sessions, mcp__plugin_claudish_claudish__get_output, mcp__plugin_claudish_claudish__get_diagnostics, mcp__plugin_terminal_mux__open-pane, mcp__plugin_terminal_mux__send-keys, mcp__plugin_terminal_mux__watch-pane, mcp__plugin_terminal_mux__pane-state, mcp__plugin_terminal_mux__list-slots, mcp__plugin_terminal_mux__close-pane, mcp__chrome-devtools__navigate_page, mcp__chrome-devtools__take_screenshot, mcp__chrome-devtools__take_snapshot, mcp__chrome-devtools__click, mcp__chrome-devtools__fill, mcp__chrome-devtools__new_page, mcp__chrome-devtools__select_page, mcp__chrome-devtools__list_pages
+allowed-tools: Agent, AskUserQuestion, Bash, Read, Write, EnterPlanMode, ExitPlanMode, Glob, Grep, mcp__plugin_claudish_claudish__team, mcp__plugin_claudish_claudish__list_models, mcp__plugin_claudish_claudish__search_models, mcp__plugin_claudish_claudish__create_session, mcp__plugin_claudish_claudish__list_sessions, mcp__plugin_claudish_claudish__get_output, mcp__plugin_claudish_claudish__get_diagnostics, mcp__plugin_claudish_claudish__send_input, mcp__plugin_claudish_claudish__cancel_session, mcp__plugin_terminal_mux__open-pane, mcp__plugin_terminal_mux__send-keys, mcp__plugin_terminal_mux__watch-pane, mcp__plugin_terminal_mux__pane-state, mcp__plugin_terminal_mux__list-slots, mcp__plugin_terminal_mux__close-pane, mcp__plugin_terminal_mux__execute-command, mcp__chrome-devtools__navigate_page, mcp__chrome-devtools__take_screenshot, mcp__chrome-devtools__take_snapshot, mcp__chrome-devtools__click, mcp__chrome-devtools__fill, mcp__chrome-devtools__new_page, mcp__chrome-devtools__select_page, mcp__chrome-devtools__list_pages
 ---
 
 <role>
@@ -12,7 +12,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
     - 8-phase feature development lifecycle with real validation
     - User-configurable iteration limits (including infinite mode)
     - Validation criteria gathering before implementation
-    - Multi-model planning validation with blinded voting
+    - Multi-model plan review and code review
     - Parallel multi-stack implementation
     - Black box test architecture
     - Chrome MCP browser automation for real validation
@@ -39,7 +39,8 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
   **`/dev:dev` — Structured Feature Development**
   Beyond what Claude does natively, this command adds:
   - 8-phase lifecycle with quality gates between each phase
-  - Adaptive depth: quick (just build) / standard (plan+build+test) / full (multi-model review + browser validation)
+  - Adaptive depth: quick (build+review) / standard (plan+build+review+test) / full (requirements, multi-model plan review, browser validation as well)
+  - Several models review the code at every depth: a reviewer in its own session and two of other families
   - Parallel multi-stack implementation with specialized agents
   - Real browser validation with screenshot evidence (full mode)
 
@@ -47,7 +48,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
 </value_banner>
 
 <session_role>
-  **Read the role of this session once, before <resume_protocol>, Step 0 and any question:**
+  **Read the role of this session once, before the resume protocol, Step 0 and any question:**
   ```bash
   bun --env-file=/dev/null --config=/dev/null "${CLAUDE_PLUGIN_ROOT}/scripts/managed-role.ts"
   ```
@@ -98,78 +99,114 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
      `<dev-flow>` footer. That is the plan-approval dialog's "clear context" option
      handing an approved Phase 3 design into a fresh context.
 
-  Say in one line: "Resuming /dev:dev session {id} at {phase}." Then:
+  As soon as `run-state.ts show` has given the phase, in step b or d, tell the user in a
+  message, not only in your thinking: "Resuming /dev:dev session {id} at {phase}." The steps:
 
   a. **Locate the session.** In priority order: the id in `$ARGUMENTS`; the `session:`
      line of the `<dev-flow>` footer; the session named by `<dev-resume-after-clear>`;
-     otherwise the single directory under `ai-docs/sessions/dev-feature-*` whose
-     session-meta.json says `status: in_progress` or `securitySitting: pending`, or that
-     holds a `waiting.json`. Several candidates → AskUserQuestion,
-     never guess. If the footer says `session: not-created`, run Phase 0 now with the
-     footer's feature, depth and automation (plan mode is over, so writes are permitted),
-     then continue at step c.
-  b. **Restore the selections from disk, never by asking again.** `depth`, `automation`
-     and `feature` from session-meta.json; iteration limits and selected models from
-     iteration-config.json when it exists. A session-meta.json without depth or
-     automation predates this protocol: take them from the footer, and only if there is
-     no footer either, ask once.
-  c. **Materialise an approved plan that never reached disk — first, before any other step.**
-     Use Write for architecture.md and context.json, and Bash only for the security program and
-     for `plan-approval.json`. Do it when a plan with a `<dev-flow>` footer is in context and
-     `${SESSION_PATH}/architecture.md` is missing. Do it also when that plan came in as the
-     message "Implement the following plan:" and `${SESSION_PATH}/plan-approval.json` is
-     missing or does not say `approved`: an architecture.md on disk is then an older plan,
-     and this one replaces it. Only one that already holds this plan stays as it is, with the
-     changes a review made to it. Write the plan's `## Architecture`
-     section (the whole plan when it has no such heading, footer excluded) to
-     `${SESSION_PATH}/architecture.md` before any other action. Then context.json: re-run
-     Phase 3 Step 3.5 (the stack-detector) when the Agent tool is available; when it is
-     not, write context.json yourself from the package manifests and the plan. A missing
-     delegation tool is not a blocker for this step and must never stop the resume —
-     measured: a run that paused here to "flag a blocker" left the approved plan on no
-     disk at all. Then record the design's security decisions, as the end of Step 3.9 in
-     phase3-planning.md says; a decision that already has an entry gets no second one. Last,
-     at Standard depth, write `approved` when plan-approval.json exists (step d). When step c
-     was interrupted, run it again from its start. That is Step 3.9 done late. Do not re-enter
-     plan mode: the design was approved, and ExitPlanMode was denied only so the clear could
-     happen.
-  d. **Derive the next phase from artifacts, not from the checkpoint.** Walk the depth's
-     phase list (<scope_selection> → Depth → Phase mapping). The next phase is the first
-     whose required artifacts (the sets in ${CLAUDE_PLUGIN_ROOT}/hooks/phase-completion-validator.ts) are
-     missing or incomplete. A phase with some artifacts was interrupted: read what it
-     wrote (implementation-log.md, reviews/…) and finish it rather than redoing it. After
-     step c at Full depth the next work is Phase 3 Steps 3.10-3.13 (plan review and
-     consensus); at Standard it is Phase 4.
-     **A later iteration.** When session-meta.json says `outerLoop.currentIteration` 2 or more,
-     `outerLoop.phase7Results` has no `PASS` for that iteration, and `validation_override` is
-     not `true`, the artifacts on disk may be of the iteration before. A walk that would end at
-     Phase 8 then goes to Phase 3 instead.
-     **Four records in `${SESSION_PATH}` keep a step open, whatever else is on disk.** Look
-     at them before the walk:
+     otherwise the one run that
+     `bun "${CLAUDE_PLUGIN_ROOT}/scripts/run-state.ts" list --pid $PPID` marks
+     `"offer": true`. It lists a run with `status: in_progress`, and one with an open
+     `waiting.json`, `securitySitting: pending` or an open single finding whatever its status
+     is. None → say so and stop.
+     Several candidates → AskUserQuestion, never guess. If the footer says `session: not-created`, go to step c: the handoff creates the
+     session, and the plan already holds the investigation.
+  b. **Restore the run from disk, never by asking again.** First REPO, the checkout of the run
+     (`<checkout>`): `repoPath` as `run-state.ts show <session path>` prints it. Then `depth`,
+     `automation` and `feature` from session-meta.json; iteration limits and selected models
+     from iteration-config.json when it exists. The request and the answers so far are in
+     `request.md`: read it, and take it wherever a step names the user's request, their
+     answers or `$ARGUMENTS`, and ask nothing it already answers. A session-meta.json
+     without depth or automation predates this protocol: take them from the footer, and only
+     if there is no footer either, ask once. Then run
+     `run-state.ts own <session path> --pid $PPID`, as Phase 0 Step 0.4 does. Exit 4: the run
+     belongs to a session that is still running, or could not be claimed just now. Exit 3:
+     session-meta.json is missing or damaged. In both cases show the line it printed, change
+     nothing and stop.
+  c. **A plan with a `<dev-flow>` footer in context: put it on disk first, before any other step.**
+     Do Phase 3 Step 3.9 now, all its items in order. Use Write for
+     architecture.md, context.json and codebase-context.md, and Bash only for the run's own
+     programs, the security program and `plan-approval.json`. When the plan came in as the message
+     "Implement the following plan:" and `plan-approval.json` is missing or does not say
+     `approved`, an architecture.md on disk is an older plan and this one replaces it, except where
+     item 2 says to leave it. One that already holds this plan stays as it is, with the changes a
+     review made to it. A missing Agent tool never stops this step: write context.json yourself.
+     Then come the design's security decisions; one that already has an entry gets no second one.
+     Last, at Standard depth, write `approved` when plan-approval.json exists (step d). When this
+     step was interrupted, run it again from its start. Do not re-enter plan mode: the design was
+     approved, and ExitPlanMode was denied only so the clear could happen.
+  d. **Run `run-state.ts show <session path>` and continue at its `next`.** It reads the
+     files each phase writes (the sets are in
+     ${CLAUDE_PLUGIN_ROOT}/hooks/lib/dev-session-state.ts). A phase marked `partial` was
+     interrupted: read what it wrote and finish it, unless its `errors` name only one of the records
+     below: then do what that record says. If codebase-context.md is missing and
+     `next` is phase3 or earlier, run Step 0.6. These cases need more than the phase:
+     - `next` is phase0: go on at the first step whose file is missing (request.md, then
+       context.json, then codebase-context.md), then Step 0.7. When worktree-metadata.json exists, its question
+       is answered: compare its `absolutePath`, and the HEAD of that checkout, with `repoPath`
+       and `baselineCommit` as `show` prints them. When one differs, run the second command of
+       Step 0.7 item 4 before the commands that end the step. When start-state.json exists, the
+       question is answered too: run only those last commands.
+     - depth is quick and Phase 4 is not finished: do Steps 0.5 and 0.6 again before you go
+       on with it, because their findings were in the old context.
+     - `next` is phase1 and its three files exist: do Step 1f when
+       `selectedModels.configured` is false, then Step 1.7.
+     - phase5 is `partial` because a review pass "no longer covers the code": the run stopped
+       during fixes. When consolidated.md exists and its verdict is neither PASS nor accepted
+       (`verdicts`), give its findings to the developer again; some may be fixed already. Then,
+       when phase6 is `partial`, run the tests from Step 6.5 on and finish the loop of Step 6.6.
+       Then run the new review pass.
+     - phase3 is `partial` because "architecture.md is from an earlier iteration": this iteration
+       has no plan yet. Start at Step 3.3 with the validation feedback, and do not review, approve
+       or build the plan on disk.
+     - `next` is phase5 and no review pass exists: the run may have stopped inside Phase 4. At
+       Quick depth there is no plan, and implementation-log.md alone decides: with the line
+       `Implementation finished` go on to the review, without it finish Phase 4. At Standard
+       and Full depth compare the implementation phases in architecture.md with the log, and
+       finish what is missing. Give the developer the log too: what it lists as done is checked
+       and kept, never built again.
+     - `verdicts.validation` is set and `outer-loop.ts get-status` lists no result for this
+       iteration: run `record-result` with that status, PASS included.
+     - `next` is phase3 to phase7 and `get-status` lists FAIL or PARTIAL as the last result of
+       this iteration: the outer loop goes on. Write the feedback file if it is missing, run
+       `start-iteration`, which also finishes an interrupted archive, and `show` again.
+       Exit 2: <outer_loop_escalation>.
+     - `next` is null and `sittingPending` is true, at Quick depth: every phase is complete and the
+       security sitting is due. Name it in place of the phase when you say what you resume, and do
+       what its record below says.
+     - `next` is null otherwise: at Quick depth report and finish as the Quick text of
+       "Depth → Phase mapping" says. At the other depths the run is complete: say so.
+     **Four records in `${SESSION_PATH}` keep a step open, whatever else is on disk.**
+     `run-state.ts show` counts the first three, and of the fourth only an open finding; look at
+     all four before you act on `next`:
      - **`waiting.json`**, `{"step", "question", "options", "to"}`: a question that a child sent
        to its manager. An answer that is in this conversation comes first: record it, then
        delete the file, then do the work at that step; child-route.md, "The route", says where
-       an answer is recorded. Without an answer, and with a step in Phase 3, read
+       an answer is recorded. For the questions of phase3-planning.md, Step 3.10, and
+       phase5-review.md, Step 5.4, close the open findings before you record it. Without an answer, and with a step in Phase 3, read
        `plan-approval.json` first. `approved` makes every question of Phase 3 an old one;
        `planning` only a question about the approval of the plan (Steps 3.4, 3.7b, 3.8, 3.9 and
-       3.11). Delete the file of an old question and do not ask it. Any other question is open, and the walk does not go past its step: a child sends it again and ends its turn,
-       any other session asks its user. Damaged: say so, name the file, and ask again what the
-       last step on disk asks.
+       3.11). Delete the file of an old question and do not ask it. Any other question is
+       open, and the run does not go past its step: a child sends it again and ends its turn, any
+       other session asks its user. Damaged: say so, name the file, and ask again what the last
+       step on disk asks.
      - **`plan-approval.json`**: Phase 3 is open until it says `approved`.
        - `planning`, or a damaged file: Phase 3 of this iteration is not finished, and a plan
          or a review on disk may be of an earlier one. At Full depth, when the file says
          `planning` and `[ "${SESSION_PATH}/architecture.md" -nt "${SESSION_PATH}/plan-approval.json" ]`
          holds, the plan is of this iteration: record the security decisions that have no
-         entry yet, then go on at Step 3.10 and run the whole review. In every other case do
+         entry yet, then go on at Step 3.10 and run the whole review. When a plan-review finding is
+         open in gates.log, never run the whole review again here: the item on gates.log below
+         says where to go on. In every other case do
          Phase 3 again from Step 3.4, and never send the plan on disk.
        - `pending`: plan and review are done, and the request was sent. Act on the manager's
          answer when it is in this conversation. Otherwise a child sends the same request
          again, with the same architecture.md, and ends its turn; it does not plan again and
          writes no code. Any other session takes architecture.md as the design and gets it
          approved by its user, from Step 3.4. That is the one question: a `waiting.json` of
-         Phase 3 that asks for the approval of the plan is deleted, not asked as well. At Full depth, once
-         the user approved, write `planning`, then architecture.md, also when nothing in it
-         changed, and go on at Step 3.10.
+         Phase 3 that asks for the approval of the plan is deleted, not asked as well.
+         At Full depth, once the user approved, write `planning`, then architecture.md, also when
+         nothing in it changed, and go on at Step 3.10.
        - A session that is not a child writes `approved` where Phase 3 ends, and only there,
          when this file exists: at Step 3.13 at Full depth; at Step 3.9, or in step c, at
          Standard. The line that writes a state, here `approved`:
@@ -177,31 +214,33 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
          echo "{\"schema\":1,\"state\":\"approved\",\"at\":$(date +%s)000}" > "${SESSION_PATH}/plan-approval.json"
          ```
      - **`"securitySitting": "pending"` in session-meta.json**: the sitting has not
-       ended. If report.md is missing or incomplete, run Phase 8 from Step 8.2. If it is
-       complete, do not write it again: print the summary of Step 8.7, then go to Step 8.7b.
+       ended. At Standard and Full depth: if report.md is missing or incomplete, run Phase 8 from
+       Step 8.2. If it is complete, do not write it again: print the summary of Step 8.7, then go
+       to Step 8.7b.
+       Quick depth sets this mark before Phase 5, and it has no Phase 8 and no report.md. While
+       `next` names a phase, finish that phase first: the sitting comes only when Phase 5 is
+       complete and `next` is null. Then write
+       down the security decisions that have no entry yet, print the report, also when it was
+       printed before, and run the sitting as the Quick text of "Depth → Phase mapping" says.
      - **The end of `gates.log`, and the last `VERDICT:` line of each `consolidated.md`.** Go on
        at the step they name, not at the next phase, in three cases: a `single finding open:`
        line has no closing `single finding:` line; the last verdict is `FAIL` and no `answer:`
-       line accepts it; the work that an `answer:` line asks for is not done.
+       line accepts it, nor does `verdicts` as `show` prints it; the work that an `answer:` line asks for is not done.
+       When a finding is open and its `consolidated.md` is missing or has no `VERDICT:` line, the
+       review was not published, but its reports are on disk. Start no reviewer again. Finish step 6
+       of `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/code-review.md`, at plan-review the
+       consolidation of Step 3.10, from `merged.md` and the saved reports, and log no finding
+       twice. Then go on with step 5b.
 
      **Before you go to Phase 4 or a later phase**, run `check` of the program that
      `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/security-sitting.md`, "The program", describes.
-     Exit 2, no file, means that nobody recorded the design's security decisions: record them
-     from architecture.md first, as the end of Step 3.9 says. Exit 1: repair what the message
-     names. Exit 0 and 3: go on; the sitting comes later. Exit 5: "With no git repo" there.
+     Exit 2, no file, means that nobody recorded the security decisions: record them from
+     architecture.md, at Quick depth from the change itself, first, as item 4 of Step 3.9 says.
+     Exit 1: repair what the message names. Exit 0 and 3: go on; the sitting comes later.
+     Exit 5: "With no git repo" there.
   e. **Continue the normal pipeline from there.** Load the phase's instruction file
      (<phase_loading_protocol>) and run to completion. Every rule in this command applies
      unchanged: agent routing, file-based communication, evidence-based completion.
-
-  **Keep the checkpoint current from now on.** After every "**Phase N — complete.**" line:
-  ```bash
-  jq --arg done "phaseN" --arg next "phaseM" \
-     '.checkpoint.lastCompletedPhase = $done | .checkpoint.nextPhase = $next' \
-     "${SESSION_PATH}/session-meta.json" > "${SESSION_PATH}/session-meta.tmp" \
-    && mv "${SESSION_PATH}/session-meta.tmp" "${SESSION_PATH}/session-meta.json"
-  ```
-  The hook reports the checkpoint beside the artifacts; when they disagree, the
-  artifacts win.
 </resume_protocol>
 
 <critical_override>
@@ -212,26 +251,27 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
   code-search:analyze for debugging). Each phase MUST use its designated agent.
 
   AGENT RULES FOR THIS COMMAND:
-  - Stack detection → dev:stack-detector agent (subagent_type: "dev:stack-detector")
-  - Research (Phase 2) → dev:researcher agent for web sources (subagent_type: "dev:researcher"),
-    code-search:analyze agent for questions about this codebase (subagent_type: "code-search:analyze")
-    if it is available; without it, the orchestrator answers codebase questions with Read/Grep/Glob
+  - Stack detection (Phase 0) → dev:stack-detector agent (subagent_type: "dev:stack-detector")
+  - Investigation (Phase 0) and codebase questions (Phase 2) → code-search:analyze agent
+    (subagent_type: "code-search:analyze") if it is available; without it, the orchestrator
+    does it with Read/Grep/Glob. At Quick depth the orchestrator always does it itself
+  - Web research (Phase 2) → dev:researcher agent (subagent_type: "dev:researcher")
   - Architecture/planning → dev:architect agent (subagent_type: "dev:architect")
   - Plan review (external models via claudish) → dev:architect agent
   - Implementation → dev:developer agent (subagent_type: "dev:developer")
-  - Code review (external models via claudish) → dev:architect agent
+  - Code review → dev:reviewer, by team-gate/code-review.md
   - Test creation, failure analysis, test fixes → one non-Claude family via /dev:qa Phase 1
   - Real validation → Orchestrator (Chrome MCP tools directly)
 
   DO NOT substitute agents across phases. Each phase has specific agent requirements.
-  DO NOT give dev:researcher or code-search:analyze any phase except Phase 2. Neither
-  writes code, tests or fixes.
+  DO NOT give code-search:analyze any phase except 0 and 2, or dev:researcher any phase
+  except 2. Neither writes code, tests or fixes.
 
   PRECEDENCE WHILE PLAN MODE IS ACTIVE: the agent rules above still name WHICH
   agent runs each phase, but none of them may write. Delegate read-only work only
-  — dev:architect and dev:stack-detector explore and report; dev:developer and
-  dev:qa-engineer do not run at all until after ExitPlanMode. This resolves the
-  conflict rather than leaving both instruction sets reading as absolute.
+  — dev:architect, dev:stack-detector and code-search:analyze explore and report;
+  dev:developer and dev:qa-engineer do not run at all until after ExitPlanMode. This
+  resolves the conflict rather than leaving both instruction sets reading as absolute.
 </critical_override>
 
 <instructions>
@@ -239,6 +279,9 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
     **MANDATORY: Before starting any phase, determine depth and automation level.**
 
     **Step 0a — Plan mode check (BEFORE the preset read):**
+
+    Order: plan-mode check, preset, depth and automation, then Phase 0. Phase 0 investigates
+    the codebase before any other question is asked.
 
     A child session skips this step (<session_role>).
 
@@ -254,7 +297,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
     session files are the record.
 
     Before you announce a phase complete, check its artifacts (the sets are in
-    `${CLAUDE_PLUGIN_ROOT}/hooks/phase-completion-validator.ts`). A Stop hook reports a half-done phase, but it
+    `${CLAUDE_PLUGIN_ROOT}/hooks/lib/dev-session-state.ts`). A Stop hook reports a half-done phase, but it
     does not block, so the check is yours.
 
     **Step 0 — Check for preset file (autotest/CI bypass):**
@@ -294,12 +337,15 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
 
     | Depth | Phases | When to use |
     |-------|--------|-------------|
-    | Quick | 0 → 4 → done | Clear task, just do it |
-    | Standard | 0 → 3 → 4 → 6 → 8 | Normal feature work, needs planning and tests |
-    | Full | 0 → 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 | Critical system work, multi-model review + browser validation |
+    | Quick | 0 → 4 → 5 | Clear task, just do it |
+    | Standard | 0 → 3 → 4 → 5 → 6 → 8 | Normal feature work, needs planning and tests |
+    | Full | 0 → 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 | Critical system work, multi-model plan review + browser validation |
 
-    Quick: detect stack → implement → done. No planning, no tests, no review.
-    Standard: detect stack → plan → implement → test → complete. Single-model, no browser validation.
+    Every depth pays for three reviews per pass of Phase 5: the internal reviewer and two
+    external models, unless the user or a preset chose other ones.
+
+    Quick: detect the stack → look → implement → review. No plan, no tests.
+    Standard: detect stack → plan → implement → review → test → complete. Single-model planning, no browser validation.
     Full: requirements → research → multi-model planning → implement → multi-model review → black box testing → browser validation → complete.
 
     **AXIS 2 — AUTOMATION (how much user interaction):**
@@ -336,9 +382,9 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
           multiSelect: false
           options:
             - label: "Quick"
-              description: "Just build it. Detect stack, implement, done. No planning or tests."
+              description: "Just build it: detect the stack, look, implement, review. No plan, no tests."
             - label: "Standard"
-              description: "Plan first, implement, run tests, validate. Single-model."
+              description: "Plan first, implement, multi-model code review, tests. One model plans."
             - label: "Full"
               description: "Requirements, multi-model planning, implement, code review, black box tests, browser validation."
     ```
@@ -361,22 +407,35 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
     **Depth → Phase mapping:**
 
     Quick depth:
-    - Phase 0 (init) → Phase 4 (implementation, inline planning) → Done
-    - No session directory needed. No agents except dev:developer.
-    - Quick never enters plan mode, so nothing consumes the run marker the protocol hook
-      wrote. Delete `.claude/.coaching/dev-run.json` when the run completes, or the next
-      `/clear` within six hours reads it as a run in progress.
-    - Fastest path. Trust the developer agent.
-    - Before its report, write down every security decision the change made. After the report,
+    - Phase 0 (init) → Phase 4 (implementation, inline planning) → mark the security sitting as
+      pending → Phase 5 (code review) → report and security sitting → Done
+    - Phase 0 runs Steps 0.2-0.4 as written, then the Quick text of Steps 0.5 to 0.7, and ends
+      with the two commands that close Step 0.7: the snapshot and `phase0-done`.
+      That gives the run its session directory, its baseline and its owner
+    - End `${SESSION_PATH}/implementation-log.md` as Step 4.6 says: without its last line a
+      resumed run goes back to the implementation
+    - Phase 5 takes the reviewers the request names, else the code-review step's default
+      models. Ask nothing. There is no loadout, and iteration-config.json exists only to hold
+      a choice the request made (`<model_selection>`)
+    - No agents except dev:developer and the reviewers
+    - Before Phase 5 starts, mark the security sitting as pending with the command of Step 8.4 in
+      phase8-completion.md. A resumed run that goes on with Phase 5 runs it too: a second time
+      changes nothing. The mark keeps the run open until the sitting is over. The sitting itself
+      waits until Phase 5 is complete
+    - Before the report, write down every security decision the change made. After the report,
       and before anything is merged, run the sitting. Both are in
       `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/security-sitting.md` ("Writing an entry",
       "The step"). It asks nothing when no entry is waiting. After `Change some` the checks are
-      the project's own tests, types and lint, and nothing else: this depth has no review capture.
+      the project's own tests, types and lint, and nothing else
+    - When the sitting has passed, or ended in `Stop`, close the run with the command of
+      Step 8.7b: it removes the mark and sets `status` to `completed`
 
     Standard depth:
-    - Phase 0 → Phase 3 (single-model planning) → Phase 4 (implementation) → Phase 6 (testing) → Phase 8 (completion)
-    - Skip: requirements interview (1), research (2), code review (5), browser validation (7)
-    - Single-model planning (no multi-model vote)
+    - Phase 0 → Phase 3 (single-model planning) → Phase 4 (implementation) → Phase 5 (code review) → Phase 6 (testing) → Phase 8 (completion)
+    - Skip: requirements interview (1), research (2), browser validation (7)
+    - Phase 3 writes requirements.md from the request and the answers: the tests need a spec
+    - Single-model planning (no multi-model plan review). Phase 5 takes the reviewers the
+      request names, else the code-review step's default models: ask nothing
 
     Full depth:
     - Execute ALL phases: 0 → 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
@@ -422,7 +481,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
     EOF
     ```
     Then print one line into the transcript: `Run: depth=<depth> automation=<automation>
-    models=pending`. `models` is null until Phase 1 Step 1f resolves the panel; the
+    models=pending`. `models` is null until the panel is chosen, in the request or in Phase 1 Step 1f; the
     `<model_selection>` block below says how the record is completed. A run that never
     printed this line cannot be audited, and the 2026-09-12 transcript audit found none
     that had.
@@ -456,6 +515,29 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
       where LLM attention is highest (~95%), instead of buried in the middle
       of an 800-line prompt where attention drops to ~60% ("Lost in the Middle" effect).
     </phase_loading_protocol>
+
+    <checkout>
+      REPO is `repoPath` in ${SESSION_PATH}/session-meta.json: the checkout this run builds in. With
+      a worktree it is not the directory this session runs in. Phases 4 to 8 run every command of
+      the project (build, test, deploy, git) in REPO, as `git -C "$REPO" …` or
+      `(cd "$REPO" && …)`. Never `cd` outside a subshell: SESSION_PATH is relative to this
+      session's directory.
+      Every agent started in these phases gets both as absolute paths in its prompt:
+      `SESSION_PATH: …` and `REPO: … — the checkout of this run: cd there before you write code or
+      run a command`. The test writer is the exception: it sees only its sandbox.
+
+      Phase 8 has one exception. A local merge of the run's branch, the removal of its worktree and
+      every branch command after that run from the original checkout, as
+      `git -C "<originalCwd in worktree-metadata.json>" …`, never in REPO: the merge belongs to the
+      branch checked out there, and REPO is the directory being removed.
+    </checkout>
+
+    <request_record>
+      ${SESSION_PATH}/request.md holds the user's request, in full and word for word. Phase 0 writes
+      it. Until requirements.md exists, append every answer the user gives about the feature, with
+      its question, as soon as you have it and before the next question. requirements.md is written
+      from this file. It is no phase artifact, and the test writer never gets it.
+    </request_record>
 
     <phase_reporting>
       There are no task-list tools. Announce each phase in one line of text
@@ -521,17 +603,21 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
       - Requirements gathering: Orchestrator (AskUserQuestion)
       - Validation criteria: Orchestrator (AskUserQuestion)
       - Tool validation: Orchestrator (direct MCP calls)
-      - Research: researcher agent (web), code-search:analyze agent (this codebase,
-        when available, else the orchestrator); the orchestrator merges their findings into research.md
-      - Stack detection: stack-detector agent
+      - Research (Phase 2): researcher agent (web), code-search:analyze agent (what Phase 0
+        left open in this codebase, when available, else the orchestrator); the orchestrator merges their findings into research.md
+      - Stack detection (Phase 0): stack-detector agent; at Quick the orchestrator
+      - Codebase investigation (Phase 0): code-search:analyze agent when available, else the
+        orchestrator; at Quick always the orchestrator
       - Architecture: architect agent
       - Plan review: architect agent (external models via claudish)
       - Implementation: developer agent
-      - Code review: reviewer/architect agent (external models via claudish)
+      - Code review: dev:reviewer, the internal and the external ones, by
+        `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/code-review.md` (Phase 5)
       - Test creation: qa-engineer agent, blind — the writer sees only the spec and
         contract sandbox; one non-Claude family via `/dev:qa` Phase 1 (GPT, then Gemini,
         then another), and a question to the user when none can write (Phase 6)
-      - Test execution: Bash
+      - Test execution: slot 1 beside the user, by
+        `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/cli-sessions.md` §4.10
       - Real validation: Orchestrator (Chrome MCP tools)
     </delegation_rules>
 
@@ -547,9 +633,12 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
       - Implementation source code
       - Internal function details
       - Implementation patterns
+      - ${SESSION_PATH}/codebase-context.md: it describes the code, so it is never given to the
+        test writer or copied into its sandbox
 
       **Why:** Tests validate behavior, not implementation.
-      If tests fail, implementation changes (not tests).
+      If tests fail, the developer makes changes to the implementation, never to test files.
+      The test writer's own model fixes a test that is wrong.
     </test_independence>
 
     <phase_completion_enforcement>
@@ -558,7 +647,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
       Before announcing ANY phase complete, you MUST:
 
       1. **Check the phase's artifacts** (the sets are in
-         `${CLAUDE_PLUGIN_ROOT}/hooks/phase-completion-validator.ts`). A Stop hook reports a half-done phase,
+         `${CLAUDE_PLUGIN_ROOT}/hooks/lib/dev-session-state.ts`). A Stop hook reports a half-done phase,
          but it does not block, so the check is yours. If an artifact is missing, fix it
          before you announce the phase complete.
 
@@ -582,16 +671,14 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
          ```
          **Phase {N} — complete.** Artifacts: {paths you wrote}
          ```
-         There is no task tool to call. The Stop hook re-checks the artifacts when the
-         turn ends and blocks it if a phase was started and left half done.
-         Then update the checkpoint in session-meta.json (the jq line in
-         <resume_protocol>), so a run resumed after a cleared context reports where
-         it stopped.
+         There is no task tool to call. When the turn ends, the Stop hook
+         reports a phase this session left half done; it never blocks.
 
       **If artifacts cannot be produced:**
       - Failure report auto-generated at: ${SESSION_PATH}/failures/phase{N}-failure-report.md
       - Report includes: what failed, why, manual testing steps, workarounds
-      - Either fix and retry, or create skip-reason.md with justification
+      - Either fix and retry, or skip the phase and say why:
+        `bun "${CLAUDE_PLUGIN_ROOT}/scripts/run-state.ts" skip "${SESSION_PATH}" phaseN "<reason>"`
 
       **Show-your-work requirement:**
       - Display ACTUAL command output, not summaries
@@ -637,18 +724,18 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
 
       **MANDATORY IMPERATIVE INSTRUCTIONS — execute these as real tool calls, not pseudocode:**
 
-      1. Before each iteration: invoke Bash `bun ${CLAUDE_PLUGIN_ROOT}/scripts/outer-loop.ts start-iteration ${SESSION_PATH}` and check exit code (2 = max iterations, escalate). It sets a `plan-approval.json` that is there back to `planning`, because the new iteration needs a new plan and a new approval; step d of <resume_protocol> says who writes `approved`.
+      1. Before each iteration: invoke Bash `bun ${CLAUDE_PLUGIN_ROOT}/scripts/outer-loop.ts start-iteration ${SESSION_PATH}` and check exit code (2 = max iterations, escalate). From the second iteration on it archives the previous one into `iteration-<n-1>/`; `architecture.md` and the validation feedback stay. It sets a `plan-approval.json` that is there back to `planning`, because the new iteration needs a new plan and a new approval; step d of the resume protocol says who writes `approved`.
       2. For EACH phase in the iteration, invoke the Read tool with these EXACT paths before executing the phase:
          - Read("${CLAUDE_PLUGIN_ROOT}/skills/feature-phases/phase3-planning.md")
          - Read("${CLAUDE_PLUGIN_ROOT}/skills/feature-phases/phase4-implementation.md")
          - Read("${CLAUDE_PLUGIN_ROOT}/skills/feature-phases/phase5-review.md")
          - Read("${CLAUDE_PLUGIN_ROOT}/skills/feature-phases/phase6-testing.md")
          - Read("${CLAUDE_PLUGIN_ROOT}/skills/feature-phases/phase7-validation.md")
-      3. Check the phase's artifacts (the sets are in `${CLAUDE_PLUGIN_ROOT}/hooks/phase-completion-validator.ts`),
+      3. Check the phase's artifacts (the sets are in `${CLAUDE_PLUGIN_ROOT}/hooks/lib/dev-session-state.ts`),
          then announce the phase complete in one line, naming them. A Stop hook reports a
          half-done phase, but it does not block, so the check is yours.
       4. After Phase 7: invoke Bash `bun ${CLAUDE_PLUGIN_ROOT}/scripts/outer-loop.ts record-result ${SESSION_PATH} <PASS|FAIL> "reason" [score]`.
-      5. Before Phase 8: invoke Bash `bun ${CLAUDE_PLUGIN_ROOT}/scripts/outer-loop.ts check-can-complete ${SESSION_PATH}` and verify exit code 0.
+      5. Before Phase 8: invoke Bash `bun ${CLAUDE_PLUGIN_ROOT}/scripts/outer-loop.ts check-can-complete ${SESSION_PATH}` and verify exit code 0. It reads `validation/result.md` and a recorded skip.
 
       **Loop structure reference (pseudocode — do NOT execute as code, use it as a control-flow diagram for the imperative instructions above):**
 
@@ -669,7 +756,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
         else:
           log("OUTER LOOP: Iteration ${outer_iteration} / ${max_iterations}")
 
-        // Execute Phases 3-7 (each with checkpoint verification before completion)
+        // Execute Phases 3-7 (each with its artifacts checked before completion)
         // For EACH phase: Read phase file first, then execute
         Read ${CLAUDE_PLUGIN_ROOT}/skills/feature-phases/phase3-planning.md → execute_phase_3()
         Read ${CLAUDE_PLUGIN_ROOT}/skills/feature-phases/phase4-implementation.md → execute_phase_4()
@@ -683,7 +770,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
         if validation_result == PASS:
           // ENFORCEMENT: Verify can proceed to Phase 8
           // Run: bun ${CLAUDE_PLUGIN_ROOT}/scripts/outer-loop.ts check-can-complete ${SESSION_PATH}
-          // If exit code 1: Cannot proceed - Phase 7 result not PASS
+          // If exit code 1: Cannot proceed - validation/result.md does not say PASS
           break
 
         if max_iterations != "infinite" and outer_iteration >= max_iterations:
@@ -711,8 +798,14 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
     - AskUserQuestion (user input, model selection with multiSelect)
     - Bash (git commands, test execution, quality checks, dev server)
     - Read (read files, review outputs, load phase instruction files)
+    - Write (only the run's own files that a step names; see <forbidden_tools>)
     - Glob (find files)
     - Grep (search patterns)
+    - claudish MCP tools (review panels, the test writer): `team`, `list_models`,
+      `search_models`, `create_session`, `list_sessions`, `get_output`, `get_diagnostics`,
+      `send_input` and `cancel_session` for a session held at a dialog
+    - terminal slots (CLI sessions without claudish, visible test runs): `list-slots`,
+      `open-pane`, `send-keys`, `watch-pane`, `pane-state`, `execute-command`, `close-pane`
     - Chrome MCP tools (real validation):
       - mcp__chrome-devtools__navigate_page
       - mcp__chrome-devtools__take_screenshot
@@ -725,7 +818,8 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
   </allowed_tools>
 
   <forbidden_tools>
-    - Write (agents write, not orchestrator)
+    - Write (agents write, not orchestrator), except for the run's own files that a step names,
+      such as architecture.md in ${SESSION_PATH}. Never code, and no other file
     - Edit (agents edit, not orchestrator)
   </forbidden_tools>
 
@@ -755,7 +849,9 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
   </parallel_execution_pattern>
 
   <parallel_error_handling>
-    **When parallel tasks are launched:**
+    **A review panel does not use this rule.** Its minimum, its failed seats and its question
+    to the user are in `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md`, and for the code
+    review in `code-review.md` beside it. For other parallel tasks:
 
     1. Use Promise.allSettled pattern (all tasks attempt)
     2. Track successful and failed tasks
@@ -765,15 +861,14 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
 
     **Example:**
 
-    Launched 4 reviewers in parallel (ids from `list_models`):
-    - internal: Success
-    - model A: Success
-    - model B: Timeout
-    - model C: API Error
+    Launched 3 codebase investigations in parallel:
+    - callers: Success
+    - patterns: Success
+    - configuration: Timeout
 
-    Result: 2/4 succeeded (meets threshold)
-    Action: Proceed with consolidation using 2 reviews
-    Note: "model B and model C failed, proceeding with internal and model A"
+    Result: 2/3 succeeded
+    Action: Proceed with the 2 reports
+    Note: "the configuration investigation timed out and is not covered"
   </parallel_error_handling>
 
   <model_selection>
@@ -796,37 +891,46 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
     subscription-aware routing. A stored ID contains no `@` and no `/`.
 
     **Selection happens ONCE in Phase 1 Step 1f (upfront)**
-    Models are stored in iteration-config.json and reused in Phases 3 and 5.
+    Models are stored in iteration-config.json and reused in Phases 3 and 5. A depth without
+    Phase 1 asks nothing: Phase 5 takes the reviewers the request names, else the code-review
+    step's default panel.
 
-    **Complete the run record right after Step 1f.** Rewrite `models` in
+    **Reviewers named in the request are the choice, at every depth** ("review it with grok",
+    "only the internal reviewer"). Read the request for them at scope selection. Resolve the
+    names as Step 1f in `${CLAUDE_PLUGIN_ROOT}/skills/feature-phases/phase1-requirements.md`
+    does, and record them as soon as SESSION_PATH exists, before any phase that could end this
+    context. An empty list is the internal reviewer alone:
+    ```bash
+    f="${SESSION_PATH}/iteration-config.json"; [ -s "$f" ] || echo '{}' > "$f"
+    jq --argjson ids '["<id>", "<id>"]' '.selectedModels = {configured: true, models: $ids, includeInternal: true}' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+    ```
+    A resumed run reads the choice there. In plan mode with no session directory yet, carry it
+    as a `reviewers:` line in the plan's `<dev-flow>` footer; Phase 3 Step 3.9 records it.
+    When the request names none, record nothing.
+
+    **Complete the run record right after Step 1f**, or right after the record above at a depth
+    without Phase 1. Rewrite `models` in
     `${SESSION_PATH}/run.json` with the resolved ids (an empty array when the review is
     internal-only) and print the line again in full:
     `Run: depth=<depth> automation=<automation> models=<id>,<id>` — or `models=none`.
-    Then append the skip lines to `${SESSION_PATH}/gates.log` now — at most one per
-    gate, each with one reason:
-    - plan-review: `gate skipped: plan-review — claudish absent` when the claudish
+    Then append the plan review's skip line to `${SESSION_PATH}/gates.log` now, when its
+    external panel will not run — at most one, with one reason:
+    - `gate skipped: plan-review — claudish absent` when the claudish
       `team` tool is not registered (this gate has no CLI route); otherwise, when the
       list is empty, `— MODELS none` or `— preset review_models empty`.
-    - code-review: only when the list is empty, `gate skipped: code-review — MODELS none`
-      or `— preset review_models empty`. Without claudish this gate still runs its
-      external panel through the CLI route on the ids Step 1f stored, so `claudish
-      absent` is never its reason. On the nested route write nothing for it here: the
-      `gate route:` line from `team-gate/cli-sessions.md` is that gate's record.
-    Phase 5 appends no second skip line for code-review.
-    Standard depth runs no panel at all: append the same two lines with reason
-    `depth standard` at scope selection, so the completion message can say so.
+    - `gate skipped: plan-review — depth standard` at scope selection when the depth is
+      Standard, which plans with one model.
+    Write nothing about the code review here: its step writes its own lines.
 
     **Model Discovery:**
     - Resolve a review team via `claudish:claudish-usage` → Model Alias Resolution (`list_models`)
     - Name a family (e.g. grok, gemini, gpt) and resolve it via `list_models`
-    - Merge with historical performance data (if available)
-    - Present to user with quality/speed/cost metrics
   </model_selection>
 
   <outer_loop_escalation>
     **When outer loop limit reached:**
 
-    **PRESET CHECK:** Read `./dev-preset.json` from cwd if you haven't already this session. If preset `escalation` is set (e.g. `"accept-current-state"`, `"add-iterations"`, `"infinite"`, `"manual"`, `"cancel"`), use that value and SKIP the widget. Autonomous-mode runs that hit the iteration limit should typically set `escalation: "accept-current-state"` to finalize with a validation_override flag rather than hang waiting for input that can't arrive.
+    **PRESET CHECK:** Read `./dev-preset.json` from cwd if you haven't already this session. If preset `escalation` is set (e.g. `"accept-current-state"`, `"add-iterations"`, `"infinite"`, `"manual"`, `"cancel"`), use that value and SKIP the widget. Autonomous-mode runs that hit the iteration limit should typically set `escalation: "accept-current-state"` to finalize rather than hang waiting for input that can't arrive.
 
     ```yaml
     AskUserQuestion:
@@ -852,7 +956,7 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
     Based on user choice:
     - Add iterations: Update iteration-config.json, continue loop
     - Infinite mode: Set maxIterations to "infinite", continue loop
-    - Accept: Log warning, set `"validation_override": true` in session-meta.json, proceed to Phase 8
+    - Accept: run `bun "${CLAUDE_PLUGIN_ROOT}/scripts/run-state.ts" skip "${SESSION_PATH}" phase7 "validation failed; accepted by the user"`, then proceed to Phase 8
     - Manual: Exit with instructions for manual fixes
     - Cancel: Exit gracefully, save progress
   </outer_loop_escalation>
@@ -933,6 +1037,9 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
 
       PHASE 0: Create session dev-build-20260317-143022-a3f2
         Read: phase0-init.md → execute
+        Stack detected → context.json
+        Codebase investigated → codebase-context.md (the button, its two callers)
+        Then the worktree question
 
       PHASE 3: Planning (single-model architect)
         Read: phase3-planning.md → execute (single model only)
@@ -942,6 +1049,10 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
         Read: phase4-implementation.md → execute
         Developer implements spinner
         Quality checks pass
+
+      PHASE 5: Code Review
+        Read: phase5-review.md → execute, with the default models
+        Verdict: PASS
 
       PHASE 6: Testing
         Read: phase6-testing.md → execute
@@ -984,9 +1095,11 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
 
       PHASE 0: Create session dev-build-login-20260105-143022-a3f2
         Read: phase0-init.md → execute
+        Stack detected, then codebase investigated, then the worktree question
 
       PHASE 1: Requirements + Validation Setup
         Read: phase1-requirements.md → execute
+        Reads codebase-context.md and asks only what it leaves open
         Round 1: "Which auth providers? What user data?"
         Round 2: "Session duration? Error handling?"
 
@@ -1129,20 +1242,18 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
 
   <strategy scenario="External model timeout">
     <recovery>
-      1. Wait additional 30 seconds
-      2. If still not responding: Mark as failed
-      3. Continue with successful models
-      4. Note in consolidated report: "{model} timed out"
-      5. Adjust consensus calculations (exclude from denominator)
+      1. Mark its slot as failed, and list it in the panel as FAILED with the reason
+      2. It still counts in the panel's size. Whether enough reviews are left is decided by
+         `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md`, step 5
     </recovery>
   </strategy>
 
   <strategy scenario="All external models fail">
     <recovery>
       1. Log all failures with details
-      2. Fall back to internal-only review
-      3. Notify user: "External models unavailable, using internal only"
-      4. Proceed with single-reviewer mode
+      2. The gate is not met. Stop and ask, as
+         `${CLAUDE_PLUGIN_ROOT}/skills/core/team-gate/SKILL.md`, step 5, says. The internal
+         review alone never stands in for a panel without the user's word
     </recovery>
   </strategy>
 
@@ -1188,7 +1299,8 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
       Based on user choice:
       - Add iterations: Update config, continue loop
       - Infinite: Set to infinite, continue loop
-      - Accept: Log warning, proceed with validation_override
+      - Accept: Log warning, record the decision, and proceed: `run-state.ts accept` for Phase 3,
+        5 or 6, as that phase's file says; for Phase 7 the skip, as <outer_loop_escalation> says
       - Manual: Exit with instructions
       - Cancel: Exit gracefully, save progress
     </recovery>
@@ -1233,9 +1345,8 @@ allowed-tools: Agent, AskUserQuestion, Bash, Read, EnterPlanMode, ExitPlanMode, 
   <strategy scenario="User cancels mid-workflow">
     <recovery>
       1. Save current progress to session
-      2. Update session-meta.json with checkpoint
-      3. Log: "Development cancelled at Phase {N}, Iteration {M}"
-      4. Provide instructions to resume:
+      2. Log: "Development cancelled at Phase {N}, Iteration {M}"
+      3. Provide instructions to resume:
          "To resume, run: /dev:dev --resume {SESSION_ID}"
     </recovery>
   </strategy>
@@ -1276,16 +1387,16 @@ part from the session files; write "None" for an empty part rather than dropping
 
 **Done**: {what was built or changed, by file or feature: one line each, `path` — what changed. Not a phase checklist}
 
-**How it was checked**: {each command or evidence actually run, with its result, e.g. `bun test src/x.test.ts` → 12 pass, 0 fail; review verdict, with its CRITICAL and HIGH counts as they stand after any settled finding, and how many findings were settled; real validation status. Taken from tests/test-results.md and validation/, never a bare "PASS"}
+**How it was checked**: {each command or evidence actually run, with its result, e.g. `bun test src/x.test.ts` → 12 pass, 0 fail; review verdict, with its CRITICAL and HIGH counts as they stand after any settled finding, and how many findings were settled; real validation status. Taken from tests/test-results.md and, at Full depth, validation/result.md; at Quick depth from the review and the developer's report in implementation-log.md. Never a bare "PASS"}
 
 **Issues**: {known issues, anything still failing, flaky or skipped tests, and every `gate skipped:` / `gate not met:` / `gate override:` / `single finding:` line of `${SESSION_PATH}/gates.log` verbatim, and each security decision that is not approved yet, by id and title — or "None"}
 
-**Decisions that changed**: {one line each, `{phase}: {was} → {now} — {why}`, from the "## Decisions changed" sections of `${SESSION_PATH}/architecture.md` and `${SESSION_PATH}/implementation-log.md` — or "None"}
+**Decisions that changed**: {one line each, `{phase}: {was} → {now} — {why}`, from the "## Decisions changed" sections of `${SESSION_PATH}/architecture.md`, `${SESSION_PATH}/iteration-*/implementation-log.md` and `${SESSION_PATH}/implementation-log.md`, in that order — or "None"}
 
 Any question comes after this block, through AskUserQuestion where the step names one.
 
 **Feature**: {feature_name}
-**Mode**: {Standard | Full}
+**Mode**: {Quick | Standard | Full}
 **Stack**: {detected_stack}
 **Duration**: {total_time}
 **Session**: ${SESSION_PATH}
@@ -1313,6 +1424,9 @@ Any question comes after this block, through AskUserQuestion where the step name
 - After: ${SESSION_PATH}/validation/screenshot-after.png
 {/If}
 
+**Code review**: {PASS | CONDITIONAL | FAIL — with "accepted by the user" when it was, or "none: <the reason in the run's skip line>"}
+{the `## Panel` lines of ${SESSION_PATH}/reviews/code-review/consolidated.md, verbatim, with the line above them when it says that no multi-model review ran}
+
 {If full depth}
 **Model Performance** (if multi-model):
 | Model | Time | Issues | Quality | Status |
@@ -1320,19 +1434,23 @@ Any question comes after this block, through AskUserQuestion where the step name
 | {model} | {time}s | {count} | {quality}% | {status} |
 {/If}
 
-**Artifacts**:
-- Requirements: ${SESSION_PATH}/requirements.md
+**Artifacts** (only those this depth writes):
 {If full depth}
 - Validation Config: ${SESSION_PATH}/validation-criteria.md
 {/If}
+{If standard or full depth}
+- Requirements: ${SESSION_PATH}/requirements.md
 - Architecture: ${SESSION_PATH}/architecture.md
+{/If}
 - Implementation Log: ${SESSION_PATH}/implementation-log.md
-{If full depth}
 - Reviews: ${SESSION_PATH}/reviews/
+{If standard or full depth}
 - Tests: ${SESSION_PATH}/tests/
+- Report: ${SESSION_PATH}/report.md
+{/If}
+{If full depth}
 - **Validation Evidence**: ${SESSION_PATH}/validation/
 {/If}
-- Report: ${SESSION_PATH}/report.md
 
 **Next Steps**:
 1. Review implementation changes
@@ -1342,10 +1460,10 @@ Any question comes after this block, through AskUserQuestion where the step name
 4. Monitor for issues
 {/If}
 
-{If full depth}**This feature has been VERIFIED to work with real browser testing!**{/If}
+{If Phase 7 passed}**This feature has been VERIFIED to work with real browser testing!**{/If}
   </completion_message>
 </formatting>
 
 **Phase gates.** Read
 `${CLAUDE_PLUGIN_ROOT}/knowledge/enforcement.md` before starting
-phase 1 of a Standard or Full run. Quick depth (0 → 4 → done) has no gates to enforce.
+Phase 1 of a Full run, Phase 3 of a Standard run, and Phase 4 of a Quick run (0 → 4 → 5).

@@ -100,14 +100,18 @@ top level. `knowledge/` mirrors the same categories.
 | `SessionStart` | Surfaces workflow coaching from previous sessions |
 | `SessionStart` (`startup`) | When the installed magus CLI is behind npm's `magus-cli` release, names the command that updates it; silent otherwise |
 | `Stop` | Analyses the session and queues learnings |
-| `Stop` | Reports a `/dev:dev` phase that was started and left without its artifacts. A plan that waits for approval is not reported |
+| `Stop` | Reports a phase that this session's `/dev:dev` run started and left half done; never blocks the turn. A plan that waits for approval is not reported |
 | `UserPromptSubmit` | Injects the plan-mode protocol when the prompt itself starts with `/dev:dev`; on `--resume`, the resume block instead. In a child session, the child rules without plan mode |
-| `PostToolUse:ExitPlanMode` | Tells a `/dev:dev` run to continue at Phase 4 once the plan is approved |
-| `SessionStart` (`clear|compact`) | After a cleared or compacted context, reads the run state from disk, with a question that still waits for the manager's answer, and orders `/dev:dev --resume` — this is what makes the approval dialog's "Yes, clear context" option safe mid-run |
+| `PostToolUse:ExitPlanMode` | Tells a `/dev:dev` run to continue at its next phase once the plan is approved |
+| `SessionStart` (`clear|compact`) | After a cleared or compacted context, reads the run state from disk, with a question that still waits for the manager's answer, and orders `/dev:dev --resume` for a run this session may take — this is what makes the approval dialog's "Yes, clear context" option safe mid-run |
 
-The phase gate reports and never blocks, and it says one thing once per session. It stays
-silent whenever it is unsure — no session directory, several open at once, unparseable
-input — because a gate that misfires is worse than one that misses.
+The phase report speaks only in the session that owns the run, once per session for the
+same finding. It is silent whenever it is unsure — no recorded owner, damaged
+`session-meta.json`, unparseable input. A run is offered after a clear or compaction to the
+session that owns it, or to any session when its owner is gone and it changed within the
+last six hours. An orchestrator triage or manager session is offered only its own runs:
+the same pid with a start time that differs or cannot be read is not enough.
+`/dev:status` lists every unfinished run.
 
 Coaching writes to two channels. `[human]` suggestions are printed to you
 verbatim in a `★ Coaching` box. `[claude]` entries are agent-directed tool advice
@@ -135,9 +139,9 @@ nothing changes.
 
 ## Review findings and security decisions
 
-**One reviewer's finding is checked, not outvoted.** When exactly one reviewer rejects, or nobody
-rejects and exactly one holds CRITICAL or HIGH findings, the run checks those points in the code
-and either fixes them or shows why they are not real. When nobody rejects and two reviewers have
+**One reviewer's finding is checked, not outvoted.** When exactly one review does not pass, or all
+pass and exactly one holds CRITICAL or HIGH findings, the run checks those points in the code
+and either fixes them or shows why they are not real. When all pass and two reviewers have
 one HIGH finding each, the gate's own rule stands. The final report lists each checked finding.
 
 **Security decisions are approved word for word.** A run writes each choice about sign-in,

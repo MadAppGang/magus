@@ -16,7 +16,7 @@ afterEach(() => {
 function startWindow() {
   const dir = mkdtempSync(join(tmpdir(), "qa-mux-"));
   const socket = join(dir, "sock");
-  const env = { ...process.env };
+  const env: Record<string, string | undefined> = { ...process.env, HOME: dir, XDG_CONFIG_HOME: dir };
   delete env.TMUX;
   delete env.TMUX_PANE;
   delete env.ENV;
@@ -157,6 +157,18 @@ describe("tmux family()", () => {
     });
   }, testTimeout);
 });
+
+for (const relation of ["manager", "another pane", "unmarked"] as const) {
+  test("[REQ-28] a session pane is a tmux slot only when marked for the manager: " + relation, () => {
+    const window = startWindow();
+    const pane = window.split();
+    if (relation !== "unmarked") {
+      const owner = relation === "manager" ? window.main : window.split();
+      window.run("set-option", "-p", "-t", pane, "@claudish_owner", owner);
+    }
+    expect(window.family().slots).toEqual(new Set(relation === "manager" ? [pane] : []));
+  }, testTimeout);
+}
 
 test("[REQ-1157] tmux family omits an ignored board without hiding ordinary panes or slots", () => {
   const main = "%41", board = "%42", slot = "%43", ordinary = "%44";

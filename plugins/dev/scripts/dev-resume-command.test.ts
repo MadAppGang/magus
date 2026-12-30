@@ -14,6 +14,21 @@ function step(letter: string, next: string): string {
 const materialise = step("c", "d");
 const derive = step("d", "e");
 
+
+test("REQ-806: resume announces the selected session and phase as soon as show supplies them", () => {
+  const steps = resume.split(/^[ \t]*(?:\*\*)?[a-z]\.[ \t]+/mi);
+  const message = "Resuming /dev:dev session {id} at {phase}.";
+  const stepWithMessage = steps.find(part => part.replace(/[\x60*]/g, "").replace(/\s+/g, " ").includes(message)) ?? "";
+  const text = stepWithMessage.replace(/[\x60*]/g, "").replace(/\s+/g, " ");
+  expect(text).toContain(message);
+  const beforeMessage = text.slice(0, text.indexOf(message));
+  const show = /\brun-state\.ts["']?\s+show\b/.exec(beforeMessage);
+  expect(show).not.toBeNull();
+  const instruction = beforeMessage.slice(show!.index + show![0].length);
+  expect(instruction).toMatch(/\b(?:say|tell|send|announce|print|show|write|output|message)\b[^.?!]*$/i);
+  expect(instruction).not.toMatch(/\b(?:then run|then execute|wait for|ask the user)\b/i);
+});
+
 describe("dev resume command contract", () => {
   test("[REQ-1527] step c writes the approved plan first, preserves the current design, and limits the state write", () => {
     expect(materialise).toMatch(/\bfirst\b.{0,60}\bbefore any other (?:step|action)\b/i);
@@ -61,18 +76,19 @@ describe("dev resume command contract", () => {
     expect(approved).toMatch(/Step 3\.9,?\s+or in step c,?\s+at Standard\b/i);
   });
 
-  test("[REQ-1537] step d restarts the plan for an unproven later iteration unless acceptance was recorded", () => {
-    const later = derive.match(/\bA later iteration\.[\s\S]*?(?=\bFour records\b)/i)?.[0] ?? "";
-    expect(later).toMatch(/outerLoop\.currentIteration\s+(?:2 or more|at least 2|>=\s*2)\b/i);
-    expect(later).toMatch(/outerLoop\.phase7Results\s+(?:has no|lacks a)\s+PASS\s+for (?:that|the current) iteration/i);
-    expect(later).toMatch(/validation_override\s+(?:is not|!==)\s*true\b/i);
-    expect(later).toMatch(/\b(?:would end at|would reach) Phase 8\b[^.]*\b(?:goes to|returns to|resumes at) Phase 3\b/i);
-
+  test("[REQ-1537] retry archives the prior iteration and acceptance skips Phase 7 with a quoted positional reason", () => {
     const escalation = command.match(/<outer_loop_escalation>([\s\S]*?)<\/outer_loop_escalation>/)?.[1] ?? "";
-    const accept = escalation.match(/^\s*-\s*Accept:\s*(.+)$/mi)?.[1] ?? "";
-    expect(accept.replace(/\x60/g, "")).toMatch(
-      /\b(?:set|write|record)\b[^\n]*"validation_override"\s*:\s*true\s+in\s+session-meta\.json[^\n]*\b(?:proceed|continue|go) to Phase 8\b/i,
+    const accept = escalation.match(/^\s*-\s*Accept:\s*([\s\S]*?)(?=^\s*-\s|(?![\s\S]))/mi)?.[1] ?? "";
+    const instruction = accept.replace(/\x60/g, "").replace(/\s+/g, " ");
+    expect(instruction).toMatch(
+      /\brun-state\.ts"?\s+skip\s+(?:"[^"]+"|'[^']+'|[^"'\s]+)\s+phase7\s+(?:"\s*[^"\s][^"]*"|'\s*[^'\s][^']*')(?=$|[\s.,;:)\]])/,
     );
+    expect(instruction).not.toMatch(/--reason\b/);
+    const loop = derive + " " + escalation.replace(/\s+/g, " ");
+    expect(loop).toMatch(/\bstart-iteration\b/);
+    expect(loop).toMatch(/\barchiv\w*\b.{0,100}\b(?:iteration|files|artifacts)\b|\b(?:iteration|files|artifacts)\b.{0,100}\barchiv\w*\b/i);
+    expect(loop).not.toMatch(/\b(?:validation_override|checkpoint\.nextPhase)\b/);
+    expect(derive).not.toMatch(/\b(?:no|without|lacks?)\s+(?:a\s+)?PASS\b[^.]*\bPhase 3\b/i);
   });
 
   test("[REQ-1538] step d resumes unsettled findings, unaccepted FAILs, and unfinished answers", () => {

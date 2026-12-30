@@ -255,9 +255,11 @@ Original CWD: /path/to/project
 Worktree CWD: /path/to/project/.worktrees/feature-auth-system
 ```
 
-**Write metadata to session** (for cleanup phase):
+**Write metadata to session** (for cleanup phase). `SESSION_PATH` and `WORKTREE_PATH` are
+relative to the original checkout, so go back there first and stay there:
 
 ```bash
+cd "$ORIGINAL_CWD"
 cat > "${SESSION_PATH}/worktree-metadata.json" <<EOF
 {
   "worktreePath": "$WORKTREE_PATH",
@@ -306,38 +308,31 @@ if [ ! -f "${SESSION_PATH}/worktree-metadata.json" ]; then
 fi
 
 # Read metadata
-WORKTREE_PATH=$(jq -r .worktreePath "${SESSION_PATH}/worktree-metadata.json")
+WORKTREE_PATH=$(jq -r .absolutePath "${SESSION_PATH}/worktree-metadata.json")
 ORIGINAL_CWD=$(jq -r .originalCwd "${SESSION_PATH}/worktree-metadata.json")
 BRANCH=$(jq -r .branchName "${SESSION_PATH}/worktree-metadata.json")
 
-# 2. Return to original CWD if currently in worktree
-CURRENT_CWD=$(pwd)
-if [[ "$CURRENT_CWD" == *"$WORKTREE_PATH"* ]]; then
-  cd "$ORIGINAL_CWD"
-fi
+# 2. Leave the worktree. No command can run in it once it is removed.
+cd "$ORIGINAL_CWD"
 
 # 3. Check for uncommitted changes
-cd "$WORKTREE_PATH"
-if [ -n "$(git status --porcelain)" ]; then
+if [ -n "$(git -C "$WORKTREE_PATH" status --porcelain)" ]; then
   # Use AskUserQuestion to resolve
   echo "WARNING: Uncommitted changes detected in worktree"
   # Options: commit now, stash, discard, abort cleanup
   # DO NOT proceed until resolved
 fi
 
-# 4. Return to original CWD
-cd "$ORIGINAL_CWD"
+# 4. Only for "Merge locally": merge into the branch checked out in the original checkout
+git -C "$ORIGINAL_CWD" merge "$BRANCH"
 
 # 5. Remove worktree (NEVER use rm -rf)
-git worktree remove "$WORKTREE_PATH"
+git -C "$ORIGINAL_CWD" worktree remove "$WORKTREE_PATH"
 
-# 6. Optionally delete branch (only if merged or user confirms)
-if git branch --merged | grep -q "$BRANCH"; then
-  git branch -d "$BRANCH"  # Safe delete (only if merged)
-else
-  # Ask user: keep branch or force delete?
-  # git branch -D "$BRANCH"  # Force delete (only with confirmation)
-fi
+# 6. Optionally delete branch. -d refuses a branch that is not merged
+git -C "$ORIGINAL_CWD" branch -d "$BRANCH"
+# Refused → ask user: keep branch or force delete?
+# git -C "$ORIGINAL_CWD" branch -D "$BRANCH"  # Force delete (only with confirmation)
 
 # 7. Update metadata status
 jq '.status = "removed" | .removedAt = "'$(date -u +%Y-%m-%dT%H:%M:%SZ)'"' \
@@ -350,7 +345,7 @@ mv "${SESSION_PATH}/worktree-metadata.json.tmp" "${SESSION_PATH}/worktree-metada
 
 | Error | Detection | Recovery |
 |-------|-----------|----------|
-| Currently in worktree | CWD matches worktree path | Auto-return to original CWD |
+| Currently in worktree | CWD matches worktree path | Step 2 returns to the original CWD |
 | Uncommitted changes | `git status --porcelain` not empty | Ask user: commit/stash/discard |
 | Worktree in use | `git worktree remove` fails | Ask: force removal with `--force`? |
 | Branch not merged | `git branch -d` fails | Ask: keep branch or force delete? |
@@ -397,7 +392,7 @@ mv "${SESSION_PATH}/worktree-metadata.json.tmp" "${SESSION_PATH}/worktree-metada
 
 **Phase 0** (after session init):
 - Add AskUserQuestion: "Create isolated worktree?"
-- If yes: Run Phases 1-5, pass WORKTREE_PATH to all agents
+- If yes: Run Phases 1-5. The worktree becomes the run's REPO, which every agent gets
 - If no: Continue as normal
 
 **Phase 8** (completion):
@@ -405,16 +400,7 @@ mv "${SESSION_PATH}/worktree-metadata.json.tmp" "${SESSION_PATH}/worktree-metada
 - Then, if worktree created: Ask cleanup options (PR, merge, keep, discard)
 - Execute Phase 6 with chosen option
 
-### `/dev:dev` Integration (quick depth)
-
-**Phase 1** (lightweight version):
-- Add AskUserQuestion: "Use isolated worktree?"
-- If yes: Run Phases 1-5 with defaults (no directory selection)
-- Use `.worktrees/` automatically, skip multi-stack detection
-
-**Phase 6** (finalization):
-- If worktree created: Ask "Merge and clean up?"
-- Execute Phase 6 with merge or keep option
+Quick depth asks nothing and works in the current directory.
 
 ### Subagent Context Template
 

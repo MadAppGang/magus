@@ -3,7 +3,7 @@
  * The two answers a gate needs about a finding that only one reviewer raised.
  *
  *   single --approve N --reject N --abstain N --severe-from N [--unanimous]
- *       prints {"single":true|false}
+ *       prints {"single":true|false}; always false with fewer than two complete reviews
  *   settle --file F --gate plan|code --critical N --high N --lines L
  *       adds the lines of the file L to F under "### Settled after review", replaces F's
  *       last VERDICT line, and prints {"verdict":"PASS|CONDITIONAL|FAIL","file":F}.

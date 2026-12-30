@@ -7,7 +7,7 @@
  * ("Where you are / What's stale / Next command") because a reader who stops after the
  * first line must still have the answer.
  */
-import type { Bundle, VerificationEvent } from "./types.ts";
+import type { Bundle, OpenRun, VerificationEvent } from "./types.ts";
 
 /** One line, at most n chars: newlines inside a quoted prompt would break the bullet. */
 const short = (s: string, n: number): string => {
@@ -19,6 +19,11 @@ const when = (iso: string | undefined): string => (iso ? iso.replace("T", " ").r
 function verifyLine(v: VerificationEvent): string {
   const mark = v.ok === true ? "ok" : v.ok === false ? "FAILED" : "no result";
   return `- ${when(v.at)} ${v.kind}: \`${short(v.command, 90)}\` → ${mark}${v.detail ? ` (${v.detail})` : ""}`;
+}
+
+function openRunLine(run: OpenRun): string {
+  const free = !["this session", "another running session", "unreadable session-meta.json"].includes(run.owner);
+  return `- ${run.id} · next ${run.next} · last change ${run.lastChange} · ${run.owner}${free ? ` → /dev:dev --resume ${run.id}` : ""}`;
 }
 
 export function whereYouAre(b: Bundle): string {
@@ -145,6 +150,11 @@ export function renderHead(b: Bundle, opts: RenderOptions): string {
     L.push("", "### Not done");
     for (const x of open.slice(0, 10)) L.push(`- [${x.status}] ${short(x.subject, 120)}${x.blockedBy.length ? ` (blocked by ${x.blockedBy.join(", ")})` : ""}`);
     for (const r of b.git.trailers.remaining.slice(-5)) L.push(`- (commit trailer) ${short(r, 160)}`);
+  }
+
+  // Not after a compaction: a run of another session would read as this session's work.
+  if (b.openRuns?.length && !reinjected) {
+    L.push("", "### Unfinished /dev:dev runs", ...b.openRuns.map(openRunLine));
   }
 
   const blocked: string[] = [];

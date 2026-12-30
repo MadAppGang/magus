@@ -23,6 +23,12 @@ Say, in one line: **Phase 1 — starting.**
 
 ### Step 1a: Functional Requirements
 
+Read `${SESSION_PATH}/codebase-context.md` first. In plan mode read `## Codebase context` in
+the plan file instead. Its sections are `## Relevant files`, `## Patterns to reuse`,
+`## Callers affected`, `## Test and dev commands` and `## Questions the code cannot answer`.
+Ask only what it leaves open: its last section, and choices that are the user's. Name the
+files your question comes from.
+
 Analyze for gaps and ambiguities:
 - Functional requirements (what it must do)
 - Non-functional requirements (performance, scale, security)
@@ -61,7 +67,9 @@ AskUserQuestion:
           description: "No real validation, just isolated tests"
 ```
 
-If user selects browser test or screenshot:
+If user selects browser test or screenshot, take the dev servers and URLs to offer from
+`## Test and dev commands` in the codebase report: one option for each command or URL it
+names. If it names none, ask that question as text, without options.
 
 **PRESET CHECK:** For each of the three questions below, if the corresponding preset key is set (`test_url`, `dev_server`, `expected_result`), use that value and SKIP that question from the widget. If all three are preset, skip the widget entirely.
 
@@ -71,19 +79,15 @@ AskUserQuestion:
     - question: "What URL should I test?"
       header: "Test URL"
       options:
-        - label: "http://localhost:3000"
-          description: "Default dev server"
-        - label: "http://localhost:5173"
-          description: "Vite dev server"
+        - label: "{URL the report names}"
+          description: "{the command that serves it, with its file:line}"
         - label: "Other"
           description: "Custom URL"
     - question: "What command starts the dev server?"
       header: "Dev Server"
       options:
-        - label: "bun run dev"
-          description: "Bun development server"
-        - label: "npm run dev"
-          description: "npm development server"
+        - label: "{dev command the report names}"
+          description: "{what it starts, with its file:line}"
         - label: "Other"
           description: "Custom command"
     - question: "What's the expected behavior after the main action?"
@@ -226,7 +230,8 @@ Write validation config to ${SESSION_PATH}/validation-criteria.md:
 5. Verify redirect to /dashboard
 ```
 
-Write iteration config to ${SESSION_PATH}/iteration-config.json:
+Write iteration config to ${SESSION_PATH}/iteration-config.json. When the file exists, it holds
+the reviewers the request named: keep its `selectedModels` as it is.
 ```json
 {
   "outerLoop": {
@@ -253,6 +258,8 @@ Write iteration config to ${SESSION_PATH}/iteration-config.json:
 
 **PRESET CHECK:** If preset `review_models` is set (array of alias strings, e.g. `["internal","<family A>","<family B>"]`), use that list and SKIP the free-form prompt below. Resolve each alias exactly as documented in the parse step.
 
+**REQUEST CHECK:** If the user's request names the reviewers, those names are the answer to the question below: do not ask it, and go to the parse step with them. When `iteration-config.json` already held a `selectedModels` with `configured: true`, that is this choice, resolved and recorded: keep it, and skip the rest of this step.
+
 If the claudish MCP tools are available (`list_models` answers):
 
 **Read available aliases** from `list_models` (claudish MCP):
@@ -275,7 +282,9 @@ Type a comma-separated list of the aliases above, or "internal" for no external 
 **Parse the response** using `claudish:claudish-usage` skill's "Model Alias Resolution" procedure:
 1. Split on comma, trim whitespace
 2. For each name: resolve via the live catalog (`list_models`, then `search_models` for the family)
-3. Unknown names: warn and skip, do NOT guess
+3. A name that does not resolve: say which name did not resolve and what the catalog or
+   CLI offers. Keep the name in the list as typed: the gate shows it as a failed seat.
+   Never guess a replacement
 4. Always include "internal" (set `includeInternal: true`)
 
 Store selection in ${SESSION_PATH}/iteration-config.json under `selectedModels`:
@@ -290,7 +299,10 @@ Store selection in ${SESSION_PATH}/iteration-config.json under `selectedModels`:
 ```
 
 Note: `models` stores the RESOLVED model IDs from the live catalog, not the short
-aliases the user typed. Phases 3 and 5 pass them straight to `claudish team()`.
+aliases the user typed, and beside them any name that did not resolve, as typed. Phases 3
+and 5 launch the resolved ones and show the others as failed. An answer of `internal` alone
+stores an empty list with `configured: true`: the internal reviewer alone. No answer at all
+is no choice: leave `configured: false`, and Phase 5 takes its default panel.
 
 **Store the catalog's `id`, never a routing address.** A catalog record carries
 addresses next to the identity — `openrouterId` (`<vendor>/<model-id>`) and Access
@@ -306,13 +318,14 @@ If the claudish MCP tools are NOT available, pick the route by
 - **cli-sessions** → the code-review panel runs as CLI sessions, so store ids the
   installed CLIs carry. Ask the same free-form question, listing the installed CLIs
   (`codex`, `agy`, `opencode`) in place of catalog aliases; with a preset, take its
-  `review_models` entries as the answer. Match each id by §4.1 of that file — one no
-  installed CLI carries is named and dropped, never substituted. An empty answer takes
-  that file's default panel (§4.1); `internal` alone means no external review. Store the ids that will run in
-  `selectedModels.models`, with `configured: true` and `includeInternal: true`. Plan-review has no CLI route and is
+  `review_models` entries as the answer. Match each id by §4.1 of that file. For one
+  no installed CLI carries, say which name did not resolve and what the catalog or CLI
+  offers. Keep the name in the list as typed: the gate shows it as a failed seat. Store the
+  list in `selectedModels.models` with `configured: true` and `includeInternal: true`;
+  `internal` alone and no answer are stored as above. Plan-review has no CLI route and is
   skipped (`dev.md`, "Complete the run record").
-- **any other route** → `selectedModels.configured = true`, `selectedModels.models = []`,
-  `selectedModels.includeInternal = true` (internal only, no external).
+- **any other route** → ask nothing: no external model can run here. Leave
+  `selectedModels.configured = false` with `models = []` and `includeInternal = true`.
 
 ### Step 1.7: User Approval Gate
 
@@ -330,9 +343,18 @@ Options:
 2. Modify settings
 3. Cancel feature development
 
+Approved, whichever way — by the user, by the preset, or by autonomous mode without a
+question — record it. Without the record a resumed run comes back to this gate:
+
+```bash
+bun "${CLAUDE_PLUGIN_ROOT}/scripts/run-state.ts" accept "${SESSION_PATH}" phase1
+```
+
+Exit 2 names a file of Step 1e that is missing or too short: write it, then run this again.
+
 ### Step 1.8: Announce the phase complete
 If approved, say in one line: **Phase 1 — complete**, naming the artifacts you wrote.
 
 ## Quality Gate
-User approves requirements.md, validation-criteria.md, and iteration-config.json
-(with selectedModels field populated)
+requirements.md, validation-criteria.md and iteration-config.json (with selectedModels field
+populated) are approved, and the approval is recorded

@@ -172,7 +172,9 @@ description: "Classifies a repo's stacks and quality commands, resolves what the
 
         `task.brief` is **verbatim, first 400 characters** of that source. Do not paraphrase
         it and do not summarise it — a downstream agent re-reads the brief to check your
-        classification, and a paraphrase makes that impossible.
+        classification, and a paraphrase makes that impossible. Classify from the whole
+        source, not from its first 400 characters. The brief is not a record of the request: a
+        `/dev:dev` run keeps that in `${SESSION_PATH}/request.md`.
 
         **`source == command` classifies from the command name alone.** No brief reached
         you, so the only signal is which workflow was invoked:

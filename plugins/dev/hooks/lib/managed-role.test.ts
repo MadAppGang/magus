@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { childRules, managedRole } from "./managed-role.ts";
@@ -23,9 +24,10 @@ test("[REQ-1503] resolves only the role of a valid, owned binding", () => inScra
   expect(role()).toBeNull();
   bindRole(state, "manager", "another-session");
   expect(role()).toBeNull();
-  bindRole(state, "triage");
-  expect(role()).toBeNull();
-  writeFileSync(record, "{damaged");
+  const triageKey = "t-4e681b482ab74e9da319e0633940f489";
+  bindRole(state, "triage", sessionId, triageKey);
+  expect(role()).toBe("triage");
+  writeFileSync(join(state, "sessions", triageKey + ".json"), "{damaged");
   expect(role()).toBeNull();
 
   for (const key of ["1-abc12345", "s-1234567", "s-" + "a".repeat(73), "s-abc_12345"]) {
@@ -41,6 +43,23 @@ test("[REQ-1503] resolves only the role of a valid, owned binding", () => inScra
     writeFileSync(record, JSON.stringify({ sessionId: id, role: "manager" }));
     expect(role(id), id).toBe(id.length === 8 || id.length === 64 ? "manager" : null);
   }
+}));
+
+test("managedRole without process identity still requires an alias", () => inScratch((home) => {
+  const state = join(home, "override");
+  const env = { ORCHESTRATOR_STATE_DIR: state };
+  bindRole(state, "manager");
+  const result = spawnSync("ps", ["-o", "lstart=", "-p", String(process.pid)], {
+    env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, encoding: "utf8", timeout: 5000,
+  });
+  expect(result.status, result.stderr).toBe(0);
+  const procStart = result.stdout.trim().replace(/\s+/g, " ");
+  expect(procStart).not.toBe("");
+  writeFileSync(join(state, "sessions", recordKey + ".json"), JSON.stringify({
+    sessionId, role: "manager", pid: process.pid, procStart,
+  }));
+  expect(managedRole(sessionId, env, home)).toBe("manager");
+  expect(managedRole("after-clear-1234", env, home)).toBeNull();
 }));
 
 test("[REQ-1503] defaults to the supplied home and refuses a relative override", () => inScratch((home) => {
