@@ -1,3 +1,13 @@
+## v0.67.0
+
+Every Scenario of a bench has its own ID, and level home refuses a share that the run's own setup would write through.
+
+- A Scenario with neither `name:` nor `description:`, or two Scenarios with the same ID → give each Scenario its own `name:`. The bench fails at load until you do.
+- A home share on, above or inside `~/.claude` or `~/.claude.json` with `access: rw` → `access: copy`, or share a folder outside it.
+- A Check whose project needs a file that git ignores (a generated module, for example) → commit it (`git add -f`), or stop ignoring it. The project copy leaves ignored files out, also ones generated before the run.
+- A bench whose agent runs in plan mode → add an `answers:` entry with `match: "ExitPlanMode"`. The plan-approval dialog is a question now, and `match: "*"` does not answer it: without that entry the Scenario fails by name.
+- A script or CI step that reads a variant's score from report JSON → treat a run with `errors` above 0 and `passed` + `failed` equal to 0 as not measured. Its `runs[].score` is still 0, and its `runs[].metrics.<name>.value` is null.
+
 ## v0.66.0
 
 A string command runs as `bash -e -o pipefail -c '<line>'`: it stops at the first failing command and fails with that status. Before, it ran as `sh -c` and only the last line's status counted. This covers an `exec` Check's `cmd:` and every string step of `sandbox.provision.steps`. A list `cmd:` is unchanged.

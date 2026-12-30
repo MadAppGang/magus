@@ -5,12 +5,12 @@
 # fails preflight with madbench's own `unknown check type "…"` — which is the finding this
 # example exists to surface.
 #
-# The ids name madbench's in-repo plugin marketplace (tests/plugin-staging): plugin
-# `benchproof` in marketplace `madbench-proof`, shipping the skill `staged-proof`.
+# The ids name a staged plugin `benchproof` in marketplace `madbench-proof`, shipping the skill `staged-proof`.
 #
 # Under `harness: mock` nothing is staged and nothing is captured, so at run time every
 # Check here would ERROR rather than fail. That is correct and irrelevant: this file is
-# loaded and preflighted, never run. docs/checks.md — the environment family.
+# loaded and preflighted, never run. The Checks page of the madbench docs, the environment
+# family.
 description: "EX-ENVIRONMENT every environment:* check type the skill teaches"
 harness: mock
 

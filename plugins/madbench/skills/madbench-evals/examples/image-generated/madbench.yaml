@@ -3,7 +3,7 @@
 # The picture does not exist until the run starts: `generate.ts` writes it into
 # $MADBENCH_IMAGE_DIR (never the workspace) and prints its answer on stdout, where only the
 # Checks can see it. madbench executes the program directly, so it keeps its `#!/usr/bin/env
-# bun` line and its executable bit. docs/harness.md §2a.
+# bun` line and its executable bit. The Harness page of the madbench docs, §2a.
 #
 # `interactive: false` sends the picture with the prompt on one --print turn. An interactive
 # run would paste it into the prompt at the start of turn 1 instead.

@@ -34,7 +34,8 @@ Only when `madbench skills` does not exist (a madbench older than 0.38.0 answers
 1. Read `MADBENCH_VERSION` in this skill's directory. It holds the madbench release these
    skills were written for, one line, `x.y.z`. `madbench skills` wrote it; never write one
    yourself.
-2. Run `madbench version`. It prints `madbench x.y.z`. There is no `--version` flag.
+2. Run `madbench version`. It prints `madbench x.y.z`. A madbench this old has no `--version`
+   flag; on a newer one `madbench --version` prints the same line.
 3. Compare the two numbers part by part (0.9.0 is lower than 0.33.1). With X the installed
    madbench and Y the value of `MADBENCH_VERSION`, say exactly one of these:
 

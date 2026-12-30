@@ -3,8 +3,8 @@
 Read this before any other madbench work. Every madbench skill does, at its Step 0.
 
 The tables are parsed by `madbench glossary check`: the word is in the first column, one word or phrase per
-row, and the replacement is in the second. The long-form rationale is `docs/glossary.md` in
-the madbench repository.
+row, and the replacement is in the second. The long-form rationale is the madbench docs page
+*Glossary*.
 
 ## Terms
 
@@ -19,7 +19,7 @@ the madbench repository.
 | Bench | One configured setup: a Harness, a Model and a list of Scenarios, loaded from `madbench.yaml` or `*.madbench.yaml` (`BenchSpec`). |
 | Scenario | One thing you ask the agent to do: a prompt, its testdata and its Checks (`ScenarioSpec`, an entry under `scenarios:`). |
 | Check | One graded question about a Scenario (`checks:`): it returns a Result whose score is in [0,1], higher always better. Four kinds by what powers it: Logic, AI, Code, Service. |
-| child | A Check a composite Check holds as one of its own, e.g. one listed under an `assert-set`'s `checks:`. Which children each composite scores, and how, is per composite: `docs/checks.md`, Composites. |
+| child | A Check a composite Check holds as one of its own, e.g. one listed under an `assert-set`'s `checks:`. Which children each composite scores, and how, is per composite: madbench docs: *Checks*, Composites. |
 | Expectation | The bar a Check's score must clear: `threshold:` on the Check. A Scenario-level `threshold:` is never read. |
 | Harness | The agent under test, e.g. `claude-code` — the `harness:` block, its `type:` and its settings. Synonym: Target. |
 | Model | Which LLM the Harness runs (`harness.model`). |
@@ -33,7 +33,7 @@ the madbench repository.
 | Environment | What the agent was given, not what it did: Expected (what madbench staged) and Reported (what the tool said it loaded), captured on the Session; `harness.probe` controls the capture. Graded by the `environment:*` Checks. |
 | Result | What a Check returned: `Pass`, `Score`, `Reason`, `Evidence`. |
 | Guard | What an Experiment's variants may differ by: `guard_changes:` with its list under `allow:`. Every declared variant is diffed against the baseline, the first declared variant, whichever variants `--variant` selects to run. An undeclared difference stops the Experiment before any spend as `FORBIDDEN CHANGES`. |
-| Pairwise comparison | An Experiment step (`pairwise:`) that runs after every trial finishes, between Results and Reports: a Judge reads the baseline's and a challenger's final message for the same Scenario and trial, blinded and in both orders, and chooses one. A step, never a stage, and not the noise-floor pairwise delta of `docs/metrics.md`. |
+| Pairwise comparison | An Experiment step (`pairwise:`) that runs after every trial finishes, between Results and Reports: a Judge reads the baseline's and a challenger's final message for the same Scenario and trial, blinded and in both orders, and chooses one. A step, never a stage, and not the noise-floor pairwise delta of the madbench docs page *Metrics*. |
 | challenger | A variant other than the baseline, in a Pairwise comparison: each challenger is paired with the baseline, never with another challenger. |
 | contrast | One challenger against the baseline in a Pairwise comparison, summed over its pairs: one report block, one row per Judge plus `pooled`. |
 | Driver | Who answers the agent's questions mid-run (`driver:`), and with `steer: true` decides what to say next. It speaks inside a Session; a Judge grades one from outside. |

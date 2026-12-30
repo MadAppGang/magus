@@ -1,8 +1,9 @@
 # EX-PLUGINS — `harness.config.plugins:`, staging a plugin registry into the run.
 #
-# The entry is a plugin FOLDER: the benchproof plugin of the one-plugin marketplace
-# checked in beside madbench's own tests/plugin-staging bench, four directories up from
-# this file in the madbench repository. docs/harness.md §3a.
+# The entry is a plugin FOLDER: the benchproof plugin of a one-plugin marketplace that
+# madbench's source tree keeps four directories above this file. An installed copy of this
+# example has no such folder: point the entry at a plugin folder of your own. The Harness
+# page of the madbench docs, §3a.
 #
 # The identity the Checks name, benchproof@madbench-proof, is derived and never written:
 # `benchproof` from the folder's plugin.json, `madbench-proof` from the enclosing
@@ -11,7 +12,7 @@
 # `harness: mock` accepts only `type` and `model`, so a plugin example declares the
 # claude-code harness. Run `madbench preflight` on it when the question is whether the
 # path resolves; a real run stages it and the `environment:*` Checks read what loaded.
-description: "EX-PLUGINS harness.config.plugins: stages the in-repo benchproof plugin"
+description: "EX-PLUGINS harness.config.plugins: stages the benchproof plugin"
 harness:
   type: claude-code
   config:

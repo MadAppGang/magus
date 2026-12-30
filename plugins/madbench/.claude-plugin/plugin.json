@@ -1,6 +1,6 @@
 {
   "name": "madbench",
-  "version": "0.13.6",
+  "version": "0.13.7",
   "description": "Toolkit for madbench, MadAppGang's Go harness for benchmarking agentic coding tools. Carries madbench's own skills with /madbench:madbench as the entry point, checks them against the installed madbench, and runs benches in a visible pane through the madbench:bench agent.",
   "author": {
     "name": "MadAppGang",
@@ -67,14 +67,14 @@
           {
             "via": "release",
             "repo": "MadAppGang/madbench-releases",
-            "tag": "v0.66.0",
+            "tag": "v0.67.1",
             "asset": "madbench_{os}_{arch}.tar.gz",
             "binary": "madbench",
             "sha256": {
-              "darwin_amd64": "c4f25d5ffe306838af164229741665cffd2b77d27a26c06f1117b27f589ad156",
-              "darwin_arm64": "1af93b1cd6a25d098fdebde1dfc2039d058cc2881e12bdad80ac306f3e4ffc4c",
-              "linux_amd64": "9797bec8a39b0913b92454729eb73dc7635f4e2bffc40dc163b9b7fa158b7908",
-              "linux_arm64": "9873e5700a502e53e655a82f168a4f65aba1b6275a064404bf0a8fb62ce3781d"
+              "darwin_amd64": "d9269a6a918277159bcfcc07dc6971afa12ead92ad7cd21365c1eb0c694e2131",
+              "darwin_arm64": "51c06d604759d1b7e10b6971f5a8d92ed607cd64b8646382989ef72645cfcb96",
+              "linux_amd64": "c2d4d6e275a6f43f89f99806d9122b2579d295f2a96f0177de05a2888b3fa42a",
+              "linux_arm64": "dfd1dc0dce19c7955d6d3b5c27d8e0d7858b9847141f3bd44a0f36f8edd6f789"
             }
           }
         ]
@@ -96,14 +96,14 @@
           {
             "via": "release",
             "repo": "MadAppGang/magmux",
-            "tag": "v0.14.0",
+            "tag": "v0.20.9",
             "asset": "magmux_{os}_{arch}.tar.gz",
             "binary": "magmux",
             "sha256": {
-              "darwin_amd64": "3ad723b3b2ea8ab55aff1df0a91d7cdb4eef2afc121e22fbdf76b31de1d49ded",
-              "darwin_arm64": "a00ebd3f0c2b9fab14b1bd1ca554aaa1f60bbdddbae4e6dd634d65fb5ffda9e3",
-              "linux_amd64": "4a37911687f781e312239f86f82e259c1937f69a249897d6ee386737be4b01d7",
-              "linux_arm64": "bb22ce371d136cde07a407965898ff9f6c1a46d93b19d05bd7f0cc511b9603b2"
+              "darwin_amd64": "05f3ee4e2a1f06a26ca7c29c510dbb560585a1328accc0b32b566af74b57f23a",
+              "darwin_arm64": "4f9d5448a619e38b9940e083feb990bb7207050d3b4f5eddc2b5d6c43d7e5fb9",
+              "linux_amd64": "b4f2b96c26c2c44de8033b31b54e338a012bdcdbbf5c859d631363a9b23ab7ae",
+              "linux_arm64": "022c807ecf3154b72cef6500647b460248dae6d22df5d6960e66e03a5791086c"
             }
           }
         ]

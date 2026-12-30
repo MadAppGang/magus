@@ -2,8 +2,9 @@
 
 Reference for the `madbench-evals` skill, reached by path. Every key of a bench file and an
 Experiment file, its type and its default. The madbench release these files were written for
-is in `MADBENCH_VERSION` beside `SKILL.md`; no file here restates a version. `docs/<file>.md:<line>` citations point into the madbench
-checkout's `docs/` directory.
+is in `MADBENCH_VERSION` beside `SKILL.md`; no file here restates a version.
+A capability claim names the madbench docs page it rests on by title (*Checks*, *Metrics*,
+*The Harness*, …), and links the page when https://madbench.web.app publishes it.
 
 **Both file kinds are strictly decoded at every nesting level** — scenario, check and sandbox
 block alike. An unknown key is a hard load error naming the file, line and type:
@@ -19,18 +20,20 @@ Error: loading bench.yaml: parsing /abs/path/bench.yaml: yaml: unmarshal errors:
 
 ```yaml
 description: "what this bench measures"
-harness: {type: claude-code, …}  # the Harness block — §1a; harness-and-sandbox.md §2
+harness: {type: claude-code}  # the Harness block — §1a; harness-and-sandbox.md §2
 models: {fast: sonnet-5}     # named model definitions (modelspec union)
 params: {model: fast}        # the bench's interface — declared names + defaults
-judges: {…}                  # judge providers for AI Checks
-driver: {…}                  # who answers the agent's questions mid-run — §2a
-metrics: [...]               # the report: aggregate expressions over sample names — §8
-defaults: {…}                # scenario-level defaults
-defaultScenario: {…}         # a whole ScenarioSpec merged into every scenario
+judges: {}                   # judge providers for AI Checks
+driver: {}                   # who answers the agent's questions mid-run — §2a
+metrics: []                  # the report: aggregate expressions over sample names — §8
+defaults: {}                 # scenario-level defaults
+defaultScenario: {}          # a whole ScenarioSpec merged into every scenario
 budget: 1.50                 # informational gauge only — NOT enforced
 token_estimate: 200000       # informational gauge only — NOT enforced
-unproven: "…"                # the premise is not established — the bench refuses to load
-scenarios: [{…}]
+# unproven: "…"              # the premise is not established — the bench refuses to load
+scenarios:                   # §3; every Scenario needs an id: a name:, or a description:
+  - name: first-scenario
+    prompt: "…"
 ```
 
 | Key | Type | Notes |
@@ -41,7 +44,7 @@ scenarios: [{…}]
 | `params` | map[string]any | declared names + defaults — **the bench's interface** |
 | `judges` | {default, providers} | judge providers for the 17 AI Check types |
 | `driver` | DriverConfig, or `false` | who answers the agent's questions mid-run; claude-code only — §2a |
-| `metrics` | []string expressions, **or** the older []mapping form — never mixed in one block (`docs/metrics.md:378-381`) | the report's numeric schema — §8 |
+| `metrics` | []string expressions, **or** the older []mapping form — never mixed in one block (madbench docs: *Metrics*) | the report's numeric schema — §8 |
 | `defaults` | ScenarioDefaults | see §2 |
 | `defaultScenario` | ScenarioSpec | a whole scenario merged into every entry, except `harness:`, which is an unknown key there |
 | `budget` | float | **informational only, never enforced** |
@@ -152,7 +155,7 @@ Error: loading e.yaml: …/e.yaml declares unproven: — its premise is not esta
 
 premise unmeasured against CLI 2.1.259
 
-Fix the premise, prove it with a measurement, then delete the `unproven:` key and move the bench to tests/. See unproven/README.md
+Fix the premise, prove it with a measurement, then delete the `unproven:` key and move the bench to tests/. …
 ```
 
 It is not a disabled flag or a TODO. Write it only when a run would grade something other
@@ -185,10 +188,10 @@ Declared at the top level, under `defaults:`, under `defaultScenario:`, or on on
 merged field by field, the nearest declaration of each key winning, so a Scenario that writes
 only `instructions:` keeps an inherited `answers:` script. Only `answers: []` clears it: a bare
 `answers:` is null and inherits, and an empty string or `0` never overrides
-(`docs/driving-a-session.md`, "field by field"). With no
+(madbench docs: *Driving a session*, "field by field"). With no
 block, an interactive claude-code Scenario gets the **default Driver**: it answers questions
 and nothing else, and runs the `claude` on this machine on its own login — no API key
-(`docs/driving-a-session.md:49-113`).
+(madbench docs: *Driving a session*).
 
 ```yaml
 driver:
@@ -198,8 +201,15 @@ driver:
   answers:                    # tried in order, before the model; first match wins
     - match: "Deploy target"
       choose: staging         # an option label, or a 1-based index
+    - match: "Proceed"
+      say: "No, do not do that"  # typed text instead of an option; needs no allow_free_text
+    - match: "ExitPlanMode"   # the plan dialog: say: is feedback, and it keeps planning
+      say: "Split the change into two steps first"
+      times: 1                # answers this many questions, then the next entry is tried
+    - match: "ExitPlanMode"
+      choose: 2               # "Yes, manually approve edits": default mode; 1 is auto mode
     - match: "*"              # a catch-all closes the script: no model, no key, no network
-      choose: 1
+      choose: 1               # never answers the plan dialog: only match: "ExitPlanMode" does
   steer: false                # true: the Driver may write prompts of its own
   max_turns: 8                # default: declared prompts + 3
   max_blocked_wait: 120s      # added to timeout:, so the worst case is stated
@@ -213,8 +223,10 @@ driver:
 | `driver: false` | no Driver: a question fails the Scenario at once, by name |
 | `answers:` with `match: "*"` | a closed script — deterministic, offline; `session:driver-source` proves it |
 | `answers: []` on a Scenario | the inherited script is cleared; that Scenario's questions go to the model |
+| `times: N` on an entry | it answers the first N questions it matches in each trial, then the next entry is tried; a catch-all with `times:` does not close the script |
+| `match: "ExitPlanMode"` | the only entry that answers the plan dialog (a phrase of the plan, `match: "*"` and the model never do; a script without it fails the Scenario by name, with or without a model): `choose: 1` approves in auto mode, `choose: 2` in default mode, `say:` sends feedback (madbench docs: *Driving a session*, "The plan dialog") |
 | `steer: true` | the Driver may add turns once the declared prompts run out |
-| `commands: [...]` | the slash commands a steering Driver may type, replacing the Harness's default; each entry begins with `/`, a trailing ` *` takes one line of argument, and matching is exact and case-sensitive. `commands: []` allows none. Never used for a picker answer, and `!` or `#` is never allowed (`docs/driving-a-session.md`, "Typing a slash command") |
+| `commands: [...]` | the slash commands a steering Driver may type, replacing the Harness's default; each entry begins with `/`, a trailing ` *` takes one line of argument, and matching is exact and case-sensitive. `commands: []` allows none. Never used for a picker answer, and `!` or `#` is never allowed (madbench docs: *Driving a session*, "Typing a slash command") |
 
 A Driver speaks **inside** the Session, so what it says is part of what the Checks read; a
 Judge grades a finished Session from outside. `driver:` on any harness but claude-code passes
@@ -266,8 +278,8 @@ scenarios:
 | Key | Type | Notes |
 |---|---|---|
 | `description` | string | |
-| `name` | string | stable id; without it the id is `description`. An id containing `/`, or `.`/`..`, is a **load error** (`docs/glossary.md`, Scenario) |
-| `prompt` | string, or a list of parts | **required** — typed into an interactive session as keystrokes, never a paste. As a list, `- type:` · `- paste:` · `- image:` (+ `clipboard: true`) are delivered in order, interactive only (`docs/harness.md`, "A turn written as parts"). Written here, inherited from `defaultScenario:`, or read from a case directory's `input.md`. An explicit `prompt: ""` is a choice and is kept; never writing one is a **load error**, because an empty prompt otherwise reaches the agent and spends a real run on nothing |
+| `name` | string | the Scenario's id; without it the id is `description`. The id files the Scenario: one segment of its guard paths, its report row, its Session in the bench log. So a bench where a Scenario has no id (neither key, or both empty), where two Scenarios share one, or where one contains `/` or is `.`/`..`, is a **load error** that says to give that Scenario a `name:` (madbench docs: *Glossary*, Scenario, "In code") |
+| `prompt` | string, or a list of parts | **required** — typed into an interactive session as keystrokes, never a paste. As a list, `- type:` · `- paste:` · `- image:` (+ `clipboard: true`) are delivered in order, interactive only (madbench docs: *The Harness*, "A turn written as parts"). Written here, inherited from `defaultScenario:`, or read from a case directory's `input.md`. An explicit `prompt: ""` is a choice and is kept; never writing one is a **load error**, because an empty prompt otherwise reaches the agent and spends a real run on nothing |
 | `follow_ups` | []string or lists of parts | each entry takes either shape `prompt:` does. One send, one turn, one `Session.Turns` entry. A Scenario that writes none gets the whole `defaultScenario:` list; a Scenario that writes its own gets only its own. **Rejected at load with `interactive: false`** |
 | `testdata` | string | directory copied fresh into the sandbox per scenario |
 | `repo` | {url, ref, path} | see §4 |
@@ -275,20 +287,20 @@ scenarios:
 | `generate` | string | staging program that computes the answer — §5 |
 | `image` | string or []string | delivered in the same first user message as the prompt — §6 |
 | `cwd` | string | relative only, no `..`; must exist after seeding. **Moves the agent only** |
-| `harness` | {args} | **only `args:`** — argv appended after the bench's `harness.args`: a single-value flag in both takes this value, a list-valued one such as `--tools` adds to the bench's (`docs/harness.md`, "A Scenario's own `args`"). Not inherited: a Scenario without it gets the bench's args only, and `defaultScenario.harness` is an unknown key. Shape-checked like the bench's (`scenario "x": harness.args[1] must be a string, got int`); `{{param}}` substitutes inside it. claude-code only — refused on a bench that declares `mock`/`demo`; a claude-code bench moved onto either with `--harness` runs without them. Cannot hold `--mcp-config`: declare MCP servers in the bench's `harness.args` |
+| `harness` | {args} | **only `args:`** — argv appended after the bench's `harness.args`: a single-value flag in both takes this value, a list-valued one such as `--tools` adds to the bench's (madbench docs: *The Harness*, "A Scenario's own `args`"). Not inherited: a Scenario without it gets the bench's args only, and `defaultScenario.harness` is an unknown key. Shape-checked like the bench's (`scenario "x": harness.args[1] must be a string, got int`); `{{param}}` substitutes inside it. claude-code only — refused on a bench that declares `mock`/`demo`; a claude-code bench moved onto either with `--harness` runs without them. Cannot hold `--mcp-config`: declare MCP servers in the bench's `harness.args` |
 | `vars` | map | reachable as check `Vars` |
 | `sandbox` | SandboxConfig or string | overrides `defaults:` |
 | `interactive` | bool-ish | overrides `defaults:` |
 | `driver` | DriverConfig, or `false` | overrides the bench's and `defaults:` — §2a |
 | `timeout` · `capture` · `staging_timeout` · `bun` · `python` · `lockfile_required` | | as `defaults:` |
-| `idle_wait` | string | a duration (`45s`): once the agent's work has settled, keep the Session open until no turn the agent was woken into — a plugin's monitor, an MCP push — has begun for this long; each one restarts the window, expiry is a graded end, `timeout:` still bounds the run (`docs/harness.md`, "When a run's background work is finished"). **This Scenario's own key**: unknown under `defaults:` and `defaultScenario:`. Refused at load when not a duration, negative, on a Scenario that is `interactive: false`, or on any harness but claude-code. `{{param}}` substitutes inside it |
+| `idle_wait` | string | a duration (`45s`): once the agent's work has settled, keep the Session open until no turn the agent was woken into — a plugin's monitor, an MCP push — has begun for this long; each one restarts the window, expiry is a graded end, `timeout:` still bounds the run (madbench docs: *The Harness*, "When a run's background work is finished"). **This Scenario's own key**: unknown under `defaults:` and `defaultScenario:`. Refused at load when not a duration, negative, on a Scenario that is `interactive: false`, or on any harness but claude-code. `{{param}}` substitutes inside it |
 | `providers` | []string | multi-provider fan-out; makes `Sessions`/`Providers` plural |
 | `transform` | string | JS (goja) rewriting `output` before checks see it |
 | `metadata` | map | free-form, carried into the report |
 | `threshold` | float | **parsed, merged, and never read** — promptfoo compatibility |
 | `options` | {transform, disableDefaultChecks} | |
 | `checks` | []check.Spec | see `checks-catalog.md` |
-| `metrics` | []string | sample-stage expressions scoped to this Scenario's row; in scope: `status`, `duration`, `session` (`docs/metrics.md:32-33`, `:61-64`) — §8 |
+| `metrics` | []string | sample-stage expressions scoped to this Scenario's row; in scope: `status`, `duration`, `session` (madbench docs: *Metrics*) — §8 |
 
 ---
 
@@ -317,14 +329,14 @@ The workspace gets **no `.git`**, submodules are **not** initialized, and Git-LF
 Both run **once per run, before the workspace is seeded**, on the host, with the staged tree
 as working directory, under the same `staging_timeout:`, with the same six environment names.
 **Once per run means once per bench** — every Scenario of the bench is seeded from the one
-tree the program left, not one staging per Scenario (`docs/sandbox-and-testdata.md:347`, `:435`).
+tree the program left, not one staging per Scenario (madbench docs: *Sandbox and testdata*).
 Relative paths resolve against the bench file. The tree each leaves behind replaces
 `testdata:` as the seed source.
 
 **Every staged path resolves against the bench file's directory, never the cwd** —
 `testdata:`, `generate:`, `setup:`, a local `repo:`, `harness.config.dirs`, `harness.config.plugins` and each
 `harness.config.edits[].with` alike,
-with `{{param}}` substitution applied first (`docs/sandbox-and-testdata.md:239-245`). That
+with `{{param}}` substitution applied first (madbench docs: *Sandbox and testdata*). That
 includes a `testdata:` a Scenario *inherits* from `defaultScenario:`, so a bench runs
 identically from its own folder, the repo root, or a multi-bench `madbench a/ b/` sweep.
 
@@ -363,7 +375,7 @@ declares both.
 **An `image:` works on both drives.** On `--print`, declaring `image:` flips `--input-format`
 from `text` to `stream-json` and the picture rides with the prompt; on an interactive Scenario
 (the default) madbench pastes it at the start of turn 1 and waits for `[Image #1]` before
-typing the prompt (`docs/harness.md:409-424`). Verify delivery with `session:image-sent`, which
+typing the prompt (madbench docs: *The Harness*). Verify delivery with `session:image-sent`, which
 grades transport, not comprehension.
 
 > **An `image:` bench cannot be negative-controlled.** The mock harness is not `ImageCapable`:
@@ -372,7 +384,7 @@ grades transport, not comprehension.
 >
 > **`image: generated:<name>`** names a picture the Scenario's `generate:` program writes
 > into `$MADBENCH_IMAGE_DIR` — a sibling of the workspace, never seeded into it, so the
-> pixels that *are* the answer cannot be read off disk (`docs/harness.md:473-534`). That is
+> pixels that *are* the answer cannot be read off disk (madbench docs: *The Harness*). That is
 > the native home for any bench-owned image generator; do not wire one around madbench.
 
 ---
@@ -394,11 +406,11 @@ sandbox:
     paths:
       - {from: ~/.cache/uv, to: ~/.cache/uv, access: rw}
       - {from: ./golden,    to: /opt/golden, access: copy}
-      - {from: /srv/corpus, to: /srv/corpus, access: ro}   # container only
+      - {from: /srv/corpus, to: /srv/corpus, access: ro}   # absolute to: = container only; ro also at home on macOS
 ```
 
 At level `container` a `to:` on, above or inside a path root trusts (the one list:
-`docs/sandbox-levels.md`, *The paths root trusts*) is refused, whatever the `access:` — as
+madbench docs: *Sandbox levels*, *The paths root trusts*) is refused, whatever the `access:` — as
 written, before the container is created, and where it lands through the image's symlinks,
 before the agent starts. Share tools under `/usr/local/bin` or `/opt` instead.
 
@@ -409,9 +421,9 @@ Levels and what each protects: `harness-and-sandbox.md` §4.
 ## 8. `metrics:` — expressions, and the bench's own `module/`
 
 A check returns higher-is-better **utility** and *grades* a Scenario; a metric *measures* it
-and never grades (`docs/metrics.md:8-11`). There is **one** declaration key, `metrics:`, and
+and never grades (madbench docs: *Metrics*). There is **one** declaration key, `metrics:`, and
 it appears at three levels. Which stage an entry runs in is decided by **where it is
-written**, never by inspecting the expression (`docs/metrics.md:66-67`).
+written**, never by inspecting the expression (madbench docs: *Metrics*).
 
 ```yaml
 scenarios:
@@ -436,54 +448,54 @@ metrics:                                     # AGGREGATE stage: the report — a
 
 The language is JavaScript — property access, arithmetic, comparison and the ternary are
 themselves. There is no `source:` catalog to learn and no `aggregate:` enum: a path is a
-path and `mean` is a function (`docs/metrics.md:42-44`).
+path and `mean` is a function (madbench docs: *Metrics*).
 
 | Stage | Declared at | In scope | Lands in |
 |---|---|---|---|
 | sample | a Check's or a Scenario's `metrics:` | `score`, `pass`, `reason`, `evidence`; then `status`, `duration`, `session` | that Scenario's row |
 | aggregate | the top-level `metrics:` | every sample name, as the **array** of its per-Scenario values | the run — what the charts read |
 
-(`docs/metrics.md:59-64`.)
+(madbench docs: *Metrics*.)
 
 **A Check pushes.** A central `source: check.score, check: accuracy` matches on a string, so
 renaming a Check silently empties its metric. The push form has no name to get wrong
-(`docs/metrics.md:46-57`). The one name the report reads back is a Check's own `metric:`: it
+(madbench docs: *Metrics*). The one name the report reads back is a Check's own `metric:`: it
 binds that Check's score at aggregate stage, but only when a report entry reads it and no
 entry writes it, it is not a built-in or operator name, and (with a `module/`) below the
-module's exports (`docs/metrics.md#a-checks-metric-is-a-sample`).
+module's exports (madbench docs: *Metrics*, "A Check's `metric:` is a sample").
 
 Rules that decide what a number means:
 
 - **`metrics` is one live object per Scenario, shared by its Checks** — that is what makes
   `+=` mean "across the Checks of this Scenario". An unset key reads `0`, so `+=` works on
-  the first write (`docs/metrics.md:69-79`).
+  the first write (madbench docs: *Metrics*).
 - **Missing is not zero.** Writing `undefined`, `null`, `NaN` or `Infinity` records the
   metric as *missing* and the report prints `n/a`; a genuine `0` prints `0`. An expression
-  cannot launder "nothing happened" into "zero" (`docs/metrics.md:81-83`).
+  cannot launder "nothing happened" into "zero" (madbench docs: *Metrics*).
 - **`mean`, `min`, `max`, `last` of nothing are missing; `sum` and `count` of nothing are a
   real `0`.** A percentile over fewer than 5 samples is missing rather than an interpolated
-  guess (`docs/metrics.md:222-230`).
+  guess (madbench docs: *Metrics*).
 - **A dot in a name groups it.** Write `metrics["f1.locate"]` (bracket form); at aggregate
   stage `mean(f1.locate)` reads one leaf and `mean(f1)` folds every leaf. `metrics.f1.locate
-  = …` throws by design (`docs/metrics.md:145-180`).
+  = …` throws by design (madbench docs: *Metrics*).
 - **Built-ins need no declaration**: `cost`, `tokens`, `turns` bind at sample stage, plus
   `duration` at aggregate stage — as bindings, not writes, so they appear in the report only
-  when an expression puts them there (`docs/metrics.md:204-218`).
+  when an expression puts them there (madbench docs: *Metrics*).
 - **Quote a ternary.** A bare scalar containing `": "` is a YAML mapping, and madbench says
-  so rather than reporting a mystery about `MetricSpec` (`docs/metrics.md:279-291`).
+  so rather than reporting a mystery about `MetricSpec` (madbench docs: *Metrics*).
 - **Every expression compiles at load**, so a typo fails before a model is billed. A
   run-time throw is recorded on the report as `metric_error` and does **not** fail the run —
-  a metric measures, it does not grade — and it is never silent (`docs/metrics.md:356-362`).
+  a metric measures, it does not grade — and it is never silent (madbench docs: *Metrics*).
 
 Aggregate functions: `sum` · `mean` · `min` · `max` · `count` · `last` · `p50` · `p90` ·
-`p95` · `p99` (`docs/metrics.md:222`). Anything else is ordinary JavaScript — `filter`,
+`p95` · `p99` (madbench docs: *Metrics*). Anything else is ordinary JavaScript — `filter`,
 `reduce`, your own arithmetic — or an export from the module below.
 
 ### The bench's own `module/`
 
 Arithmetic that outgrows one line belongs in code, **beside the bench, not around it**. Put
 a `module/` directory next to the bench file and every export is in scope, by name, in every
-one of that bench's expressions (`docs/metrics.md:293-307`):
+one of that bench's expressions (madbench docs: *Metrics*):
 
 ```
 benches/<name>/
@@ -514,23 +526,26 @@ metrics:
 
 **Convention, not configuration.** No YAML key selects it: the directory is `module/`, the
 entry point is `index.ts` or `index.js`, and a `module/` holding neither is ignored. Its
-dependencies are `bun install`ed into a content-hashed cache on first run
-(`docs/metrics.md:329-333`).
+dependencies are `bun install`ed into a project copy named by the hash of its files, which
+every Scenario of the invocation shares. Files git ignores are left out of the copy. When the
+invocation ends, every copy no madbench process uses is deleted; `--keep-project-copies` (or
+`MADBENCH_KEEP_PROJECT_COPIES=true`) keeps them (madbench docs: *Metrics*, "Convention, not
+configuration"; [Tutorial 6 — Managed TS, JS, and Python Checks](https://madbench.web.app/tutorials/06-managed-runtime-assertions), "The project copy").
 
 **The module chooses the runtime.** Without one, expressions run in-process on goja, an
 ES5.1+ interpreter that can neither import TypeScript nor resolve an npm package. With one,
 madbench spawns `bun` — one subprocess per Scenario plus one per run — with the module
 imported once and every entry evaluated in a shared scope. The expression source is
 identical either way, so adding a module never means rewriting an expression
-(`docs/metrics.md:335-351`). Two consequences: `await` is available on an async export only
+(madbench docs: *Metrics*). Two consequences: `await` is available on an async export only
 with a module, and a **module-backed block stops at the first throwing entry** (the
-in-process one keeps going), so put an entry that can throw last (`docs/metrics.md:262-274`).
+in-process one keeps going), so put an entry that can throw last (madbench docs: *Metrics*).
 A bench with a `module/` gets its runtime checked at **preflight** — a missing `bun` or a
-module with no `package.json` is named before any spend (`docs/metrics.md:364-366`).
+module with no `package.json` is named before any spend (madbench docs: *Metrics*).
 
 **Aggregation stops at the run, by design.** Nothing is summed or averaged across runs, and
 there is no field in which a consumer could find cost summed across two different agent
-setups (`docs/metrics.md:565-570`). A cross-run statistic is therefore a post-hoc module
+setups (madbench docs: *Metrics*). A cross-run statistic is therefore a post-hoc module
 over `--report-json` — not a feature request. Upstream refused Experiment-level metrics in
 writing: *"the statistic belongs to the bench's own `module/`, and `--report-json` is the
 path. Adding a stage would turn a structural guarantee into a sentence in the docs."*
@@ -539,7 +554,7 @@ path. Adding a stage would turn a structural guarantee into a sentence in the do
 
 The older shape is a list of mappings under the same key. One key, two shapes, told apart by
 whether the first entry is a scalar or a mapping; a block is all expressions or all
-mappings, never a mix. New benches should use expressions (`docs/metrics.md:370-381`).
+mappings, never a mix. New benches should use expressions (madbench docs: *Metrics*).
 
 ```yaml
 metrics:
@@ -547,7 +562,7 @@ metrics:
   - {name: steps,  source: session.steps,  aggregate: mean, unit: steps,  better: lower}
 ```
 
-Its `source:` catalog is closed (`docs/metrics.md:421-453`). The same names are what an
+Its `source:` catalog is closed (madbench docs: *Metrics*). The same names are what an
 expression's `session` binding exposes, so this table still tells you what is measurable:
 
 | Source | Scope | Reads |
@@ -578,7 +593,7 @@ expression's `session` binding exposes, so this table still tells you what is me
 | `check.evidence` + `key:` | check | `Result.Evidence[key]`, numeric values only |
 
 `aggregate:` accepts `sum`, `mean`, `min`, `max`, `count`, `last`, `p50`, `p90`, `p95`,
-`p99` (`docs/metrics.md:533-542`), and nothing else: any other name is refused as an unknown
+`p99` (madbench docs: *Metrics*), and nothing else: any other name is refused as an unknown
 aggregate, with the known list printed. A `source:` outside the table above is refused as an
 unknown source the same way, and a key outside `MetricSpec` as `field … not found in type
 madbench.MetricSpec`.
@@ -586,7 +601,7 @@ madbench.MetricSpec`.
 **No `metrics:` block at all** reports a built-in schema — `cost`, `duration`, `tokens`,
 `turns` — so every bench reports comparable numbers with no edit; declaring `metrics:`
 replaces that schema entirely, and order is priority order for a narrow dashboard column
-(`docs/metrics.md:384-401`).
+(madbench docs: *Metrics*).
 
 **"How many steps" is three questions** — main thread, whole job, one named subagent. Pick the
 one you mean; `session.steps` is the main thread.
@@ -706,8 +721,8 @@ A **Pairwise comparison** is an Experiment step that runs after every trial fini
 reads the baseline's and a **challenger**'s final message for the same Scenario and trial,
 blinded, in both orders, and must choose one and give a reason. The exact rules (every
 refusal text, the blinding steps and their limits, the not-comparable reasons) live in
-`docs/experiment-file.md` § Pairwise comparison; reading the result and exporting it,
-`docs/comparing-runs.md` §4. This is the summary.
+madbench docs: *The Experiment file* § Pairwise comparison; reading the result and exporting it,
+madbench docs: *Comparing runs* §4. This is the summary.
 
 ```yaml
 pairwise:
@@ -744,7 +759,6 @@ A bare `pairwise:` declares every default and runs.
 |---|---|
 | votes | below 1, even, fractional, above 99, or not a number |
 | variant name in shared text | the rubric or any Scenario prompt names a variant (whole word, any case) |
-| duplicate Scenario id | two Scenarios share an effective id (an unnamed one's id is its `description:`) |
 | not single-prompt | `follow_ups:`, a parts prompt, `image:`, or an authored driver (Scenario, `defaultScenario:`, `defaults`, or bench-wide) |
 | `providers:` | several rows per Scenario id, so its pairs would be ambiguous |
 | Scenario sets differ | a Scenario one variant runs and another does not |
@@ -781,7 +795,7 @@ bench vs an Experiment **by content**, and a directory expands every `*.yaml` in
 
 A Scenario can also be a **case directory** — discovered when a directory is passed to
 `madbench`. Only two files in it are read: `assert.yaml` and an optional `input.md` (the
-prompt). A `setup.sh` or an `expected/` beside them is inert (`docs/sandbox-and-testdata.md:765-766`).
+prompt). A `setup.sh` or an `expected/` beside them is inert (madbench docs: *Sandbox and testdata*).
 
 ---
 

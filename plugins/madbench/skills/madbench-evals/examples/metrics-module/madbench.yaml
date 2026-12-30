@@ -6,7 +6,7 @@
 # exit 1 — at no cost.
 #
 # Shape: a Check writes a per-Scenario sample through a `module/` export, and the
-# top-level `metrics:` folds those samples into the run's report. docs/metrics.md.
+# top-level `metrics:` folds those samples into the run's report. The Metrics page of the madbench docs.
 description: "EX-METRICS metrics: expression form with a module/ export in scope"
 harness: mock
 

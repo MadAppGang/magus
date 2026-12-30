@@ -4,6 +4,29 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [madbench 0.13.7] - 2026-12-30
+
+### Fixed
+
+- **The madbench skills are synced to madbench 0.67.1.** They say that every Scenario needs an ID
+  of its own, from `name:` or `description:`, or the bench fails at load. The Driver section shows
+  how to answer the plan dialog with `match: "ExitPlanMode"`, which `match: "*"` does not answer,
+  and how `times:` limits an entry to a number of questions. The sandbox page lists what a run at
+  level `home` does not have and how to bring each piece back, and says that `access: ro` works
+  there on macOS. New sections show how to run a bench against one chosen version of a plugin, how
+  to compare two versions, and which files the copy of a plugin folder leaves out. The MCP
+  preflight now covers remote `http` and `sse` servers. The `exec` section says which programs are
+  killed when a host command reaches its `timeout`, and that a program meant to outlive its Check
+  should send its output elsewhere, such as to a file. The skills name the madbench docs page behind
+  each claim, not a line in a source checkout. The migration guide gains its v0.67.0 entry.
+- **The release install for hosts without Homebrew moves to madbench v0.67.1.** Its four checksums
+  match the release's `checksums.txt` and the digests GitHub reports for the four archives.
+- **The release install of magmux moves to v0.20.9.** The old pin, v0.14.0, was too old for
+  madbench: an interactive bench needs magmux 0.20.4 or later and stopped at preflight. Its four
+  checksums match the release's `checksums.txt` and the digests GitHub reports.
+
+---
+
 ## [terminal 5.10.0] - 2026-12-30
 
 ### Changed

@@ -3,15 +3,15 @@
 Reference for the `madbench-evals` skill, reached by path. Every registered check type, the
 keys it reads, and how it scores. The madbench release these files were written for is in
 `MADBENCH_VERSION` beside `SKILL.md`.
-`docs/<file>.md:<line>` citations point into the madbench checkout's `docs/` directory —
-never into `pkg/`, because the checkout builds `dev`, not the release on your PATH.
+A capability claim names the madbench docs page it rests on by title (*Checks*, *Metrics*,
+*The Harness*, …), and links the page when https://madbench.web.app publishes it.
 
 A **Check** grades one **Session** — what the Harness produced when it ran one Scenario —
 and returns a **Result**.
 
-**Counts here follow the enumerated rows of upstream `docs/checks.md`**, not its headings.
-The Session heading says "14 canonical types" over a table of 18 rows
-(`docs/checks.md:292`), and the totals table (`docs/checks.md:1466`) counts the 18. When a
+**Counts here follow the enumerated rows of the madbench docs page *Checks***, not its headings.
+The Session heading says "14 canonical types" over a table of 18 rows, and the page's
+totals table counts the 18. When a
 heading and the rows conflict, the rows win, and this file does not restate a grand total.
 
 ---
@@ -53,10 +53,10 @@ Harness ever runs.
 | `config` | free-form config map; **no in-tree check reads it** |
 | `weight` | multiplier when this Check is a composite child; unset → 1.0 |
 | `threshold` | the **Expectation** — the bar the score (or raw metric) must clear |
-| `metric` | the name this Check's normalized score binds under in the top-level `metrics:` expressions (`mean(accuracy)`). Only an explicit `metric:` binds; the `scores` line falls back to `type`, the expressions do not. The same name written by an entry (`metrics.<name> = …`) refuses the bench at load; a dotted name inside or around one an entry writes, a built-in (`cost`, `tokens`, `turns`, `duration`) and an aggregate function name do not bind; `review` beside `review.depth` is refused at load (`docs/metrics.md#a-checks-metric-is-a-sample`) |
-| `metrics` | sample-stage expressions this Check **pushes** into the Scenario's row — `score`, `pass`, `reason`, `evidence` in scope (`docs/metrics.md:29-31`, `:61-64`); see `schema.md` §8 |
+| `metric` | the name this Check's normalized score binds under in the top-level `metrics:` expressions (`mean(accuracy)`). Only an explicit `metric:` binds; the `scores` line falls back to `type`, the expressions do not. The same name written by an entry (`metrics.<name> = …`) refuses the bench at load; a dotted name inside or around one an entry writes, a built-in (`cost`, `tokens`, `turns`, `duration`) and an aggregate function name do not bind; `review` beside `review.depth` is refused at load (madbench docs: *Metrics*, "A Check's `metric:` is a sample") |
+| `metrics` | sample-stage expressions this Check **pushes** into the Scenario's row — `score`, `pass`, `reason`, `evidence` in scope (madbench docs: *Metrics*); see `schema.md` §8 |
 | `readout` | measure without grading — runs and scores, never fails the Scenario (§2.1) |
-| `checks` | composite children. `assert:` is **refused** at load, and the error names `checks:` (`docs/checks.md:57`) |
+| `checks` | composite children. `assert:` is **refused** at load, and the error names `checks:` (madbench docs: *Checks*) |
 | `inline` | inline source for `custom:gosrc` |
 | `transform` | JS expression (goja) rewriting `output` before **this** Check sees it |
 
@@ -146,7 +146,7 @@ the top). The grand total is deliberately not restated: it is the number that ro
 | Numeric | 4 | |
 | NLP | 6 | 3 error-only |
 | Session | 18 | 1 error-only; **no alias spellings** — `trajectory:*` and bare `skill-used` pass `list` and are refused at preflight as `unknown check type` |
-| Environment | 9 | no alias spellings (`docs/checks.md:666`) |
+| Environment | 9 | no alias spellings (madbench docs: *Checks*) |
 | Mastra | 6 | |
 | Exec | 1 | |
 | File changes | 1 | `file-changes` — the working tree before and after the run (§12) |
@@ -226,13 +226,13 @@ Syntax and schema validity of the final output. All 0/1.
 behavior, and a run that did nothing spent nothing and took no time — so `cost $0.00 ≤
 $0.04` is the *correct* verdict against the mock. `madbench check` reports them under
 `NOT APPLICABLE UNDER MOCK` and leaves them out of its verdict; a bench declaring nothing
-else exits **3** (`0 gradable checks`) (`docs/checks.md:229-237`; `madbench help check`).
+else exits **3** (`0 gradable checks`) (madbench docs: *Checks*; `madbench help check`).
 Prove one by falsification instead: set an impossible threshold, make one real run, then a
 generous one. Both halves matter — a bound hardwired to fail looks identical to a working
 bound if you only ever see it say no.
 
 The exemption also covers a composite whose children are **nothing but** these two. A
-composite carrying even one behavior child stays graded (`docs/checks.md:262-264`). Any
+composite carrying even one behavior child stays graded (madbench docs: *Checks*). Any
 *other* error on a `cost`/`latency` check — a `transform:` that will not parse, a recovered
 panic — is a broken check, not an inapplicable one, and still fails the control.
 
@@ -241,7 +241,7 @@ Both are marked **not applicable** rather than failed when the harness reports n
 missing measurement does not support. That mark does **not** stop the Scenario — the checks
 beside it grade normally. It is the one error class so exempted; every other erroring Check
 still stops its Scenario, because every other error is a Check to repair
-(`docs/checks.md:143-149`, `:254-260`).
+(madbench docs: *Checks*).
 
 > **A count ceiling is NOT exempt, and the distinction is the point.**
 > `session:step-count` with `lte:` is also satisfied by an agent that did nothing, so it
@@ -267,7 +267,7 @@ still stops its Scenario, because every other error is a Check to repair
 
 ## 8. Session — 18 types
 
-Grades *how the agent worked*, not what it said. All 0/1 (`docs/checks.md:289-316`).
+Grades *how the agent worked*, not what it said. All 0/1 (madbench docs: *Checks*).
 
 | type | Asserts | Config |
 |---|---|---|
@@ -298,7 +298,7 @@ list` — Checks are not built at load — and is refused at **preflight** as `u
 
 `session:match` grades what was **delivered** to the agent: a hook's stdout, a file put into
 context, a subagent's report. `contains` on the final output grades only whether the agent
-chose to repeat it (`docs/checks.md:320-405`).
+chose to repeat it (madbench docs: *Checks*).
 
 ```yaml
 - type: session:match          # portable: any harness
@@ -336,7 +336,7 @@ chose to repeat it (`docs/checks.md:320-405`).
 
 The Driver checks — `session:question-asked`, `session:answer-verified`,
 `session:end-reason`, `session:driver-source` — grade the conversation a **Driver** had with
-the agent; `docs/driving-a-session.md` covers what each records.
+the agent; madbench docs: *Driving a session* covers what each records.
 
 ### One bound grammar for the three counting checks
 
@@ -403,8 +403,7 @@ get the literal back.
 
 **The macOS `/private` divergence is handled.** The sandbox stores `os.MkdirTemp`'s raw
 return (`/var/folders/…`) while Claude Code reports the resolved spelling
-(`/private/var/folders/…`); `session:file-read` compares through `internal/hostpath`, which
-knows those name one file. Evidence carries `work_dir`, `expected_resolved` and every
+(`/private/var/folders/…`); `session:file-read` compares the two as one file. Evidence carries `work_dir`, `expected_resolved` and every
 `paths_read`.
 
 ### Scoping to one thread — `thread`
@@ -508,7 +507,7 @@ cannot rot:
 > says *"it did the work, and stayed inside the set"*. The general rule: **every Check is a
 > positive Check.** Only `latency` and `cost` are exempt from the control
 > (`madbench help check`); a fence, an absence Check or an anti-cheat invariant on its
-> own is `WRONGLY PASSED` (`docs/checks.md:618-632`).
+> own is `WRONGLY PASSED` (madbench docs: *Checks*).
 >
 > `file-changes` with only `must-not:`/`default:` is the same case for the working tree: an
 > agent that changed nothing breaks no ban. Pair it with the Check that proves the work (§12).
@@ -541,7 +540,7 @@ default — is what a fence wants: a `Write` that was attempted and blocked stil
 
 Grades what the agent was **given** rather than what it did: the plugins, skills, commands,
 agents and MCP servers the tool had loaded. Every one reads `Session.Environment`
-(`docs/checks.md:666-689`).
+(madbench docs: *Checks*).
 
 **The rule the family rests on: Expected may name the subject of a question; it may never be
 the answer.** `Environment.Expected` is madbench's own bookkeeping about the tree it staged;
@@ -557,7 +556,7 @@ skill, and the bench scored clean.
 | `environment:command-registered` | `Reported.Commands()` contains `value`; **errors** when `plugin-cli` is the only source | `value` (namespaced, `<plugin>:<command>`) | 0/1 |
 | `environment:agent-registered` | `Reported.Agents()` contains `value`, loaded plugins only | `value` (namespaced, `<plugin>:<agent>`) | 0/1 |
 | `environment:mcp-connected` | `system:init` reports server `value` with status `connected`; a server declared only by a plugin that did **not** load counts as absent | `value` (bare `probe`, or the tool's `plugin:mcpproof:probe`) | 0/1 |
-| `environment:mcp-reachable` | the server `value` answered **madbench's own** `initialize` + `tools/list`, spoken through this run's sandbox **before the agent launched**; optionally clears a tool-count floor (`docs/checks.md:686`) | `value` (the server name **as the bench declared it** — the document key, e.g. `probe`), optional `tools` (a floor: reported ≥ declared) | 0/1 |
+| `environment:mcp-reachable` | the server `value` answered **madbench's own** `initialize` + `tools/list`, spoken through this run's sandbox **before the agent launched**; optionally clears a tool-count floor (madbench docs: *Checks*) | `value` (the server name **as the bench declared it** — the document key, e.g. `probe`), optional `tools` (a floor: reported ≥ declared) | 0/1 |
 | `environment:tool-available` | `init.tools` names `value` **exactly**; **errors** when no `system:init` was captured | `value` (as the tool spells it: `Skill`, `mcp__railway__deploy`) | 0/1 |
 | `environment:plugin-inventory` | the plugin's `plugin details` breakdown clears every declared bound — the **staged tree**, read whether or not the plugin loaded | `value` (plugin id), `skills`/`agents`/`hooks`/`mcp_servers`/`lsp_servers` | **fraction of bounds met** |
 | `environment:matches-expected` | every plugin the run staged is listed **and** loaded | — (`harness.config.plugins` already said which) | **fraction loaded** |
@@ -567,8 +566,7 @@ checks:
   # The one-liner most benches want. It declares nothing.
   - type: environment:matches-expected
 
-  # The in-repo marketplace of tests/plugin-staging: plugin `benchproof`,
-  # marketplace `madbench-proof`, one skill.
+  # A staged plugin `benchproof` in marketplace `madbench-proof`, one skill.
   - type: environment:plugin-loaded
     value: benchproof@madbench-proof
 
@@ -576,7 +574,7 @@ checks:
   - type: environment:skill-registered
     value: benchproof:staged-proof
 
-  # tests/mcp-probe's server, as the tool names it.
+  # An MCP server the bench declares as `probe`, as the tool names it.
   - type: environment:mcp-connected
     value: probe
 
@@ -604,7 +602,7 @@ The prefix is `environment:`, **never** `env:` — `env` already means environme
 `mcp-reachable` asks *did the **server** answer **madbench**, before the agent launched*, out
 of madbench's own handshake. **Neither implies the other**, and declaring both is what turns
 a silent absence into a diagnosis: reachable green with connected red means the server works
-and the CLI did not register it (`docs/checks.md:691-697`, `:715-717`).
+and the CLI did not register it (madbench docs: *Checks*).
 
 | | `environment:mcp-connected` | `environment:mcp-reachable` |
 |---|---|---|
@@ -614,27 +612,27 @@ and the CLI did not register it (`docs/checks.md:691-697`, `:715-717`).
 | value spelling | the tool's: `probe` or `plugin:mcpproof:probe` | the **bench's**: the document key, `probe` |
 | absent name | **fail** — absent is an answer | **error** — the surface exists only when the preflight ran |
 
-(`docs/checks.md:787-793`.)
+(madbench docs: *Checks*.)
 
 Three more things about `mcp-reachable` worth knowing before writing it:
 
 - **A typo'd `value:` is caught at preflight, before any spend — for `mcp-reachable` only.**
   `madbench preflight` pairs every top-level `mcp-reachable` value against the servers the
   harness declares and **refuses** (exit 3) on one nothing declares, naming the Scenario and
-  the check (`docs/checks.md:796-805`; `docs/harness.md:1691-1694`). `mcp-connected` is
+  the check (madbench docs: *Checks*; *The Harness*). `mcp-connected` is
   deliberately not cross-checked, because the tool's registry is wider than what a bench
-  declares (`docs/checks.md:806-810`).
+  declares (madbench docs: *Checks*).
 - **A connected server with zero tools is a pass.** A server may expose only resources or
-  prompts. A bench that needs tools declares `tools: N` (`docs/checks.md:820-823`).
+  prompts. A bench that needs tools declares `tools: N` (madbench docs: *Checks*).
 - **What green does NOT prove**: that the CLI registered the server, that the model could
   call its tools, or that the server stayed up past *t=0*. What it does prove is the one
   thing nothing else can — the server process starts under this run's confinement, in this
   run's sandbox, and speaks MCP, checked before the agent launches so `harness.probe.require: true`
-  can refuse before the spend (`docs/checks.md:825-845`). The strongest configuration declares
+  can refuse before the spend (madbench docs: *Checks*). The strongest configuration declares
   all three: `mcp-reachable`, `mcp-connected`, and a `session:tool-used` on an `mcp__…` tool
   — and the two take **different** names: the declared key for the first, the runtime name
   (`mcp__plugin_<plugin>_<server>__<tool>` for a plugin-shipped server) for the last
-  (`docs/checks.md:732-743`).
+  (madbench docs: *Checks*).
 
 ### Nil is an error, never a fail
 
@@ -656,10 +654,12 @@ Five more cases follow the same rule:
 - **`environment:mcp-reachable` on a name the preflight never recorded, or recorded as
   UNPROBED.** `probe.enabled: false`, a harness that is not `claude-code`, and a bench that declared
   no server all produce a record with no entry, and none of those is evidence that a server
-  is unreachable. An UNPROBED entry — a remote `type: http` entry, a `command` carrying a
-  `${…}` madbench does not own, a relative `command`, a `cwd` the sandbox will not contain —
+  is unreachable. An UNPROBED entry — a `command` carrying a
+  `${…}` madbench does not own, a relative `command`, a `cwd` the sandbox will not contain, a
+  remote entry madbench will not dial (`ws`, a `headersHelper`, level `container`) or one that
+  asked for a sign-in or answered with a redirect —
   errors for the same reason and prints the recorded `probe_reason` rather than guessing
-  (`docs/checks.md:812-818`; `docs/harness.md:1360`).
+  (madbench docs: *Checks*; *The Harness*).
 - **`environment:tool-available` on a record with no tool roster.** `claude plugin details`
   prints no tool heading, so no source on the default interactive path supplies one. An
   **empty** record errors here too, unlike every other lookup: every session the tool starts
@@ -680,7 +680,7 @@ the check grading nothing and passing every run.
 
 The mock reports a present-but-empty `Reported` record — it ran and registered nothing — so a
 **named-subject** check is genuinely absent from a genuinely empty list and fails cleanly.
-The nine split three ways (`docs/checks.md:872-903`):
+The nine split three ways (madbench docs: *Checks*):
 
 | Check | Under the mock | Bench can still pass `madbench check`? |
 |---|---|---|
@@ -689,14 +689,14 @@ The nine split three ways (`docs/checks.md:872-903`):
 | `matches-expected` · `tool-available` | **errors** — the mock stages nothing and captures no `init.tools` | **no** |
 
 A bench declaring *nothing but* `mcp-reachable` exits 3 (`0 gradable checks`), the same as
-one of nothing but `cost` and `latency` (`docs/checks.md:899-901`).
+one of nothing but `cost` and `latency` (madbench docs: *Checks*).
 
 **An unprobeable check lands outside the verdict; a genuinely broken one is still named in
 `COULD NOT GRADE`.** `madbench check` reads past any row that produced
-checks at all and classifies each on its own merits (`docs/checks.md:905-915`). Note that
-upstream's `harness.md` says otherwise — *"`probe.enabled: false` … Every
-`environment:*` Check then ERRORS rather than passing"* (`docs/harness.md:1296-1298`) — and
-`docs/checks.md:803-804` says the same opt-out makes the handshake checks *"report 'not
+checks at all and classifies each on its own merits (madbench docs: *Checks*). Note that
+madbench docs: *The Harness* says otherwise — *"`probe.enabled: false` … Every
+`environment:*` Check then ERRORS rather than passing"* (madbench docs: *The Harness*) — and
+madbench docs: *Checks* says the same opt-out makes the handshake checks *"report 'not
 applicable' by design"*. Do not resolve that from memory: run `madbench check` and read which
 bucket the check lands in. Either way the outcome is loud, and a run that measured nothing
 never scores as a pass.
@@ -745,8 +745,16 @@ process's cwd would run your tests in the user's own repo. Every result, pass or
 the last 2 KB of combined stdout+stderr in `Evidence["output"]` (`""` when the command
 printed nothing); a failure also repeats that tail in `Reason`.
 
+At its `timeout` a host command is killed together with the programs it started in its process
+group; a program that moves itself to another process group or session (`setsid`, `setpgrp`) is
+not reached. A program left running by a command that finished in time is not killed; its output is
+read for at most one more second, and a command that ended by itself keeps its exit verdict even
+when its `timeout` passes during that second. A program still writing to the Check's output after
+that second gets SIGPIPE and can die, so a program meant to outlive its Check sends its output
+elsewhere, for example `npm run dev >dev.log 2>&1 &`.
+
 **Write the command as you would type it.** A string runs in bash and stops at its first
-failing command; `shell:` names another (`docs/checks.md#how-a-command-runs`). `exec` takes
+failing command; `shell:` names another (madbench docs: *Checks*, "How a command runs"). `exec` takes
 no `value:`; one written there is refused.
 
 ```yaml
@@ -765,7 +773,7 @@ no `value:`; one written there is refused.
 
 The question a test command cannot answer: the agent did the work — did it stay inside its
 boundaries? An agent that rewrites the test to match its own bug makes `go test` pass;
-`file-changes` names the edited test (`docs/checks.md:1261`).
+`file-changes` names the edited test (madbench docs: *Checks*).
 
 ```yaml
 - type: file-changes
@@ -812,7 +820,7 @@ boundaries? An agent that rewrites the test to match its own bug makes `go test`
   `.tmp`, `.cache`, `.claude`, `.claude.json`, the CLI's
   `.local/share/applications/claude-code-url-handler.desktop`, plus each toolchain cache under
   HOME that the seeded tree does not hold, even one a provision step pre-warms (`go/pkg/mod`,
-  `.npm`, `.cargo/registry`, … — `docs/checks.md:1339`).
+  `.npm`, `.cargo/registry`, … — madbench docs: *Checks*).
   `target/`, `coverage/`, `dist/` are never ignored by default: use `ignore:`.
 - **Unreadable is an error.** A file the walk cannot read makes the Check an evaluator error
   naming it, unless `ignore:` covers it. A file deleted while the tree is walked is absent.
@@ -822,8 +830,7 @@ boundaries? An agent that rewrites the test to match its own bug makes `go test`
 - **Live run only.** No baseline → evaluator error `no baseline recorded`, never a pass.
   `madbench grade` skips it, inside a composite too.
 - **A ban alone is `WRONGLY PASSED`** under `madbench check`: pair `must-not:`/`default:` with a
-  Check that proves the work — `exec: go test`, or a `must:` rule (`docs/checks.md:1385`).
-  `tests/file-changes` is the worked pair.
+  Check that proves the work — `exec: go test`, or a `must:` rule (madbench docs: *Checks*).
 
 ## 13. Model — 1 type (Service)
 
@@ -881,8 +888,8 @@ The types are open: any key written beside `type:` reaches your script. YAML wri
 All 17 are always registered, but each binds to the bench's judge set at **construction** —
 so a bench with no usable judge fails before the Harness runs, naming the actual fix (*set
 `ANTHROPIC_API_KEY` for the default Anthropic judge, or declare a `judges:` block*)
-(`docs/checks.md:1321-1328`). The default Anthropic judge model is Sonnet — `claude-sonnet-5`,
-the `judge_model` a default judge records (`docs/tutorials/scoring-contract.md:50`).
+(madbench docs: *Checks*). The default Anthropic judge model is Sonnet — `claude-sonnet-5`,
+the `judge_model` a default judge records ([Scoring contract](https://madbench.web.app/tutorials/scoring-contract)).
 
 ### Declaring judges
 
@@ -903,10 +910,10 @@ judges:
       effort: high                    # the CLI's --effort: low | medium | high | xhigh | max
 ```
 
-(`docs/checks.md:1330-1365`.)
+(madbench docs: *Checks*.)
 
 - **`type:` and `base_url:` are refused** inside a judge block; the error names `transport:`
-  and `endpoint:` (`docs/checks.md:1339-1340`).
+  and `endpoint:` (madbench docs: *Checks*).
 - **`provider: claude-code` is the keyless judge.** It runs the local CLI on this machine's
   login, so it needs no key; `temperature:`/`max_tokens:` are refused on it at load, because
   the CLI takes neither.
@@ -934,13 +941,13 @@ literal string. **API keys never appear in YAML**: `api_key_env` names an enviro
 | `votes` | ask the judge N times and take the majority — a positive **odd** integer, at most `99`, default `1` |
 | `threshold` | must be within `[0,1]`, validated at construction; `0` means "use the type's default" |
 
-(`docs/checks.md:1373-1383`.)
+(madbench docs: *Checks*.)
 
 ### Majority voting — `votes`
 
 One judge call is the noisiest part of an AI Check: the same rubric over the same output can
 come back PASS, then FAIL, and the report reads that as the agent changing. `votes: N` asks
-the same prompt N times and returns the majority verdict (`docs/checks.md:1423-1452`).
+the same prompt N times and returns the majority verdict (madbench docs: *Checks*).
 
 ```yaml
 - type: llm-rubric
@@ -963,7 +970,7 @@ Every AI Check grades one Session. A judge choosing between two variants' answer
 Scenario is the Experiment's **`pairwise:`** (`schema.md` §9), not a Check kind: variants run
 one after another, and a Check never holds two of their Sessions. It names judges from this
 same `judges:` block, and its `votes` is the same majority (positive odd; undecided or all
-calls failed → error). `docs/comparing-runs.md` § Why a step and not a Check.
+calls failed → error). madbench docs: *Comparing runs* § Why a step and not a Check.
 
 ### The 17 types
 
@@ -1051,7 +1058,7 @@ Four register under a **prefix**, so a type suffix can carry a payload
 (`custom:gosrc:./scoring.go`); the managed `ts`/`js`/`python` family registers exact types.
 
 All receive the **same JSON envelope** on stdin (or as the POST body / WASM buffer). There
-is one envelope, `madbench/v2` (`docs/checks.md:1528-1552`):
+is one envelope, `madbench/v2` (madbench docs: *Checks*):
 
 ```json
 {
@@ -1099,7 +1106,7 @@ are `unknown`) is every task the agent started beside its turns — `kind` (`sub
 empty `signal` and an `error` beginning `not signalled:`, could not see its processes and sent
 nothing. The
 `background_task` Events carry the same lifecycle, a `task-open` or `task-close` right after
-the record that says so, with `metadata.state` as known at that moment (`docs/checks.md`,
+the record that says so, with `metadata.state` as known at that moment (madbench docs: *Checks*,
 "External transports").
 
 | type | Transport | Config | Notes |
@@ -1155,7 +1162,7 @@ script-named output after any other flag is checked: write it as `--flag=path`.
 ## 18. What a Session exposes
 
 `Session.Events` is the authoritative normalized stream; `Session.Calls` is a
-**derived, lossy** view (`docs/checks.md:1642-1677`). Both carry the recorded outcome of
+**derived, lossy** view (madbench docs: *Checks*). Both carry the recorded outcome of
 each call, tri-state, where absent means the capture said nothing.
 
 | Question | Where it lives | Reachable by |

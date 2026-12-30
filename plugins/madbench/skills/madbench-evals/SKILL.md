@@ -34,8 +34,9 @@ asserting one are five places to fall out of step with the binary. Reference fil
   sandbox levels, the environment probe and MCP preflight, the whole CLI, **exit codes**
 - `debugging.md` — error→cause map, the two controls, report-JSON analysis, tuning
 
-Every madbench capability claim in these files carries a `docs/<file>.md:<line>` citation
-into the madbench checkout's `docs/`. Never `pkg/**/*.go`: the checkout builds `dev`.
+Every madbench capability claim in these files names the madbench docs page it rests on, by
+title (*Checks*, *Metrics*, *The Harness*, …), and links the page when https://madbench.web.app
+publishes it. Never the source code: source you did not build is not the release on your PATH.
 
 ## Step 0 — the Glossary, then check what you actually have
 
@@ -44,7 +45,7 @@ concepts; translate the user's words, never echo them.
 
 ```bash
 madbench skills --check   # first: madbench compares the installed skills with itself
-madbench version          # only if `skills` does not exist (before 0.38.0); there is no --version flag
+madbench version          # only if `skills` does not exist (before 0.38.0)
 ```
 
 `--check` prints the verdict itself. When you compare by hand instead, set `madbench version`
@@ -86,7 +87,7 @@ plausible, publishable number for eight trials that never happened.
 The rule that resolved it: **a `fail` row is a claim about the agent, so madbench must not
 make one when it never obtained a measurement.** madbench states it as its exit-code
 rule — *a graded miss is a result; a session that never graded is a fault*
-(`docs/README.md:90-91`). That fix lives in the harness. A tally script beside the bench
+(madbench docs: *madbench documentation*, "Exit codes"). That fix lives in the harness. A tally script beside the bench
 would have summed the eight fake failures with a straight face.
 
 So: **madbench's own mechanism, or an issue sent upstream. Never a script around it.** Upstream
@@ -97,18 +98,18 @@ wrote the policy down when it refused Experiment-level metrics:
 
 | If you are about to hand-roll | Use instead | Where |
 |---|---|---|
-| arithmetic in a sibling script | `module/index.ts` — every export binds in every `metrics:` expression | `docs/metrics.md:229-243`; `schema.md` §8 |
-| a stats post-process over the report | `metrics:` with `mean`/`p50`/`p95`/`sum`/`count` | `docs/metrics.md:160` |
-| a cross-run statistic | a **post-hoc module over `--report-json`** — aggregation stops at the run by design, and that is not a gap | `docs/metrics.md:497-502` |
+| arithmetic in a sibling script | `module/index.ts` — every export binds in every `metrics:` expression | madbench docs: *Metrics*; `schema.md` §8 |
+| a stats post-process over the report | `metrics:` with `mean`/`p50`/`p95`/`sum`/`count` | madbench docs: *Metrics* |
+| a cross-run statistic | a **post-hoc module over `--report-json`** — aggregation stops at the run by design, and that is not a gap | madbench docs: *Metrics* |
 | a "did every check fail under mock" tally parser | `madbench check` — the per-check tally is the product | `madbench help check`; `debugging.md` |
 | a script that re-grades a stored report | `madbench grade <report.json>`; with a revised check, `madbench grade <report.json> --bench <file>` grades the stored Sessions with the bench's current checks, no spend | `harness-and-sandbox.md` §9 |
 | a script that writes `known_marketplaces.json` | `harness.config.plugins:` — plugin folders; the identity is derived | `harness-and-sandbox.md` §6 |
-| a "these variants differ only by X" guard | `guard_changes: {allow}` on the Experiment — the baseline is the first declared variant; every declared variant is audited, whichever `--variant` selects to run | `docs/experiment-file.md`; `schema.md` §9 |
-| a sentinel token planted to prove a file was read | `session:file-read` | `docs/checks.md:299` |
-| a grep of the Session for a marker that reached the agent (a hook's output, an injected reminder, a subagent's report) | `session:match` | `docs/checks.md:307`, `:320-403` |
-| a "did the MCP server come up" probe script | `environment:mcp-reachable`, asserted before any spend | `docs/checks.md:686` |
-| a PNG pipeline feeding the prompt | `image: generated:<name>` + `$MADBENCH_IMAGE_DIR` | `docs/harness.md:473-534` |
-| a CI wrapper mapping exit codes | `--fail-on-failure` | `docs/README.md:100-108` |
+| a "these variants differ only by X" guard | `guard_changes: {allow}` on the Experiment — the baseline is the first declared variant; every declared variant is audited, whichever `--variant` selects to run | madbench docs: *The Experiment file*; `schema.md` §9 |
+| a sentinel token planted to prove a file was read | `session:file-read` | madbench docs: *Checks* |
+| a grep of the Session for a marker that reached the agent (a hook's output, an injected reminder, a subagent's report) | `session:match` | madbench docs: *Checks* |
+| a "did the MCP server come up" probe script | `environment:mcp-reachable`, asserted before any spend | madbench docs: *Checks* |
+| a PNG pipeline feeding the prompt | `image: generated:<name>` + `$MADBENCH_IMAGE_DIR` | madbench docs: *The Harness* |
+| a CI wrapper mapping exit codes | `--fail-on-failure` | madbench docs: *madbench documentation*, "Exit codes" |
 | a version-string gate on the skill | `madbench version` against `MADBENCH_VERSION` (or `madbench skills --check`), and `madbench list` over a shipped example bench — a bench the skill teaches that the binary refuses to load is the finding | Step 0 |
 | a terminal scraper for the numbers | `--report-json` / `--report-dir` | below |
 
@@ -173,7 +174,7 @@ and is quoted verbatim, so they run through plain Bash.
 
 **It fails in the safe-looking direction.**
 A scenario that fails its checks exits **0**; `--fail-on-failure` opts back in; an errored
-scenario exits 1 unconditionally (`docs/README.md:88-112`). Observed live, madbench's own
+scenario exits 1 unconditionally (madbench docs: *madbench documentation*, "Exit codes"). Observed live, madbench's own
 last line after `madbench demo`:
 
 ```
@@ -296,7 +297,7 @@ timeout.** A bench carrying `acceptEdits` from the `--print` era was never getti
 from it; `bypassPermissions` is not a widening of access, it is the access it already had.
 
 Interactive needs magmux on this machine, **checked by capability, never by version** —
-preflight runs `magmux --help` and looks for the flags madbench passes (`docs/harness.md:1696-1724`).
+preflight runs `magmux --help` and looks for the flags madbench passes (madbench docs: *The Harness*).
 It checks only when some Scenario is interactive, and names `interactive: false` as a way out.
 
 **An interactive agent can stop and ask, and a Driver answers.** With no `driver:` block an
@@ -308,7 +309,7 @@ at all — what an A/B wants, since a model-answered question is a variable. `st
 the Driver write prompts of its own. A Driver speaks inside the Session, so what it says is
 part of what the Checks read. `driver:` on any harness but claude-code passes `list` and is
 refused at `preflight`. Grade it with `session:question-asked`, `session:driver-source`, `session:answer-verified`
-and `session:end-reason` (`docs/driving-a-session.md:49-113`; `checks-catalog.md`).
+and `session:end-reason` (madbench docs: *Driving a session*; `checks-catalog.md`).
 
 Use `harness: mock` for offline YAML development.
 
@@ -409,9 +410,9 @@ Looking comes first, though.
 Consult, in order:
 
 1. `madbench --help`, then `madbench help <command>` — the installed binary's own surface.
-2. `docs/checks.md`, `docs/metrics.md`, `docs/harness.md`, `docs/glossary.md` in the
-   madbench checkout (`docs/README.md` for exit codes; `docs/sandbox-and-testdata.md` for
-   staging; `docs/experiment-file.md` for Experiments).
+2. The madbench docs pages *Checks*, *Metrics*, *The Harness* and *Glossary* (*madbench
+   documentation* for exit codes, *Sandbox and testdata* for staging, *The Experiment file* for
+   Experiments), and the tutorials and reference published at https://madbench.web.app.
 3. The closed issues on the madbench repository.
 
 Three times in one session "madbench is missing X" turned out to be "X exists and was not
@@ -476,8 +477,8 @@ the workaround is unacceptable as a permanent answer.
   exempt from `madbench check`. A count ceiling is **not** exempt — fix `lte`-only bounds
   with a floor.
 - **An unprobed `environment:*` check is loud, never a pass.** `probe.enabled: false` leaves Reported
-  absent, and every `environment:*` Check then ERRORS (`docs/harness.md:1296-1298`); `madbench
-  check` lands an unprobeable Check outside the verdict (`docs/checks.md:904`).
+  absent, and every `environment:*` Check then ERRORS (madbench docs: *The Harness*); `madbench
+  check` lands an unprobeable Check outside the verdict (madbench docs: *Checks*).
   Read the bucket the control prints. `checks-catalog.md` §9 has the per-type table.
 - **`environment:mcp-reachable` takes the bench's document key**, never the tool's
   `plugin:…:…` spelling; a typo is caught at preflight, exit 3.
@@ -486,22 +487,22 @@ the workaround is unacceptable as a permanent answer.
   ERROR, not a FAIL: it never ran. `probe: {enabled: false, require: true}` is an error.
 - **An `image:` bench cannot be negative-controlled** — the mock is not `ImageCapable`. And an
   `image:` works on both drives: piped with the prompt on `--print`, pasted into turn 1 on an
-  interactive run (`docs/harness.md`, "On both drives").
+  interactive run (madbench docs: *The Harness*, "On both drives").
 - **Missing is not zero in `metrics:`.** `mean` of nothing is `n/a`; `sum` and `count` of
   nothing are a real `0`; a run-time throw is a `metric_error`, never a silent hole.
 - `assert-set` threshold defaults to **1.0**; set e.g. `0.66` for 2-of-3.
 - `exec`'s `cmd:` is written as you would type it: a string runs in bash and stops at its first
-  failing command; `shell:` names another (`docs/checks.md#how-a-command-runs`).
+  failing command; `shell:` names another (madbench docs: *Checks*, "How a command runs").
 - `latency` threshold is **milliseconds**, `cost` is **USD**, `levenshtein` is max edit distance.
 - `budget:` and `token_estimate:` are informational gauges — **not enforced**.
 - **`cwd:` moves the agent, not `Session.WorkDir`.** Checks still resolve against the root.
 - **No judge provider** (no `judges:` block AND no `ANTHROPIC_API_KEY`) → AI Check types fail
   at construction with a message naming the fix. Check judge config before your spelling. A
   judge declared with `provider: claude-code` needs no key: it runs the local `claude` on this
-  machine's login (`docs/checks.md:1324-1354`).
+  machine's login (madbench docs: *Checks*).
 - **A judge is a variable.** `votes: N` (a positive odd integer) asks it N times and takes
   the majority, so one noisy call cannot flip the verdict alone. An undecided vote is an ERROR,
-  not a FAIL (`docs/checks.md:1423-1452`).
+  not a FAIL (madbench docs: *Checks*).
 - String checks (`contains`, `regex`, …) grade ONLY the agent's final message, never files on
   disk — grade files with `exec`. There is **no `file:*` check family**.
 - **`Session.FinalOutput` follows a delegation.** If the parent ended its turn without
@@ -511,6 +512,6 @@ the workaround is unacceptable as a permanent answer.
   `defaults.bun:` / `defaults.python:`.
 - A Scenario can also be a **case directory** — `assert.yaml` plus an optional `input.md`,
   discovered when a directory is passed to `madbench`. Those two files are all it reads: a
-  `setup.sh` or `expected/` beside them is inert (`docs/sandbox-and-testdata.md:765-766`).
+  `setup.sh` or `expected/` beside them is inert (madbench docs: *Sandbox and testdata*).
 
 When debugging a failing or misbehaving bench, read `debugging.md`.

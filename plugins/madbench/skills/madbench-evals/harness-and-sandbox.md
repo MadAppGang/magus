@@ -2,8 +2,9 @@
 
 Reference for the `madbench-evals` skill, reached by path. How the agent is configured and
 driven, how much of the machine a run may touch, and the whole command line. The madbench
-release these files were written for is in `MADBENCH_VERSION` beside `SKILL.md`. `docs/<file>.md:<line>` citations point into the madbench
-checkout's `docs/` directory — never into `pkg/`, because the checkout builds `dev`.
+release these files were written for is in `MADBENCH_VERSION` beside `SKILL.md`.
+A capability claim names the madbench docs page it rests on by title (*Checks*, *Metrics*,
+*The Harness*, …), and links the page when https://madbench.web.app publishes it.
 
 ---
 
@@ -69,7 +70,7 @@ harness:
     edits:                                        # marked blocks replaced after dirs — §5
       - {file: commands/dev.md, between: ["<x>", "</x>"], with: ./fragments/x.md}
     plugins:                                      # plugin FOLDERS, staged as a registry — §6
-      - ./marketplace/plugins/benchproof          # tests/plugin-staging
+      - ./marketplace/plugins/benchproof          # a plugin folder in your bench's tree
     system_prompt: "You are terse."               # "" omits --system-prompt
   args: ["--permission-mode", "bypassPermissions"] # appended last
   probe:                                          # ask the tool what actually loaded — §7
@@ -141,7 +142,7 @@ claude --print \
 (§2a). The interactive command line ends the same way.
 
 The bracketed config block appears **only when `config.dirs` is declared** — §5
-(`agentEnv.args`, `pkg/harness/claudecode/agentenv.go`).
+(`agentEnv.args`).
 The first five flags are always present and never configurable:
 
 | Flag | Why |
@@ -149,7 +150,7 @@ The first five flags are always present and never configurable:
 | `--print` | non-interactive; there is no human to answer prompts |
 | `--verbose` | required by `--output-format stream-json` |
 | `--output-format stream-json` | one JSON event per stdout line — the Session source |
-| `--input-format text` | prompt on stdin as plain text — **flips to `stream-json` when the Scenario declares `image:`**, so the picture rides with the prompt (an interactive Scenario pastes it instead, §2a of `docs/harness.md`) |
+| `--input-format text` | prompt on stdin as plain text — **flips to `stream-json` when the Scenario declares `image:`**, so the picture rides with the prompt (an interactive Scenario pastes it instead, §2a of the madbench docs page *The Harness*) |
 | `--session-id <uuid>` | a **fresh** UUID per run, correlating the on-disk session file |
 
 > **`args:` is appended last, so it can collide.** Nothing stops you writing
@@ -170,16 +171,18 @@ harness:
   args: [--permission-mode, bypassPermissions]   # every Scenario, first
 scenarios:
   - name: classic
+    prompt: "Fix the failing test."
     harness:
       args: [--code-mode, "off"]                 # this Scenario only, after the bench's
   - name: auto                                   # no block: the bench's args only
+    prompt: "Fix the failing test."
 ```
 
 - The Scenario's block has **one key, `args:`**. Any other key fails as
   `scenario "classic": harness.<key>: unknown key`.
 - The argv is `<bench args> <scenario args>`. A single-value flag in both takes the Scenario's
   value; a list-valued one such as `--tools` or `--allowedTools` adds the Scenario's values to
-  the bench's, so a Scenario cannot narrow it (`docs/harness.md`, "A Scenario's own `args`").
+  the bench's, so a Scenario cannot narrow it (madbench docs: *The Harness*, "A Scenario's own `args`").
 - **Nothing is inherited.** A Scenario without the block gets the bench's args only.
   `defaultScenario.harness` fails at load as an unknown key.
 - Shape-checked by the same function as the bench's `harness.args`:
@@ -199,7 +202,8 @@ scenarios:
 defaults:
   interactive: true      # THE DEFAULT; false runs one non-interactive turn
 scenarios:
-  - description: "…"
+  - name: one-turn
+    prompt: "Fix the failing test."
     interactive: false   # per-Scenario override
 ```
 
@@ -238,7 +242,7 @@ a `*bool` so "said nothing" and "said false" stay distinguishable.
 as keystrokes (never a paste, which Claude Code may hand its model as `<pasted_content>`),
 and pastes a Scenario's `image:` into turn 1 by its file path. A turn written as a list of
 parts (`- type:` · `- paste:` · `- image:`, `clipboard: true`) pastes on purpose. An
-unrequested `<pasted_content>` ends the run as ERROR (`docs/harness.md`, "A turn written as
+unrequested `<pasted_content>` ends the run as ERROR (madbench docs: *The Harness*, "A turn written as
 parts"). Interactive runs need magmux ≥ 0.20.4, which types each prompt only as fast as the
 agent's input box takes it; preflight refuses an older one. A typed part after a `paste:` in the
 same turn is refused as not delivered.
@@ -246,12 +250,12 @@ same turn is refused as not delivered.
 **An interactive agent can stop and ask** (`AskUserQuestion`). The **Driver** answers it:
 every interactive claude-code bench gets the default answering Driver with no `driver:`
 block, `driver: false` turns it off, and `driver.answers:` scripts it
-(`docs/harness.md:800`, `docs/driving-a-session.md`).
+(madbench docs: *The Harness*, *Driving a session*).
 
 **Interactive needs magmux on THIS machine**, at every sandbox level, on PATH (or
 `harness.magmux_binary`, or `$MADBENCH_MAGMUX`). `madbench preflight` checks for it
 only when some Scenario is interactive, and the finding names `interactive: false` as a way
-out (`docs/harness.md:667-670`, `:1555`).
+out (madbench docs: *The Harness*).
 
 **magmux is checked by capability, never by version number.** Preflight runs `magmux
 --help` under a short timeout and looks for the flags madbench actually passes
@@ -260,7 +264,7 @@ binary reported. A version bound could not have verified it — 0.9.0 was cut fr
 that never contained 0.8.0's flags, and magmux ignores an unknown flag rather than refusing
 it, so against 0.9.0 the version read as satisfied and every interactive run waited out a
 twenty-second socket timeout. A `--help` that fails or times out is **advisory only**, and
-there is deliberately no upper bound (`docs/harness.md:1616`, `:1636-1662`).
+there is deliberately no upper bound (madbench docs: *The Harness*).
 
 > **`sandbox: container` + `interactive: true` works on macOS and Linux alike.** madbench runs
 > magmux on the host and the pane command enters the sandbox (`docker exec -t -i`), so both
@@ -270,7 +274,8 @@ there is deliberately no upper bound (`docs/harness.md:1616`, `:1636-1662`).
 
 ```yaml
 scenarios:
-  - prompt: "Remember the number 7. Just say OK."
+  - name: running-total              # the Scenario's id; a bench with no id for it fails to load
+    prompt: "Remember the number 7. Just say OK."
     follow_ups:
       - "Now add 5 to the number you remembered. Reply with only the total."
       - "Multiply that total by 2. Reply with only the result."
@@ -349,7 +354,7 @@ that starts with `/` or `!`: a lost Enter on a command is not recovered. A promp
 never taken ends the Scenario at its `timeout:` with `prompt N was not delivered`; one that is
 taken and not answered, with `prompt N was delivered at <time> and got no answer`. The row is an
 ERROR with no Checks. Its Session is kept with `incomplete` and `prompts` (when each prompt was
-sent and taken, and what ended its turn), and is never graded: `docs/harness.md`.
+sent and taken, and what ended its turn), and is never graded: madbench docs: *The Harness*.
 
 ### When a run's background work is finished
 
@@ -357,7 +362,7 @@ The Stop hook ends a **turn**, and a turn ends when the MAIN thread stops. Backg
 outlives it — a subagent, a Workflow, a background shell, a Monitor, an MCP call the CLI moved
 to the background — and reports back with a task notification that wakes the idle agent into a
 turn of its own. madbench therefore waits on
-the whole **job** (`docs/harness.md`, "When a run's background work is finished"). It is
+the whole **job** (madbench docs: *The Harness*, "When a run's background work is finished"). It is
 finished when the parent and every subagent sidecar have been quiet for the settle window, **no
 background task holds the Session**, every woken turn has ended, and any `idle_wait:` window has
 run out.
@@ -378,7 +383,7 @@ run out.
   `unknown` hold. A `persistent` Monitor never holds. A shell's or Monitor's state comes from the
   processes holding its output file, read through the sandbox (at `container` as the agent's own
   user). When a shell reads `stale`, and every reading that reads `unknown` instead, are in
-  `docs/harness.md`, "The five states": madbench never guesses a task finished. Subagents and
+  madbench docs: *The Harness*, "The five states": madbench never guesses a task finished. Subagents and
   Workflows are never `stale`. An MCP call has no
   output file and no process of its own, so it reads `unknown` while open, and is never
   signalled. Known limit: on a Linux host with `/proc` mounted `hidepid=1`, every reading at
@@ -427,20 +432,21 @@ its own copy of?**
 |---|---|---|---|---|
 | `none` | nothing — your real project directory, HOME, settings, environment | ❌ the agent edits your actual files | ❌ | ❌ |
 | `workspace` | the working tree | ✅ project; `~/.claude` restored afterwards | ❌ | ❌ |
-| `home` *(default)* | the working tree **and HOME** | ✅ | ✅ **on macOS** | ❌ |
+| `home` *(default)* | the working tree **and HOME** | ✅ | ✅ **on macOS** | `access: ro` **on macOS**; never `network: none` |
 | `container` | the whole machine | ✅ | ✅ | ✅ |
 
-(`docs/sandbox-levels.md:10-15`.) **`home` is a read boundary on macOS and nothing more**:
+(madbench docs: *Sandbox levels*.) **`home` is a read boundary on macOS, plus one write rule**:
 every in-sandbox launch runs behind a Seatbelt profile whose file reads are **denied by
 default** and re-opened only for a derived allow-set, so the run cannot read the machine
-around it. Writes are not denied at any local level and the network is not blocked. Linux
-has no such mechanism, so there `home` arranges state only (`docs/sandbox-levels.md:17-22`,
-`docs/glossary.md#sandbox`). A file the run needs from outside its tree — a hook script, an
+around it. The same profile denies writes under each `access: ro` share. No other write is
+denied at any local level, and the network is not blocked. Linux
+has no such mechanism, so there `home` arranges state only (madbench docs: *Sandbox levels*,
+*Glossary*, "Sandbox"). A file the run needs from outside its tree — a hook script, an
 MCP server's script — is unreadable at `home` on macOS until it is shared in or moved into
 the tree; preflight names the hook case, and the MCP preflight (§7a) catches the server case.
 
 Any other value is refused: `sandbox: unknown level "<value>" (want none, workspace, home,
-container)` (`internal/sandbox/level.go`); `docker`, the container runtime, gets its own
+container)`; `docker`, the container runtime, gets its own
 message pointing at `level: container` with `engine: docker`. It is a **load** error, so every command refuses it
 identically. Only `container` confines a process; `none` and `workspace` arrange state, and
 `home` arranges state and confines reads.
@@ -451,6 +457,7 @@ defaults:
 
 scenarios:
   - name: hermetic
+    prompt: "Fix the failing test."
     testdata: ./code
     sandbox:                 # long form: a level plus everything else
       level: container
@@ -466,7 +473,7 @@ scenarios:
         paths:
           - {from: ~/.cache/uv, to: ~/.cache/uv, access: rw}
           - {from: ./golden,    to: /opt/golden, access: copy}
-          - {from: /srv/corpus, to: /srv/corpus, access: ro}  # container only
+          - {from: /srv/corpus, to: /srv/corpus, access: ro}  # container: an absolute to: is container only
       env:
         CI: "1"              # literal values, checked into git — never secrets
 ```
@@ -478,7 +485,7 @@ host, before the workspace is seeded. `sandbox.provision.steps` run **once per S
 (per Scenario, per variant, per trial), inside that Session's fresh sandbox, after the harness
 staged `config.dirs` and `config.plugins` and before the agent starts, with the sandbox's
 environment (`share.env`, `share.secret_env`, `env:`) and the agent's HOME, but not the login
-credential the harness adds for the agent (`docs/sandbox-levels.md`, *Provision
+credential the harness adds for the agent (madbench docs: *Sandbox levels*, *Provision
 steps*).
 
 ```yaml
@@ -493,7 +500,7 @@ defaults:
 ```
 
 A string runs in bash and stops at its first failing command; `shell:` names another
-(`docs/checks.md#how-a-command-runs`).
+(madbench docs: *Checks*, "How a command runs").
 
 A failing step is an ERROR row before the agent starts (`provision steps failed: step 1
 […] exited 1`), so it costs no model call. Every step's argv, exit code, duration and last
@@ -539,7 +546,7 @@ own `pkill -f <pattern> || true`. Three limits:
   directory in with `share.paths`, or name a socket through a shared variable.
 
 A failing command fails the step: the step stops there
-(`docs/checks.md#how-a-command-runs`) and the Scenario is an ERROR row, so
+(madbench docs: *Checks*, "How a command runs") and the Scenario is an ERROR row, so
 a sweep that could not clear never reads as a clean start. At `home` on macOS a step cannot
 run a setuid program (`ps`, `top` fail with `Operation not permitted`); `pgrep`, `pkill` and
 `kill` work, also on processes outside the sandbox. Here-documents and temporary files work.
@@ -594,13 +601,60 @@ which shell you launched madbench from is not a property of the agent under test
 
 ### `home` — the default
 
-The working tree **and** HOME. **The sandbox sets `HOME = WorkDir`, so the testdata tree IS
-the run's `~/.claude`.** That single fact is what makes testdata seeding work for settings,
-skills, agents and `CLAUDE.md`.
+The working tree **and** HOME, as **two sibling directories** (madbench docs: *Sandbox levels*):
+
+```
+<tmp>/madbench-XXXXXX/
+├── work/                        your testdata; the agent's cwd; where Checks run
+└── home/                        HOME
+    ├── .claude/                 staged plugins, the composed config.dirs, a copy of <testdata>/.claude/
+    ├── .tmp/                    TMPDIR
+    └── .madbench-interactive/   madbench's own instrument
+```
+
+A seeded `<testdata>/.claude/` is **copied** into `home/.claude/`, so user-scope settings,
+skills, agents and `CLAUDE.md` resolve against HOME, and the workspace keeps its copy as
+project scope. The two diverge during the run: the CLI's writes land in `home/` only
+(madbench docs: *Sandbox levels*). A Check reading the corpus does not see `.claude`; one
+that wants the staged registry reads the home.
+
+**What a `home` run does not have.** The environment is built from `PATH` and `LANG` plus what
+the bench declares (madbench docs: *Sandbox levels*). On macOS the read set is the run's own
+tree, each `PATH` directory with its sibling `lib/`, `libexec/`, `share/` and `install/`, any
+`access: rw` share, the paths the harness declares, and a floor of OS directories
+(madbench docs: *Sandbox levels*). Everything else under your home is gone. Bring back each
+piece by declaring it:
+
+| Missing at `home` | Bring it back with |
+|---|---|
+| a dotfile or folder under `~` (`~/.gitconfig`, `~/.cache/uv`, a sibling checkout) | `share.paths`: `access: copy` (a snapshot), `rw` (live; writes reach the host), or `ro` (read-only; at this level on macOS only, and a hard error on Linux) (madbench docs: *Sandbox levels*) |
+| your `~/.claude`: plugins, skills, settings, `CLAUDE.md` | `config.plugins` (§6), `config.dirs` (§5), or a seeded `<testdata>/.claude/` |
+| a share on, above or inside `~/.claude`, `~/.claude.json` or `~/.madbench-interactive` | only `access: copy`; `rw` and `ro` there are refused, because madbench writes those paths before the agent starts (madbench docs: *Sandbox levels*) |
+| an environment variable | `share.env`, by name; `share.secret_env` for a credential — its value comes from the process environment, then `./.env`, then the macOS login keychain, and is redacted from the captured Session (madbench docs: *Sandbox levels*) |
+| the subscription login | nothing to declare: madbench forwards its token (`use_subscription: optional`, madbench docs: *Sandbox levels*) |
+| `/tmp` | write under `$TMPDIR` instead, which is inside the run's home; `/tmp/…` fails with `Operation not permitted` (madbench docs: *Sandbox levels*) |
+| an MCP server's files | write its `command`, `args` and `cwd` as absolute paths; madbench opens them and each script's own folder. A server that imports from above its folder (a `node_modules/` at the package root) needs that root shared, or the server staged through `config.dirs` or `config.plugins` (madbench docs: *Sandbox levels*; *The Harness*) |
+
+**First-run prompts are answered for you on the interactive path.** Above `none`, HOME is new,
+so the CLI sees a first run. Before launch madbench writes the answers into the run's
+`~/.claude.json`: onboarding done, the workspace trusted, the forwarded API key approved, and
+the `bypassPermissions` disclaimer accepted when the bench asked for that mode
+(`seedOnboarding`, madbench docs: *The Harness*).
+
+**MCP tools still ask for permission.** To let the agent call a server's tools without
+`bypassPermissions`, allow them by name in the bench's `harness.args`
+(madbench docs: *The Harness*):
+
+```yaml
+harness:
+  type: claude-code
+  args: [--allowedTools, mcp__notes]   # every tool of the server declared as "notes"
+```
 
 ### `container`
 
-The whole machine. The only level that enforces `network: none` and `access: ro`. The image
+The whole machine. The only level that enforces `network: none`; `access: ro` is enforced here
+and at `home` on macOS (madbench docs: *Sandbox levels*). The image
 needs util-linux's `setpriv` unless `user: root`: each command madbench starts inside enters as
 root, records its process group where the agent cannot rewrite it, and becomes the container's
 user with `setpriv`. busybox and a bare alpine have only busybox's, which cannot change the uid,
@@ -612,7 +666,7 @@ that names a path glibc loads code or data from (`LD_PRELOAD`, `LD_LIBRARY_PATH`
 of them, and restores them for the container's user. A variable off that list reaches root as
 the image set it: `TZ`, which can name the zone file glibc reads, and musl's `MUSL_LOCPATH`.
 
-The paths root trusts are one list, written out once: `docs/sandbox-levels.md`, *The paths
+The paths root trusts are one list, written out once: madbench docs: *Sandbox levels*, *The paths
 root trusts* (the PATH directories above, the loader's library directories and files,
 `/run/madbench-exec`, `/proc/self/status`). Two rules hold them:
 
@@ -705,8 +759,7 @@ every dirs entry, in order, each seeing the ones before. Each marker must be a w
 the file exactly once (exact match, no trimming), START before END; the fragment replaces
 START..END inclusive and must itself open with START and close with END. Missing, repeated or
 out-of-order markers, a `file` outside the tree, a missing fragment, and `edits` without
-`dirs` are errors naming `harness.config.edits[<i>]`. `with: ""` skips the edit. Worked
-example: `tests/model-selection/`.
+`dirs` are errors naming `harness.config.edits[<i>]`. `with: ""` skips the edit.
 
 **The guard compares the composed tree file by file**, as `harness/config/files/<relative
 path>` (§5a). Two variants whose `dirs:` lists differ but compose to identical trees have no
@@ -753,7 +806,7 @@ are not under it: `allow: [scenario/*/harness/args]` covers every Scenario's, an
 harness:
   type: claude-code
   config:
-    plugins:                                          # tests/plugin-staging/madbench.yaml
+    plugins:
       - ./marketplace/plugins/benchproof              # the plugin FOLDER
 ```
 
@@ -763,8 +816,8 @@ plugin's identity `<name>@<marketplace>` is **derived**. `<name>` comes from its
 `plugin.json`; `<marketplace>` from the marketplace checkout that contains the folder (the
 nearest enclosing `.claude-plugin/marketplace.json` whose entries source it), or from the
 registry cache the folder sits in. A folder that belongs to no marketplace gets one madbench
-writes for it. Two entries resolving to the same identity are an error. A runnable worked
-example is `tests/plugin-staging/` in the madbench repository: its folder derives
+writes for it. Two entries resolving to the same identity are an error. A folder whose
+`plugin.json` names `benchproof`, inside a marketplace named `madbench-proof`, derives
 `benchproof@madbench-proof`.
 
 madbench stages the folders into the run's `~/.claude` as an installed, **user-scoped,
@@ -777,6 +830,69 @@ the bench.
 Use `config.plugins` alone when the bench measures the plugin as a user meets it; add
 `config.dirs` when it measures a declared, confined `.claude`. Plugin staging needs sandbox
 level `home` or higher.
+
+### Running against one chosen version of a plugin
+
+**The staged set replaces the host's plugins; it does not add to them.** At `home` the run's
+HOME is its own directory, so the registry madbench writes there is the only one the CLI finds:
+`~/.claude/plugins/installed_plugins.json` and `known_marketplaces.json` hold the plugins the
+bench staged and nothing else, and `settings.json`'s `enabledPlugins` gains exactly those
+(madbench docs: *The Harness*, *Sandbox levels*). Your installed plugins,
+their versions and their marketplaces do not reach the run. To run one version of a plugin,
+name its folder: the folder's own `plugin.json` decides the version staged, never the
+directory name (fact 3, madbench docs: *The Harness*).
+
+```yaml
+harness:
+  type: claude-code
+  config:
+    plugins:
+      - ~/.claude/plugins/cache/magus/dev/9.6.1   # this version, and no other plugin
+```
+
+A plugin whose `plugin.json` declares `dependencies:` needs each one staged too, or it loads
+nothing and says so only in `claude plugin list`; `preflight` names the missing one
+(madbench docs: *The Harness*).
+
+**Swapping one plugin is an Experiment whose variants differ only in that list.** A list param
+fills the key whole (madbench docs: *The Harness*), and the guard names each staged plugin
+`harness/config/plugins/<id>/…` (§5a), so the allow entry is the directory above them:
+
+```yaml
+# bench: harness.config.plugins: "{{plugins}}", with params: {plugins: []}
+bench: ./madbench.yaml
+guard_changes:
+  allow: [harness/config/plugins]       # or harness/config/plugins/dev@magus for that one plugin
+variants:
+  - name: dev-9-6
+    params: {plugins: [~/.claude/plugins/cache/magus/dev/9.6.1]}
+  - name: dev-9-10
+    params: {plugins: [~/.claude/plugins/cache/magus/dev/9.10.0]}
+```
+
+Both folders derive the same identity, `dev@magus`, so the guard reports the swap as
+changes under `harness/config/plugins/dev@magus/…`: the files that differ and the
+`@manifest` version (madbench docs: *Instruction variants*). Any other difference between
+the variants is **FORBIDDEN CHANGES**. A variant with `plugins: []` is the no-plugin baseline.
+
+### What the copy does with a staged plugin folder
+
+A staged folder is copied into `~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/` by
+the same rules as a `config.dirs` tree (madbench docs: *The Harness*):
+
+| In the plugin folder | In the run |
+|---|---|
+| a regular file | copied, mode kept, so hook scripts stay executable |
+| a symlink to a file | a regular file holding the target's bytes |
+| a symlink to a directory | **nothing** — the directory is not copied and no link is made |
+| a dangling symlink | nothing |
+| `.git/`, `node_modules/`, `.DS_Store` | left out |
+
+So a plugin that reaches a directory through a link, or an MCP server that needs its
+`node_modules/`, arrives without it. Replace the link with the directory, and give the server
+a command that does not depend on an installed `node_modules/`. This is not how `testdata:` is
+copied: there a link inside the tree is recreated as a relative link, and a link out of it is
+copied as its target, directories included (madbench docs: *Sandbox and testdata*).
 
 ---
 
@@ -802,9 +918,9 @@ and the `environment:*` Checks grade it.
   to do with the run; and the **MCP preflight** (§7a), one `initialize` + `tools/list`
   handshake per declared server. The plugin channel is skipped when the bench declares
   neither `config.plugins` nor `config.dirs`. **`enabled: false` leaves Reported absent and
-  launches no new process, MCP included**; upstream's `harness.md` says every
+  launches no new process, MCP included**; madbench docs: *The Harness* says every
   `environment:*` Check then ERRORS, while `madbench check` lands an unprobeable check
-  **outside the verdict** rather than in the error bucket (`docs/checks.md`). Either way it
+  **outside the verdict** rather than in the error bucket (madbench docs: *Checks*). Either way it
   is loud and never a pass — read the bucket the control prints rather than predicting it.
 - **`details:`** adds one exec per plugin for the per-kind breakdown, capped at 8, so a bench
   staging a large registry cannot turn one run into forty process launches. At the default a
@@ -827,18 +943,20 @@ A bench that declares MCP servers gets one extra step before the agent launches:
 **starts each declared server itself, from inside this run's sandbox, and speaks MCP to it.**
 Servers are found on all three routes the CLI accepts — a `--mcp-config` value in `args:`
 (JSON or file), a staged plugin's own `.mcp.json`, and the `.mcp.json` `config.dirs` composes
-(`docs/harness.md:1338-1339`). It exists because the alternative is a silent absence
+(madbench docs: *The Harness*). It exists because the alternative is a silent absence
 discovered after a full run has been paid for — one reported grid was 264 scenarios and
-about $32, and it measured a tool that had never existed (`docs/harness.md:1341-1346`).
+about $32, and it measured a tool that had never existed (madbench docs: *The Harness*).
 **Before grading whether an agent used a capability, prove the capability was present.**
 
 | Outcome | Means | Under `require: true` |
 |---|---|---|
 | **connected** | answered `initialize`, and `tools/list` where it declared the capability; tool count recorded, zero is a real answer | proceeds |
 | **failed** | launched and did not complete; the row carries the server's own words — JSON-RPC error, **stderr tail**, exit status | **refuses, before any spend** |
-| **UNPROBED** | madbench could not construct a launch at all: remote `type: http`/`sse`, a `${…}` it does not own, a relative `command`, a `cwd` outside the sandbox | proceeds |
+| **UNPROBED** | madbench could not construct a launch or dial at all: a `${…}` it does not own, a relative `command`, a `cwd` outside the sandbox, a plugin.json bundle; a remote entry that is `ws`, has a `headersHelper`, runs at level `container`, or answers with a sign-in (401/403/`WWW-Authenticate`) | proceeds |
 
-(`docs/harness.md:1356-1360`.) Grade it with `environment:mcp-reachable` — see
+A remote `type: http`/`sse` entry is dialled from the host with its declared `headers`, through the proxy the sandbox env names, url userinfo sent as Basic auth, and graded like a launched one. No redirect is followed: a 3xx is unprobed, its reason naming the scheme, host and port to declare instead.
+
+(madbench docs: *The Harness*.) Grade it with `environment:mcp-reachable` — see
 `checks-catalog.md` §9 for how that differs from `environment:mcp-connected`.
 
 **The static half runs at `madbench preflight` time, with no sandbox and no launch.** It
@@ -846,10 +964,10 @@ takes the `Config` alone, reads the declarations from the same three routes, and
 declared setup complete?* — the document opened and declared something, the entry can be
 launched as a stdio server at all, `command` resolves on this machine, every absolute
 `$`-free arg and `cwd` exists — with severity mirroring `probe.require` so preflight
-and the run-time gate can never disagree (`docs/harness.md:1645-1665`). It also pairs every
+and the run-time gate can never disagree (madbench docs: *The Harness*). It also pairs every
 top-level `environment:mcp-reachable` value against that list and refuses a name nothing
-declares (`docs/harness.md:1623`, `:1631-1634`). At `sandbox: container` none of it is
-asked, because the filesystem is the image's (`docs/harness.md:1680-1682`).
+declares (madbench docs: *The Harness*). At `sandbox: container` none of it is
+asked, because the filesystem is the image's (madbench docs: *The Harness*).
 
 When the staged and reported families disagree, the console prints one warning block:
 
@@ -914,7 +1032,7 @@ file seeded into `testdata:`.
 | `list` | list discovered benches and scenarios |
 | `preflight` | check every Harness binary, API key, runtime and daemon a run needs, before any spend |
 | `init` | write a starter bench you can run immediately |
-| `report` | read stored reports: `ls`, `show`, `compare`, `history` (`cmd/madbench/report_cmd.go`) |
+| `report` | read stored reports: `ls`, `show`, `compare`, `history` (`madbench help report`) |
 | `grade` | **positive control** — re-grade a recorded Session offline and compare to the recorded verdicts |
 | `check` | **negative control** — run under the mock harness and require every graded check to fail |
 | `key` | store madbench's API keys in the macOS login keychain instead of a file: `set`, `get`, `list`, `rm` |
@@ -960,7 +1078,7 @@ Read off `madbench --help` on the installed binary; the table is a map, not the 
 
 One rule, applied everywhere: **nonzero when madbench itself is in question, zero when a
 measurement came out low.** A graded miss is a result; a session that never graded is a
-fault (`docs/README.md:88-112`).
+fault (madbench docs: *madbench documentation*, "Exit codes").
 
 | Code | Means | When |
 |---|---|---|
@@ -978,10 +1096,10 @@ exit 0: 1 scenario failed — scenario outcomes, not a harness crash
 `--fail-on-failure` is opt-in because every CI reads nonzero as a broken job, and a bench
 exists to measure *how often* an agent gets it right — a control run that is supposed to
 fail is a working control. It governs **failed** scenarios only: an **errored** one exits 1
-either way, and no flag turns that off (`docs/README.md:105-108`). A CI job that treats
+either way, and no flag turns that off (madbench docs: *madbench documentation*, "Exit codes"). A CI job that treats
 nonzero as its failure signal without the flag reads a bench whose every scenario failed as
 green. Every nonzero exit closes with a line saying which of these it was, so a wrapping
-CI job does not report `exit 1` as a crash (`docs/README.md:111-112`).
+CI job does not report `exit 1` as a crash (madbench docs: *madbench documentation*, "Exit codes").
 
 Env vars: `MADBENCH_MOCK_RICH=1` · `MADBENCH_LOCKFILE_REQUIRED=1` (CI lockfile enforcement) ·
 `MADBENCH_ALLOW_HOST_WRITES=1` · `MADBENCH_MAGMUX` · `MADBENCH_CLAUDISH`.
