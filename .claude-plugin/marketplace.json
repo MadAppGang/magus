@@ -875,7 +875,7 @@
       "name": "terminal",
       "source": "./plugins/terminal",
       "description": "Slot-addressed terminal control over tmux or herdr. Runs interactive commands, dev servers, test watchers, CI waiters, REPLs and TUI apps in numbered helper slots \u2014 beside the user, in a window of their own, or isolated from view \u2014 that the server places and owns, so an agent never holds a pane id.",
-      "version": "5.9.2",
+      "version": "5.10.0",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -893,6 +893,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "5.10.0",
+          "date": "2026-12-30",
+          "kinds": [
+            "Changed"
+          ],
+          "summary": "A long job runs where you can see it, also when you ask only for its result"
+        },
         {
           "version": "5.9.2",
           "date": "2026-12-06",
@@ -926,14 +934,6 @@
             "Changed"
           ],
           "summary": "Window slots: a third kind of slot, for long jobs the user wants to look at"
-        },
-        {
-          "version": "5.7.0",
-          "date": "2026-11-26",
-          "kinds": [
-            "Changed"
-          ],
-          "summary": "The tui-navigator agent gets every tool of its session, MCP tools included"
         }
       ]
     },

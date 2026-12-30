@@ -9,8 +9,8 @@ Every terminal operation is addressed by a **slot** — a small integer naming a
 | Kind | Where it opens | For |
 |---|---|---|
 | **Beside** (slot 1 by default) | a pane next to Claude, in the window you are looking at | things you use while Claude works: a dev server, a watcher |
-| **Window** (`window: true`) | a tmux window or herdr tab of its own, titled `agent:N`; your focus does not move | a long job you want to look at, not in the window you type in: a CI run, a deploy, a bench run |
-| **Isolated** (`isolated: true`) | a private tmux server nobody sees | builds, tests, REPLs Claude only reads |
+| **Window** (`window: true`) | a tmux window or herdr tab of its own, titled `agent:N`; your focus does not move | a job you would otherwise wait for blind, also when you ask only for its result: a CI run, a deploy, a slow build, a bench run |
+| **Isolated** (`isolated: true`) | a private tmux server nobody sees | quick work, REPLs only Claude drives, and anything you say you do not want to see |
 
 Claude never holds a pane id, never takes one of your panes unless you offer it, and only ever holds the slots its own session opened.
 

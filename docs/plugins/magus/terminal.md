@@ -7,7 +7,7 @@ Slot-addressed terminal control over tmux or herdr. Runs interactive commands, d
 
 | | |
 |---|---|
-| Version | `5.9.2` |
+| Version | `5.10.0` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 9 |
 | Subagents | 1 |
@@ -36,7 +36,7 @@ Prefer to do it by hand? [Installing Magus](../../guides/install.md) has the man
 - Use for raw keystrokes when /terminal:run, /terminal:repl, or /terminal:tui do not fit — `send`
 - Use for dev servers, test watchers, log tailing, builds, and CI or deploy waiters — `watch`
 - Use when monitoring terminal output for jest, vitest, pytest, go test, cargo, webpack, vite, or vercel — `framework-signals`
-- Use when running interactive commands, starting dev servers, watching tests or CI runs, querying databases, or working beside users — `terminal-interaction`
+- Use when they will wait on a job, a server or an interactive program, even if they ask only for the result — `terminal-interaction`
 - Use when navigating vim, nano, htop, less, psql, lazygit, k9s, tig, btop, or sending keystrokes to a database shell — `tui-navigation-patterns`
 
 ## Commands
@@ -74,7 +74,7 @@ Dispatched with the Agent tool, each in its own context window.
 | | Skill | What it covers |
 |---|---|---|
 | ● | `terminal:tdd-workflow` | Drives a Red-Green-Refactor state machine for TDD with terminal test watchers. Use when running TDD in watch mode or iterating on failing tests with jest, vitest, cargo watch, or pytest-watc… |
-| ● | `terminal:terminal-interaction` | Slot-addressed patterns for interactive terminal access. Use when running interactive commands, starting dev servers, watching tests or CI runs, querying databases, or working beside users. |
+| ● | `terminal:terminal-interaction` | Keeps the user from waiting blind by showing work as it runs. Use when they will wait on a job, a server or an interactive program, even if they ask only for the result. |
 | ● | `terminal:tui-navigation-patterns` | Provides key sequences and navigation patterns for common TUI apps. Use when navigating vim, nano, htop, less, psql, lazygit, k9s, tig, btop, or sending keystrokes to a database shell. |
 | ○ | `terminal:framework-signals` | Provides pass/fail/running/idle output markers for 15+ test, build, and deploy tools. Use when monitoring terminal output for jest, vitest, pytest, go test, cargo, webpack, vite, or vercel. |
 | ▸ | `terminal:workspace-setup` | Orchestrates tmux or herdr workspaces — dashboards, watch/entr monitors, one command on many hosts — on numbered helper slots. |

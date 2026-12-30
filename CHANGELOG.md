@@ -4,6 +4,18 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [terminal 5.10.0] - 2026-12-30
+
+### Changed
+
+- **A long job runs where you can see it, also when you ask only for its result.** "Train the model
+  and tell me the final loss" now opens a pane or a window beside your work, where before it ran in
+  a hidden background shell. Quick commands stay out of sight, and so does any job you say you do
+  not want to see. On Opus 5.6, long jobs were visible in 24 of 24 test sessions, against 6 of 48
+  before. The rules for deploys and for commands that cannot be undone are unchanged.
+
+---
+
 ## [dev 9.11.0] - 2026-12-30
 
 ### Added

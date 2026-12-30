@@ -1,6 +1,6 @@
 ---
 name: terminal-interaction
-description: Slot-addressed patterns for interactive terminal access. Use when running interactive commands, starting dev servers, watching tests or CI runs, querying databases, or working beside users.
+description: Keeps the user from waiting blind by showing work as it runs. Use when they will wait on a job, a server or an interactive program, even if they ask only for the result. If it is quick or they want it hidden, use Bash.
 user-invocable: false
 ---
 
@@ -12,13 +12,19 @@ This skill teaches Claude how to use `tmux-mcp` for interactive terminal access:
 
 Every pane is addressed by a **slot** — an integer 1–64 — and by nothing else. You never hold a pane id; the server keeps the slot→pane map and places panes itself.
 
+**Ask one question first: will the user sit waiting while this runs?** You can read a hidden job's output; they cannot, so to them a hidden job looks the same as a stuck one.
+
+- **Yes, they will wait**: show it in a visible slot. A request for only the final answer ("tell me when", "what is the number") does not mean they want the work hidden; it means they are waiting for it.
+- **No, the answer comes back in a few seconds**: use Bash or an isolated slot. A pane that opens and is done at once only disturbs them.
+- **They said they do not want to see it**: keep it in Bash or an isolated slot, however long it takes.
+
 **A slot is one of three kinds, chosen when it is created:**
 
 | Kind | How to ask | Choose it when |
 |---|---|---|
 | **Beside** | omit both flags on an empty slot (slot 1 by convention) | The user works with it while you work: a dev server they open in a browser, a watcher they glance at. It opens in the window they are looking at. |
-| **Window** | `window: true` on slot 2 or higher | A long job the user wants to be able to look at, but not in the window they type in: a CI run, a deploy rollout, a bench run, an agent CLI. It opens in a window (or tab) of its own, focus does not move, and the window is titled with the slot and the command. |
-| **Isolated** | `isolated: true` on slot 2 or higher | Nobody needs to watch it: builds and test runs you only read the result of, REPLs you drive, one-shot commands. A pane nobody can see, on a private terminal server. |
+| **Window** | `window: true` on slot 2 or higher | A job that takes a while and ends by itself, also when the user asked only for its result: a CI run, a deploy rollout, a slow build or test suite, a bench run, an agent CLI. It opens in a window (or tab) of its own, focus does not move, and the window is titled with the slot and the command. |
+| **Isolated** | `isolated: true` on slot 2 or higher | The work is quick, the user said they do not want to see it, or it is a REPL only you drive. A pane nobody can see, on a private terminal server. For a quick command that needs no terminal, plain Bash is enough. |
 
 - **Omit `slot` and you get slot 1.** It is beside the user only while it is empty or already beside: a call that states no kind uses whatever kind the slot holds, so a slot 1 opened as a window or isolated pane stays one.
 - **Call `list-slots` before choosing a number when you may already hold slots** (after compaction, or when resuming). Reusing a number reuses its pane, whatever its kind.
@@ -27,10 +33,10 @@ Every pane is addressed by a **slot** — an integer 1–64 — and by nothing e
 
 | Scenario | Tool | Kind |
 |---|---|---|
-| One-shot command, nobody needs to watch | `execute-command` with `isolated: true`, no slot | creating (ephemeral) |
+| Quick command, or one the user does not want to see | `execute-command` with `isolated: true`, no slot (or Bash, when it needs no terminal) | creating (ephemeral) |
 | One-shot command beside the user | `execute-command` | creating |
 | Start a process, block until it is ready | `start-and-watch` | creating |
-| Long job the user wants to follow, outside their window | `start-and-watch` with `window: true`, slot 2+ (§9b) | creating |
+| Job that takes a while, unless the user does not want to see it | `start-and-watch` with `window: true`, slot 2+ (§9b) | creating |
 | Type into a pane (commands, keys) | `send-keys` | creating |
 | Multi-step REPL session | `run-in-repl` | creating |
 | Show text to the user in a pane | `write-to-display` | creating |
@@ -319,7 +325,7 @@ For framework-specific pass/fail/running/idle markers, **read** `${CLAUDE_PLUGIN
 
 ## 9. Workflow examples
 
-### Example A: one-shot command (ephemeral)
+### Example A: quick command (ephemeral)
 
 ```
 mcp__plugin_terminal_mux__execute-command({ command: "npm test", isolated: true })
@@ -360,7 +366,7 @@ mcp__plugin_terminal_mux__close-pane({ slot: 1 })
 
 **Key rules:** name no pane, only a slot; check `created` on every creating response; pass no direction; the pane may hold whatever the user typed into it since (§1d) — only `isolated: true` gives a pane nobody else touches.
 
-### Example G: tell the user a long command finished
+### Example G: a long command the user does not want to see, with a notice when it ends
 
 ```
 mcp__plugin_terminal_mux__start-and-watch({ slot: 2, isolated: true, command: "npm run build", triggers: "exit", timeout: 1500 })
@@ -373,9 +379,9 @@ mcp__plugin_terminal_mux__notify({ message: "Build complete" })
 
 `notify` is one-way. It cannot tell you whether the build passed — the WatchResult does, so the message follows it.
 
-### Example H: a GitHub Actions run the user wants to follow
+### Example H: a job that takes a while, in a window of its own
 
-**Use when**: "watch the CI run", "keep an eye on the deploy", "let me see it while you wait" — a long job the user wants to look at, not in the window they type in.
+**Use when**: "watch the CI run", "keep an eye on the deploy", "let me see it while you wait" — and any other job that takes a while, even when the user asked only for the result. Not when they said they do not want to see it.
 
 ```
 mcp__plugin_terminal_mux__start-and-watch({ slot: 2, window: true, command: "gh run watch 4242 --exit-status", triggers: "exit", timeout: 1500 })
@@ -408,7 +414,7 @@ The command names its directory: in a borrowed pane it may run in a subshell (§
 
 ## 9b. Long visible tasks
 
-A job that ends by itself is watched with `triggers: "exit"` only, and pass or fail is read from `exitStatus` and `exitCode`. `error` stays only on jobs that never end on their own, where an error line is the only failure signal. **On every row, `exitStatus: "unknown"` is never a pass: read the screen with `capture-pane` and say the result is unconfirmed.** A watch that times out is re-watched with `watch-pane`, never restarted. Deploy rows follow the deploy rule (§11b): a deploy the user asked for, in so many words, is run; a deploy that is your own idea, or only implied by a broader task, waits for a yes. A waiter that only observes needs no approval.
+These are the jobs a user waits on, so they are visible by default, and the user can opt out: when they say they do not want to see one, run it in Bash or an isolated slot. A job that ends by itself is watched with `triggers: "exit"` only, and pass or fail is read from `exitStatus` and `exitCode`. `error` stays only on jobs that never end on their own, where an error line is the only failure signal. **On every row, `exitStatus: "unknown"` is never a pass: read the screen with `capture-pane` and say the result is unconfirmed.** A watch that times out is re-watched with `watch-pane`, never restarted. Deploy rows follow the deploy rule (§11b): a deploy the user asked for, in so many words, is run; a deploy that is your own idea, or only implied by a broader task, waits for a yes. A waiter that only observes needs no approval.
 
 The Verified column says whether the row's command and reading were checked against a real run. An **unverified** row is the documented behaviour of that tool; confirm it on the first real run before relying on it.
 
@@ -416,8 +422,8 @@ The Verified column says whether the row's command and reading were checked agai
 |---|---|---|---|---|---|
 | GitHub Actions run | window | `gh run watch <id> --exit-status` | `triggers: "exit"`, `timeout: 1500`; re-watch on timeout | exited 0 = the run succeeded. Non-zero is not yet a verdict: run `gh run view <id> --json status,conclusion` with execute-command. `conclusion` `failure`, `cancelled` or `timed_out` = the run failed; any other answer, or an error, = say it is unconfirmed and show the watcher's output | yes |
 | ECS deployment, wait | window | `aws ecs wait services-stable --cluster <c> --services <s>` | `triggers: "exit"`, `timeout: 1500` | 0 = stable; non-zero = not stable, or the waiter itself errored: read the last screen lines to tell which. The command that starts the deploy follows the deploy rule (§11b) | unverified |
-| Test suite | isolated, or window if the user asks to watch | `bun test`, `go test ./...`, `npm test`, `pytest` | `triggers: "exit"` | 0 = pass; non-zero = failures, named in `output` (framework-signals has the markers) | yes |
-| Build | isolated or window | `bun run build`, `go build ./...` | `triggers: "exit"` | 0 = built | yes |
+| Test suite | window when it takes a while or the user asks to watch; isolated when it is quick or the user does not want to see it | `bun test`, `go test ./...`, `npm test`, `pytest` | `triggers: "exit"` | 0 = pass; non-zero = failures, named in `output` (framework-signals has the markers) | yes |
+| Build | window when it takes a while; isolated when it is quick or the user does not want to see it | `bun run build`, `go build ./...` | `triggers: "exit"` | 0 = built | yes |
 | Dev server | beside | `bun run dev` | `pattern` from framework-signals, `triggers: "exit,error"` | ready = the pattern matched while `exitStatus` is `running`; failed = `exit` with a non-zero code, or `error` | yes |
 | Log tail | beside or window | `tail -F <file>`; `kubectl logs -f <pod>` | started with `send-keys`; then `watch-pane` with `triggers: "pattern:<x>"`. It never ends on its own | a pattern match, or a timeout; close the slot when done | `tail -F` yes; kubectl unverified |
 | Terraform plan | window | `terraform plan -detailed-exitcode` | `triggers: "exit,user_input"` | 0 = no changes, 2 = changes, 1 = error. `apply` follows the deploy rule (§11b) | unverified |
