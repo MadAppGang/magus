@@ -39,7 +39,7 @@ of truth, and the engine forwards emitted events only as cosmetic progress for t
 | `Prompt` | the Scenario's `prompt:`, after `{{param}}` substitution |
 | `Images` | the Scenario's `image:`, as host paths resolved against the bench file |
 | `Vars` | the Scenario's `vars:` |
-| `WorkDir` | `sandbox.WorkDir()` — the seeded tmpdir, **and the agent's `HOME`** |
+| `WorkDir` | `sandbox.WorkDir()` — the seeded tmpdir the agent works in. At level `home` the agent's `HOME` is its own folder beside it; at `container` this is the host path of the one directory the guest sees as both |
 | `Env` | `sandbox.Env()` — the scrubbed environment |
 | `Timeout` | Scenario `timeout:` > bench `defaults.timeout:` > **300s**; a value at either position that is not a positive duration is refused at load |
 | `Capture` | Scenario `capture:` > `defaults.capture:` > `log` |
@@ -244,7 +244,8 @@ and pastes a Scenario's `image:` into turn 1 by its file path. A turn written as
 parts (`- type:` · `- paste:` · `- image:`, `clipboard: true`) pastes on purpose. An
 unrequested `<pasted_content>` ends the run as ERROR (madbench docs: *The Harness*, "A turn written as
 parts"). Interactive runs need magmux ≥ 0.20.4, which types each prompt only as fast as the
-agent's input box takes it; preflight refuses an older one. A typed part after a `paste:` in the
+agent's input box takes it; preflight refuses an older one. Run 0.20.10 or later: older builds can
+fail to deliver the first prompt, or one of several lines, and can hang on macOS. A typed part after a `paste:` in the
 same turn is refused as not delivered.
 
 **An interactive agent can stop and ask** (`AskUserQuestion`). The **Driver** answers it:
@@ -682,11 +683,20 @@ root trusts* (the PATH directories above, the loader's library directories and f
   included), every entry in the command directories and every entry under the library
   directories must be root's and not group- or world-writable — a sticky `/run` included — or
   the sandbox is refused, naming the path, owner and mode. Symlinks are followed to their
-  targets; a symlink to nothing among the listed paths, or a walk that cannot finish, is
-  refused. A symlink's target's own parent directories are not checked.
+  targets; a symlink to nothing among the listed paths is refused, an entry linked to nothing
+  inside them is skipped. The command directories are read one level deep without following a
+  link while walking, each entry judged by its target, so a link back to the directory
+  (`/usr/bin/X11 -> .`) passes; the library directories are walked whole following links, and
+  a loop there, a command linked to itself, or a directory either walk may not read, is
+  refused. Only entries that fail the rule are read, so a root-owned name with a line break
+  passes. One exception: a library entry that is itself a symlink whose own text is
+  `/dev/null` (a masked systemd unit) passes when its target is root's null device, because
+  nothing can be stored in it; it is checked by device number. A command linked to
+  `/dev/null`, or a longer chain of links ending there, gets no exception. A symlink's
+  target's own parent directories are not checked.
 
-The image also needs `od` and `tr`; `find` and `stat` unless its user is root; and `readlink`
-when the bench declares `share.paths`. The container user's uid, gid and groups are read from
+The image also needs `od` and `tr`; `find`, `stat` and `readlink` unless its user is root;
+and `readlink` when the bench declares `share.paths`. The container user's uid, gid and groups are read from
 `/proc/self/status` when the sandbox is made, in an exec of that user's with those load-path
 variables set empty, through `od` and `tr` looked up in `/usr/sbin:/usr/bin:/sbin:/bin` and never
 in that user's PATH; an image without them there is refused with a message naming the tool. The

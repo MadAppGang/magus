@@ -1,6 +1,6 @@
 {
   "name": "madbench",
-  "version": "0.13.7",
+  "version": "0.13.8",
   "description": "Toolkit for madbench, MadAppGang's Go harness for benchmarking agentic coding tools. Carries madbench's own skills with /madbench:madbench as the entry point, checks them against the installed madbench, and runs benches in a visible pane through the madbench:bench agent.",
   "author": {
     "name": "MadAppGang",
@@ -56,6 +56,7 @@
           "madbench",
           "version"
         ],
+        "minVersion": "0.46.0",
         "install": [
           {
             "via": "brew",
@@ -67,14 +68,14 @@
           {
             "via": "release",
             "repo": "MadAppGang/madbench-releases",
-            "tag": "v0.67.1",
+            "tag": "v0.67.2",
             "asset": "madbench_{os}_{arch}.tar.gz",
             "binary": "madbench",
             "sha256": {
-              "darwin_amd64": "d9269a6a918277159bcfcc07dc6971afa12ead92ad7cd21365c1eb0c694e2131",
-              "darwin_arm64": "51c06d604759d1b7e10b6971f5a8d92ed607cd64b8646382989ef72645cfcb96",
-              "linux_amd64": "c2d4d6e275a6f43f89f99806d9122b2579d295f2a96f0177de05a2888b3fa42a",
-              "linux_arm64": "dfd1dc0dce19c7955d6d3b5c27d8e0d7858b9847141f3bd44a0f36f8edd6f789"
+              "darwin_amd64": "2ce70481f9244c9e90878c5450aca309108c41c9a2da16dfeefa95d439138a8a",
+              "darwin_arm64": "deeaf6bcf696854ed490bdd0b55b1175e70b80f00a83a402899ecb526a2bb204",
+              "linux_amd64": "7c4cb9f797ee006408bb5ae49f709c94fff71d49b540ddc20e092db3d2ae077b",
+              "linux_arm64": "9c29196cd6b87a3f957aef28cb7898da33fea1560d90a109871f73f7aaddf48f"
             }
           }
         ]
@@ -85,6 +86,7 @@
           "magmux",
           "--version"
         ],
+        "minVersion": "0.20.10",
         "install": [
           {
             "via": "brew",
@@ -96,14 +98,14 @@
           {
             "via": "release",
             "repo": "MadAppGang/magmux",
-            "tag": "v0.20.9",
+            "tag": "v0.20.10",
             "asset": "magmux_{os}_{arch}.tar.gz",
             "binary": "magmux",
             "sha256": {
-              "darwin_amd64": "05f3ee4e2a1f06a26ca7c29c510dbb560585a1328accc0b32b566af74b57f23a",
-              "darwin_arm64": "4f9d5448a619e38b9940e083feb990bb7207050d3b4f5eddc2b5d6c43d7e5fb9",
-              "linux_amd64": "b4f2b96c26c2c44de8033b31b54e338a012bdcdbbf5c859d631363a9b23ab7ae",
-              "linux_arm64": "022c807ecf3154b72cef6500647b460248dae6d22df5d6960e66e03a5791086c"
+              "darwin_amd64": "cdb61b10bd2a1f8c42397cf2f27bf65f8d8c30e3387634bdbc54d98fa1fc6c1f",
+              "darwin_arm64": "0de32bff98a96d2e996f8d4349f6d5a87f02f1d5c478a2b80b5bb7239a015169",
+              "linux_amd64": "cc84079639dfcdd5ffa7d50d1e7dff6cb5e80721f18783cc199c877055b1be23",
+              "linux_arm64": "e2f5dcefbccb3017058020ac8207368f502db4e3d3029b253481f939ce8846e4"
             }
           }
         ]

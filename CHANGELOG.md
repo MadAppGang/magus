@@ -4,6 +4,27 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [madbench 0.13.8] - 2026-12-30
+
+### Fixed
+
+- **An old madbench or magmux is reported at session start.** The plugin now names the oldest
+  versions it asks for: madbench 0.46.0, the first that loads every example in the skills, and
+  magmux 0.20.10. A lower one gives a short notice with the version found, the version needed and
+  the upgrade command. A build that prints no version number is named only beside another problem;
+  `magus doctor` always shows it. The check blocks nothing.
+- **The madbench skills are synced to madbench 0.67.2.** They say where a run's `HOME` is: a folder
+  of its own beside the workspace at level `home`, and the same folder as the workspace at level
+  `container`. They ask for magmux 0.20.10 or later, because older builds can fail to deliver the
+  first prompt. The `container` section says which links in an image pass the
+  check of the paths root trusts, and that an image whose user is not root needs `readlink`.
+- **The release installs move to madbench v0.67.2 and magmux v0.20.10.** They serve hosts without
+  Homebrew. The four checksums of each match the release's `checksums.txt` and the digests GitHub
+  reports.
+- **The bench agent no longer says that madbench has no `--version` flag.** It has one since 0.54.0.
+
+---
+
 ## [madbench 0.13.7] - 2026-12-30
 
 ### Fixed

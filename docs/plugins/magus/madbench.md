@@ -7,7 +7,7 @@ Toolkit for madbench, MadAppGang's Go harness for benchmarking agentic coding to
 
 | | |
 |---|---|
-| Version | `0.13.7` |
+| Version | `0.13.8` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 1 |
 | Subagents | 1 |

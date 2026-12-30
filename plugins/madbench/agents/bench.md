@@ -37,7 +37,7 @@ lists the ones that are banned.
 ### 1. Step 0 — establish which program you are talking to
 
 ```bash
-madbench version          # there is no --version flag
+madbench version
 ```
 
 Run this before anything else and quote its output in your result. Then run
