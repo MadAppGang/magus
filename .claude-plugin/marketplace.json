@@ -565,7 +565,7 @@
       "name": "setup",
       "source": "./plugins/setup",
       "description": "Project setup jobs in one plugin. Investigates a repository and provisions it \u2014 plugins, tools, framework best-practice references, and a seeded knowledge base \u2014 then installs the adaptive statusline and indexes every skill reachable from the project into browsable markdown.",
-      "version": "1.11.3",
+      "version": "1.12.0",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -585,6 +585,15 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "1.12.0",
+          "date": "2027-01-01",
+          "kinds": [
+            "Added",
+            "Fixed"
+          ],
+          "summary": "The status line shows the effort level beside the model name, as l, m, h, xh or mx. Low and\u2026"
+        },
         {
           "version": "1.11.3",
           "date": "2026-12-01",
@@ -616,14 +625,6 @@
             "Removed"
           ],
           "summary": "The market skill moved to the magus plugin"
-        },
-        {
-          "version": "1.10.0",
-          "date": "2026-11-14",
-          "kinds": [
-            "Added"
-          ],
-          "summary": "The market skill publishes skill edits to the company plugin marketplace (MTL-452)"
         }
       ]
     },

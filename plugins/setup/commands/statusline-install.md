@@ -120,7 +120,7 @@ allowed-tools: Read, Write, Edit, Bash, AskUserQuestion
   <step number="5" name="Verify">
     Test the installed script by running:
     ```bash
-    echo '{"model":{"display_name":"Claude Test"},"cost":{"total_cost_usd":0.42,"total_duration_ms":120000},"context_window":{"used_percentage":25},"cwd":"'$(pwd)'"}' | bash <installed-script-path>
+    echo '{"model":{"display_name":"Claude Test"},"effort":{"level":"high"},"cost":{"total_cost_usd":0.42,"total_duration_ms":120000},"context_window":{"used_percentage":25},"cwd":"'$(pwd)'"}' | bash <installed-script-path>
     ```
     Show the output to the user.
   </step>
@@ -135,7 +135,7 @@ allowed-tools: Read, Write, Edit, Bash, AskUserQuestion
     Settings: {path-to-settings.json}
 
     What it shows:
-      * Model | branch | worktree | $cost | duration | context-bar | plan-limits
+      * Model + effort | branch | worktree | $cost | duration | context-bar | plan-limits
 
     Features:
       - Reset countdowns: shows when 5h/7d plan limits reset

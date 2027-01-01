@@ -28,6 +28,7 @@ fi
 CONFIG_FILE="$HOME/.claude/statusline-config.json"
 
 SHOW_MODEL=true
+SHOW_EFFORT=true
 SHOW_BRANCH=true
 SHOW_WORKTREE=true
 SHOW_COST=true
@@ -78,8 +79,10 @@ ICONS_NERD_FONT=false
 
 if [ -f "$CONFIG_FILE" ] && command -v jq >/dev/null 2>&1; then
   eval "$(jq -r '
-    def d(v; fallback): if v == null then fallback else v end;
+    # The output goes through eval, so every value is quoted: a config string stays a string.
+    def d(v; fallback): if v == null then fallback else v end | tostring | @sh;
     "SHOW_MODEL=\(d(.sections.model; true))",
+    "SHOW_EFFORT=\(d(.sections.effort; true))",
     "SHOW_BRANCH=\(d(.sections.branch; true))",
     "SHOW_WORKTREE=\(d(.sections.worktree; true))",
     "SHOW_COST=\(d(.sections.cost; true))",
@@ -410,6 +413,9 @@ apply_theme() {
     BG_VIM_INSERT=$(bg 28);  BG_VIM_NORMAL=$(bg 25)
     BG_VIM_VISUAL=$(bg 90);  BG_VIM_REPLACE=$(bg 124); BG_VIM_OTHER=$(bg 240)
   fi
+  # Effort badges. Both halves are fixed, so one pair serves both appearances.
+  BG_EFFORT_HIGH=$(bg 208); FG_EFFORT_HIGH=$(fg 235)    # #262626 on #ff8700 — 6.3:1
+  BG_EFFORT_XHIGH=$(bg 160); FG_EFFORT_XHIGH=$(fg 231)  # #ffffff on #d70000 — 5.4:1
 }
 apply_theme
 
@@ -932,6 +938,9 @@ if [ "$SOURCES_ONLY" = "1" ]; then
 fi
 
 # ── Extract session data (single jq call) ─────────────────
+# Set first: when jq fails on the whole input it assigns nothing, and an inherited
+# variable must not answer.
+EFFORT_LEVEL=""
 eval "$(printf '%s' "$input" | jq -r '
   def s(v): if v == null then "" else (v | tostring) end;
   def n(v): if v == null then "0" else (v | tostring) end;
@@ -954,6 +963,8 @@ eval "$(printf '%s' "$input" | jq -r '
     else (v | tostring) end;
   "MODEL=\(s(.model.display_name) | @sh)",
   "MODEL_ID=\(s(.model.id) | @sh)",
+  # Anything but a lowercase word is dropped; \\z, unlike $, also refuses a trailing newline.
+  "EFFORT_LEVEL=\(try (.effort.level | if type == "string" and test("\\A[a-z]+\\z") then . else "" end) catch "" | @sh)",
   "COST=\(n(.cost.total_cost_usd))",
   "PCT=\(n(.context_window.used_percentage) | split(".")[0])",
   "CWD=\(s(.cwd) | @sh)",
@@ -1365,12 +1376,36 @@ append_labeled_section() {
   SECTIONS+=("$2")
 }
 
-# ── 1. Model name (+ session name if present) ─────────────
+# ── 1. Model name (+ effort level, session name if present) ──
 if [ "$SHOW_MODEL" = "true" ]; then
+  # Effort qualifies the model, so it sits against the name rather than taking a section.
+  # The levels from high up spend more, so they grow louder: a badge, and at max the name too.
+  EFFORT_SUFFIX=""
+  C_NAME="$C_CYAN"
+  if [ "$SHOW_EFFORT" = "true" ] && [ -n "$EFFORT_LEVEL" ]; then
+    # Short codes keep the segment narrow; a level with no code shows as the full word.
+    case "$EFFORT_LEVEL" in
+      low)    EFFORT_CODE="l" ;;
+      medium) EFFORT_CODE="m" ;;
+      high)   EFFORT_CODE="h" ;;
+      xhigh)  EFFORT_CODE="xh" ;;
+      max)    EFFORT_CODE="mx" ;;
+      *)      EFFORT_CODE="$EFFORT_LEVEL" ;;
+    esac
+    case "$EFFORT_LEVEL" in
+      high)
+        EFFORT_SUFFIX=" ${BG_EFFORT_HIGH}${FG_EFFORT_HIGH}${B} ${EFFORT_CODE} ${R}" ;;
+      xhigh|max)
+        EFFORT_SUFFIX=" ${BG_EFFORT_XHIGH}${FG_EFFORT_XHIGH}${B} ${EFFORT_CODE} ${R}"
+        if [ "$EFFORT_LEVEL" = "max" ]; then C_NAME="$C_RED"; fi ;;
+      *)
+        EFFORT_SUFFIX="${C_GRAY}·${EFFORT_CODE}${R}" ;;
+    esac
+  fi
   if [ -n "$MODEL_PREFIX" ]; then
-    MODEL_SECTION="${C_MAGENTA}${MODEL_PREFIX}${C_GRAY}@${R}${B}${C_CYAN}${MODEL_SHORT}${R}"
+    MODEL_SECTION="${C_MAGENTA}${MODEL_PREFIX}${C_GRAY}@${R}${B}${C_NAME}${MODEL_SHORT}${R}${EFFORT_SUFFIX}"
   else
-    MODEL_SECTION="${B}${C_CYAN}* ${MODEL_SHORT}${R}"
+    MODEL_SECTION="${B}${C_NAME}* ${MODEL_SHORT}${R}${EFFORT_SUFFIX}"
   fi
   if [ "$SHOW_SESSION_NAME" = "true" ] && [ -n "$SESSION_NAME" ]; then
     MODEL_SECTION="${MODEL_SECTION} ${C_GRAY}${D}${SESSION_NAME}${R}"
@@ -1826,7 +1861,7 @@ shopt -s extglob
 # matches a literal backslash.
 #
 # 🤖 (U+1F916) and ⚡ (U+26A1) carry emoji presentation and take two columns each;
-# every other non-ASCII character the script emits (→ ↑ ↻ ⟳ ⎇ █ ░ ▀) is one column.
+# every other non-ASCII character the script emits (→ ↑ ↻ ⟳ ⎇ █ ░ ▀ ·) is one column.
 # Nerd Font glyphs are counted as one, which is how iTerm2 renders the Material
 # Design range — worst case that under-counts a segment by a column, which costs a
 # slightly early wrap and never a broken escape.

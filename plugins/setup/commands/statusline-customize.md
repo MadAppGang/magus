@@ -23,6 +23,7 @@ Read `${CLAUDE_PLUGIN_ROOT}/skills/statusline-customization/SKILL.md` before the
     {
       "sections": {
         "model": true,
+        "effort": true,
         "branch": true,
         "worktree": true,
         "cost": true,
@@ -52,6 +53,7 @@ Read `${CLAUDE_PLUGIN_ROOT}/skills/statusline-customization/SKILL.md` before the
     ─────────────────────────────────
     Sections:
       model       ✓ on
+      effort      ✓ on
       branch      ✓ on
       worktree    ✓ on
       cost        ✓ on
@@ -92,9 +94,9 @@ Read `${CLAUDE_PLUGIN_ROOT}/skills/statusline-customization/SKILL.md` before the
 
     Based on choice:
 
-    **Toggle sections:** Use AskUserQuestion with multiSelect:true over the section keys the
-    config carries (see the schema in step 1; split across questions if there are more keys than
-    one question takes options).
+    **Toggle sections:** Use AskUserQuestion with multiSelect:true over the section keys of the
+    step 1 defaults merged with the saved config (a key the saved config lacks is on; split across
+    questions if there are more keys than one question takes options).
     Sections the user selects get TOGGLED (on→off, off→on). Show updated state.
 
     **Change theme:** Use AskUserQuestion with the 4 theme options:
@@ -158,7 +160,7 @@ Read `${CLAUDE_PLUGIN_ROOT}/skills/statusline-customization/SKILL.md` before the
   <step number="6" name="Preview">
     Run a test to preview the new look:
     ```bash
-    echo '{"model":{"display_name":"Claude Opus 4.6"},"cost":{"total_cost_usd":1.23,"total_duration_ms":180000},"context_window":{"used_percentage":45},"cwd":"'$(pwd)'"}' | bash <installed-script-path>
+    echo '{"model":{"display_name":"Claude Opus 4.6"},"effort":{"level":"high"},"cost":{"total_cost_usd":1.23,"total_duration_ms":180000},"context_window":{"used_percentage":45},"cwd":"'$(pwd)'"}' | bash <installed-script-path>
     ```
     Show the rendered output to the user.
   </step>

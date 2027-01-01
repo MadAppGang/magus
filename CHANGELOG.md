@@ -4,6 +4,25 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [setup 1.12.0] - 2027-01-01
+
+### Added
+
+- **The status line shows the effort level beside the model name**, as `l`, `m`, `h`, `xh` or `mx`.
+  Low and medium stay gray, high is an orange badge, extra high a red one, and at max the model name
+  turns red too. It follows `/effort` at once, and shows nothing when Claude Code reports no level.
+  Turn it off with `sections.effort: false` or `/setup:statusline-customize`. An installed status
+  line is a copy of the script, so run `/setup:statusline-install` again after the update to get it.
+
+### Fixed
+
+- **A value in the status line config is never run as shell code.** A text value in
+  `~/.claude/statusline-config.json` reached the shell unquoted at each render.
+- **`/setup:statusline-customize` offers every section.** It listed only the sections that the saved
+  config named, so a newer section had no switch.
+
+---
+
 ## [madbench 0.13.8] - 2026-12-30
 
 ### Fixed

@@ -17,6 +17,7 @@ disable-model-invocation: true
 {
   "sections": {
     "model": true,         // Model name (Opus/Sonnet/Haiku)
+    "effort": true,        // Effort level after the model name
     "branch": true,        // Git branch name
     "worktree": true,      // Worktree indicator (wt:name)
     "cost": true,          // Session cost ($X.XX)
@@ -209,6 +210,7 @@ produces no error and no visible breakage, so only a unit test catches it.
 | Section | Color | Description |
 |---------|-------|-------------|
 | `model` | Cyan (bold) | Shortened model name with `*` prefix |
+| `effort` | Gray / orange / red | After the model name, as a code: `·l` (low) and `·m` (medium) in gray; `h` (high) an orange badge, `xh` (xhigh) a red badge, `mx` (max) a red badge with the model name red too; any other level `·word` in gray; needs `model` on; hidden when Claude Code reports no effort level or one that is not a plain lowercase word |
 | `branch` | Green | Current git branch or short commit hash. **Hidden while the worktree chip is showing** — see below |
 | `worktree` | Orange (bold) | `wt:name` — only shown when inside a linked worktree. Replaces the branch chip rather than sitting next to it |
 | `cost` | Yellow | Cumulative session cost in USD |
@@ -244,8 +246,6 @@ turned the worktree chip off must not lose both and end up with no git context a
 **Trade-off:** when a worktree's directory name differs from its branch — worktree
 `mcp-failed-auth` checked out on `feature/xyz` — only the directory name is shown and
 the branch is hidden. Set `sections.worktree: false` to get the branch name back.
-
-Both keys are honoured exactly as before, and neither chip's colour or formatting changed.
 
 ## Icons (Nerd Font opt-in)
 
@@ -435,7 +435,7 @@ A bold magenta `⟳` appears after the token count when auto-compaction is detec
 | Theme | Description |
 |-------|-------------|
 | `default` | Warm/cool palette — cyan, green, yellow, orange, red |
-| `monochrome` | White and gray only — no colors |
+| `monochrome` | White and gray text; badges keep their color |
 | `minimal` | Muted, low-contrast variants of the same hues |
 | `neon` | Bright, high-contrast variants |
 
@@ -466,6 +466,7 @@ all 256-cube indices*).
 ```json
 {
   "model": { "display_name": "Claude Opus 4.6" },
+  "effort": { "level": "high" },
   "cost": { "total_cost_usd": 1.23, "total_duration_ms": 180000 },
   "context_window": { "used_percentage": 45.2 },
   "cwd": "/path/to/project"
@@ -493,9 +494,7 @@ brew install jq
 
 ### Script not executable
 ```bash
-chmod +x ~/.claude/statusline-command.sh
-# or for project-level:
-chmod +x .claude/statusline-command.sh
+chmod +x ~/.claude/statusline-command.sh   # project-level: .claude/statusline-command.sh
 ```
 
 ### Reset countdown not showing

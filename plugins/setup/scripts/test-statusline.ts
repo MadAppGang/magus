@@ -72,6 +72,7 @@ if (!fn) {
     ["⚡", 2, "bolt is double-width"],
     ["\\033[38;5;22m█\\033[38;5;241m░░░░░\\033[0m \\033[38;5;22m25%\\033[0m", 10, "real bar section"],
     ["🤖 +12/-3", 9, "diff chip: 8 chars, robot counts twice"],
+    ["* Opus·l", 8, "the middle dot is one column"],
   ];
 
   for (const [input, want, what] of cases) {
