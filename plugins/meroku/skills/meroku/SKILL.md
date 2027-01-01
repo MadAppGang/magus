@@ -42,9 +42,12 @@ Load one skill at a time. Load a second only when the first one sends you there.
 
 ## The meroku tools
 
-From 6.18.0 meroku has an MCP server, `meroku mcp`, with typed tools for one project. Check
-your tool list, loaded or deferred, for `mcp__meroku__env_list`, `mcp__meroku__config_get`,
-`mcp__meroku__plan` and `mcp__meroku__deploy` (the middle part is the server's name).
+From 6.18.0 meroku has an MCP server, `meroku mcp`, with typed tools for one project. This
+plugin starts it. Check your tool list, loaded or deferred, for `env_list`, `config_get`,
+`plan` and `deploy`. The full name is `mcp__plugin_meroku_meroku__<tool>`, or
+`mcp__meroku__<tool>` from the project's own entry; under another server name only the middle
+part differs. When more than one set is there, `references/mcp-tools.md`, "Are they there?",
+says which to use.
 
 - **Present: use them** to read and change an env YAML, create an environment, plan, deploy,
   destroy and follow a run. No hand edit of the YAML, no `meroku generate`, no terminal menu
@@ -52,8 +55,7 @@ your tool list, loaded or deferred, for `mcp__meroku__env_list`, `mcp__meroku__c
   in clear text. Read `references/mcp-tools.md` before your first call: arguments, how
   changes merge, runs, and what each error means.
 - **Absent:** work as the rest of these skills say. Tell the user once, in one line, how to
-  add the server; the line and the `.mcp.json` example are in `references/mcp-tools.md`,
-  "When they are not there".
+  get them; the line is in `references/mcp-tools.md`, "When they are not there".
 
 ### Plan and deploy with the tools
 

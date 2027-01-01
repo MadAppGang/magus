@@ -4,6 +4,36 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [meroku 2.6.0] - 2027-01-01
+
+### Added
+
+- **The plugin starts meroku's MCP server for you.** With meroku 6.18.0 or newer, each session has
+  the 21 meroku tools for the project it starts in, `plan`, `deploy` and `destroy` among them. You
+  no longer add an entry to `.mcp.json`. With an older meroku, or none, the server does not start and
+  the skills work as before.
+- **A check at session start** says when meroku is missing or older than 6.18.0, or Bun is missing,
+  and gives the command that fixes it. It installs nothing.
+
+### Security
+
+- **If you turned your own meroku entry off, the project now gets these tools from the plugin.** To
+  turn them off too, open `/mcp`, choose the plugin's meroku server, then "Disable in this project".
+- **Rules for `mcp__meroku` do not cover the plugin's tools.** Their names start with
+  `mcp__plugin_meroku_meroku`. Add that form to each permission rule, hook and allowlist.
+- **Claude is told to ask before a destroy or a deploy that loses something, but meroku cannot check
+  that you agreed.** The tools use your own AWS login, production included. The plugin's README has a
+  rule that makes Claude Code itself ask before each deploy and destroy, also in a session that skips
+  permission prompts.
+
+### Changed
+
+- When your project has its own meroku entry too, both servers run. Claude uses the one that serves
+  the project, and yours when both do. You can delete your entry when it holds only the command
+  `meroku` with the argument `mcp`.
+
+---
+
 ## [setup 1.12.0] - 2027-01-01
 
 ### Added

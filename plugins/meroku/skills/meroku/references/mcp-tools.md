@@ -10,38 +10,45 @@ When to ask the person before a deploy is in `../SKILL.md`, "Plan and deploy wit
 ## Are they there?
 
 Look at what is already in your context. A name in your deferred tool list counts as
-present. The server is usually named `meroku`, so the names are `mcp__meroku__env_list`,
-`mcp__meroku__plan` and so on; under another server name only the middle part differs.
-Still unsure: one ToolSearch for `env_list` is the only check allowed.
+present. The full name has one of these forms:
+
+- `mcp__plugin_meroku_meroku__<tool>`: the server this plugin starts.
+- `mcp__meroku__<tool>`: the project's or the user's own entry. Under another server name only
+  the middle part differs.
+
+These skills write the bare tool name. Still unsure: one ToolSearch for `env_list` is the
+only check allowed.
 
 Then call `env_list` first. Its `project_dir` must be the project you work in: one server
-serves one directory. Another project: do not use the tools, and say so.
+serves one directory.
+
+- **More than one set is in your list:** each is a server of its own. Call `env_list` of each,
+  and use the set whose `project_dir` is the project you work in. When several match, use the
+  project's own entry, not the plugin's. Keep to that one set for the whole task.
+- **No `project_dir` matches:** do not use the tools. Work as the skills say for a project
+  without them. Say once that the session must start in the project directory, the one that
+  holds `<env>.yaml` or `project/<env>.yaml`.
 
 ## When they are not there
 
-Work as the skills say for a project without the tools. At the point where you would have
-used one, say this once in the session, in one line, with the example:
+The plugin starts the server itself. So meroku is not on the PATH, it is older than 6.18.0,
+or the server failed or is turned off. Work as the skills say for a project without the
+tools. At the point where you would have used one, say this once in the session, in one line:
 
 > With meroku 6.18.0 or newer I can change settings, plan and deploy through its own tools:
-> put this in `.mcp.json` in the project directory and start a new session.
+> `brew install madappgang/tap/meroku` (`brew upgrade madappgang/tap/meroku` for an older
+> one), then start a new session.
 
-```json
-{
-  "mcpServers": {
-    "meroku": {
-      "command": "meroku",
-      "args": ["mcp"]
-    }
-  }
-}
-```
+After a failed start Claude Code skips the server in new sessions for about 15 minutes. So when
+the conversation already shows meroku 6.18.0 or newer, say instead: reconnect meroku in
+`/mcp`, or wait 15 minutes and start a new session. After an upgrade the project may need
+`meroku update`.
 
-`claude mcp add --scope project meroku -- meroku mcp`, run in the project directory, writes
-the same file. When `meroku --version` or `meroku help` in the conversation shows an older
-meroku, add `brew upgrade meroku`, then `meroku update`. A client that starts servers in
-another directory needs `"args": ["mcp", "--project-dir", "/path/to/project"]`.
+Never install or upgrade meroku unasked, never ask a question about it, never wait for it.
 
-Never write `.mcp.json` unasked, never ask a question about it, never wait for it.
+A project needs its own `.mcp.json` entry only to serve another directory, with
+`"args": ["mcp", "--project-dir", "/path/to/project"]`. It runs beside the plugin's server.
+Never write one unasked.
 
 ## The tools
 

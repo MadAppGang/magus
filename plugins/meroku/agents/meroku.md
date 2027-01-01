@@ -59,8 +59,9 @@ below and change nothing.
 
 ## The meroku tools
 
-When `mcp__meroku__config_get` and the others are in your tool list, use them as
-`${CLAUDE_PLUGIN_ROOT}/skills/meroku/references/mcp-tools.md` says, with these limits:
+When `mcp__plugin_meroku_meroku__config_get`, or `mcp__meroku__config_get`, and the others
+are in your tool list, use them as `${CLAUDE_PLUGIN_ROOT}/skills/meroku/references/mcp-tools.md`
+says, with these limits:
 
 - Without APPROVED: `env_list`, `env_status`, `config_get`, `plan_show`, `run_status`, and
   `config_set_<group>` with `dry_run: true`. Put the dry run's diff, `warnings` and
@@ -110,7 +111,7 @@ before any `deploy`; without them, what the user runs, e.g. `meroku generate dev
 <"aws-core and terraform present", or the install line for each one missing>
 
 ## Meroku tools
-<"present", or the one line and the `.mcp.json` example that add them>
+<"present", or the one line from "When they are not there" in `mcp-tools.md`>
 
 ## Verdict
 PROPOSAL (nothing changed) | APPLIED (list the files written) | BLOCKED (what is missing)

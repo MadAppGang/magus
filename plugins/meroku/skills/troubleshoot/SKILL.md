@@ -11,9 +11,9 @@ at the project root and starts Claude Code there. Your job: find why the operati
 explain it with evidence, and fix it the way meroku can keep, so the next meroku run
 succeeds instead of reverting or drifting from your change.
 
-A plan, deploy or destroy started with a meroku tool (`mcp__meroku__plan` and others, from
-6.18.0) can fail with no briefing. Then the run is your briefing: `run_status` with its
-`run_id`, or with the `env` for the latest run.
+A plan, deploy or destroy started with a meroku tool (`mcp__plugin_meroku_meroku__plan`, or
+`mcp__meroku__plan`, and others, from 6.18.0) can fail with no briefing. Then the run is your
+briefing: `run_status` with its `run_id`, or with the `env` for the latest run.
 
 You work in a meroku **project**: `infrastructure/` (meroku's templates and modules),
 the env YAML (`<env>.yaml` at the root, else `project/<env>.yaml`), and the generated

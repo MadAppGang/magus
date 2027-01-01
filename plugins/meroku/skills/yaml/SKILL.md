@@ -86,7 +86,7 @@ non-empty), with optional `effect` (`Allow` or `Deny`, default `Allow`) and `con
 ## With the meroku tools, or by hand
 
 Check your tool list, loaded or deferred, for the tools of `meroku mcp` (6.18.0 or newer):
-`mcp__meroku__config_get`, `mcp__meroku__config_set_services` and others.
+`mcp__plugin_meroku_meroku__config_get`, or `mcp__meroku__config_get`, and others.
 
 **Present:** read and change the YAML only through them, never by editing the file. Also not
 to get around `field_refused` or `yaml_unsupported`: those changes are the user's to make in
@@ -94,8 +94,8 @@ the file. Read `../meroku/references/mcp-tools.md` before the first call. Every 
 this skill still holds: the replacement answer, no ARN, no `policy` for meroku's own
 resources, vault names only.
 
-**Absent:** edit the file as described below, and tell the user once, in one line, how to add
-the server (`../meroku/references/mcp-tools.md`, "When they are not there").
+**Absent:** edit the file as described below, and tell the user once, in one line, how to get
+the tools (`../meroku/references/mcp-tools.md`, "When they are not there").
 
 ## Find the file
 

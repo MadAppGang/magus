@@ -1081,7 +1081,7 @@
       "name": "meroku",
       "source": "./plugins/meroku",
       "description": "A command, an agent and skills for meroku projects: create and change env YAMLs, plan and deploy with its MCP tools, add AWS infrastructure beside meroku's own, and fix a failed operation. Asks before anything is replaced, deleted or lost. Leaves generic AWS and Terraform to the official plugins.",
-      "version": "2.5.0",
+      "version": "2.6.0",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -1099,6 +1099,16 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "2.6.0",
+          "date": "2027-01-01",
+          "kinds": [
+            "Added",
+            "Security",
+            "Changed"
+          ],
+          "summary": "The plugin starts meroku's MCP server for you"
+        },
         {
           "version": "2.5.0",
           "date": "2026-12-29",
@@ -1133,14 +1143,6 @@
             "Fixed"
           ],
           "summary": "The vault references name EVENT_DLQ_URL among the variables a vault secret cannot become on an\u2026"
-        },
-        {
-          "version": "2.2.0",
-          "date": "2026-11-16",
-          "kinds": [
-            "Added"
-          ],
-          "summary": "policy is only for resources outside meroku"
         }
       ]
     },

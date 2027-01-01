@@ -20,11 +20,12 @@ They hold for the whole task.
 
 - **Ask before any write in `custom/`.** Show the files you will create and their README, and
   wait for a yes. A change to the env YAML follows the asking rule of `../yaml/SKILL.md`.
-- **The meroku tools, when they are there** (`mcp__meroku__config_get`, `mcp__meroku__plan`
-  and others in your tool list; 6.18.0 or newer): an answer that is a YAML key is written
-  through them, as `../yaml/SKILL.md` says, never as a hand edit. They write no Terraform:
-  the files in `custom/` are still yours to write, after the yes. Absent: tell the user once
-  how to add them (`../meroku/references/mcp-tools.md`, "When they are not there").
+- **The meroku tools, when they are there** (`mcp__plugin_meroku_meroku__plan`, or
+  `mcp__meroku__plan`, and others in your tool list; 6.18.0 or newer): an answer that is a
+  YAML key is written through them, as `../yaml/SKILL.md` says, never as a hand edit. They
+  write no Terraform: the files in `custom/` are still yours to write, after the yes. Absent:
+  tell the user once how to get them (`../meroku/references/mcp-tools.md`, "When they are not
+  there").
 - **Never edit `env/<env>/`** (generated on every run) **or `infrastructure/`** (replaced
   on `meroku update`).
 - **Never a copy of a meroku module.** No copied module folder, no second

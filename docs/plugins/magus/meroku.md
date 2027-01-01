@@ -7,13 +7,13 @@ A command, an agent and skills for meroku projects: create and change env YAMLs,
 
 | | |
 |---|---|
-| Version | `2.5.0` |
+| Version | `2.6.0` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 0 |
 | Subagents | 1 |
 | Skills | 4 |
-| MCP server | no |
-| Hooks | no |
+| MCP server | yes |
+| Hooks | yes |
 
 ## Install
 
@@ -50,6 +50,15 @@ Dispatched with the Agent tool, each in its own context window.
 | `meroku:meroku` | Plans, deploys and explains meroku projects, and routes to the yaml, extend or troubleshoot skill. |
 | `meroku:troubleshoot` | Fixes a failed meroku apply, plan, destroy or AWS SSO setup from its Fix with AI briefing. Use when meroku opened you or names a .meroku/claude file. |
 | `meroku:yaml` — [5 more docs](./meroku-yaml.md) | Creates and changes a meroku env YAML safely, naming any change that forces resource replacement. |
+
+## MCP server
+
+This plugin runs an MCP server; its tools appear as `mcp__*` once the plugin is enabled.
+
+## Hooks
+
+This plugin installs hooks. They run automatically and are the usual first place to look
+if its behaviour stops firing.
 
 ## Source
 
