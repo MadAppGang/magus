@@ -39,6 +39,7 @@ import { fileURLToPath } from "node:url";
 import {
 	type Presence,
 	applicable,
+	bunDirs,
 	currentPlatform,
 	dedupeKey,
 	onPath,
@@ -164,6 +165,32 @@ function emit(systemMessage: string, additionalContext: string): void {
 	);
 }
 
+/**
+ * What the model is told. A missing tool breaks what needs it; an outdated one
+ * is installed and runs, so it is never called a failure.
+ */
+function contextFor(label: string, findings: Presence[]): string {
+	const sorted = [...findings].sort((a, b) => a.name.localeCompare(b.name));
+	const old = sorted.flatMap((p) =>
+		p.status === "outdated"
+			? [`${p.name} ${p.found} (needs ${p.minVersion} or later)`]
+			: [],
+	);
+	const absent = sorted.filter((p) => p.status !== "outdated");
+	const said: string[] = [];
+	if (absent.length > 0) {
+		said.push(
+			`${label}'s MCP servers and hooks will fail until these are installed: ${absent.map((p) => p.name).join(", ")}`,
+		);
+	}
+	if (old.length > 0) {
+		said.push(
+			`${label} asks for newer versions: ${old.join(", ")}. They are installed and still run; features that need the newer version can be missing. This is not a failure and blocks nothing.`,
+		);
+	}
+	return said.join(". ");
+}
+
 async function main(): Promise<void> {
 	const label = process.argv[2] ?? "";
 	if (!/^[a-z0-9][a-z0-9._-]*$/.test(label)) return;
@@ -191,10 +218,12 @@ async function main(): Promise<void> {
 	const reqs = applicable(parsed.requirements, platform.os);
 	if (reqs.length === 0) return;
 
+	const home = process.env.HOME || homedir();
 	const env = {
 		pluginRoot,
 		...platform,
-		home: process.env.HOME || homedir(),
+		home,
+		bun: bunDirs(process.env, home),
 		path: process.env.PATH ?? "",
 		capMs: CHECK_CAP_MS,
 		depth: "presence" as const,
@@ -226,14 +255,7 @@ async function main(): Promise<void> {
 		input.cwd,
 	);
 	if (message === null) return;
-	const failing = findings
-		.map((p) => p.name)
-		.sort()
-		.join(", ");
-	emit(
-		message,
-		`${label}'s MCP servers and hooks will fail until these are installed: ${failing}`,
-	);
+	emit(message, contextFor(label, findings));
 }
 
 try {

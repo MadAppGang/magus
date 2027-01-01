@@ -21,8 +21,20 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, accessSync, readFileSync, statSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import {
+	constants,
+	accessSync,
+	closeSync,
+	existsSync,
+	lstatSync,
+	openSync,
+	readFileSync,
+	readSync,
+	readlinkSync,
+	realpathSync,
+	statSync,
+} from "node:fs";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 
 /**
  * The one `requires` shape this reader knows. Any change to it bumps this.
@@ -721,6 +733,37 @@ export interface ProbeEnv {
 	depth: ProbeDepth;
 	/** `$SHELL`, to name the rc file for a PATH line. */
 	userShell?: string;
+	/** Where `bun add -g` installs. Absent: Bun's default under `home`. */
+	bun?: BunDirs;
+}
+
+export interface BunDirs {
+	/** The directory of the commands. */
+	bin: string;
+	/** The `node_modules` of the packages behind them. */
+	packages: string;
+}
+
+/**
+ * Bun's global directories. The order of the variables is measured, not
+ * documented: it is what `bun pm bin -g` and `bun pm ls -g` of Bun 1.5.0
+ * answer with each variable set alone and in pairs. Bun expands a leading `~`
+ * in each of them, and takes an empty BUN_INSTALL or XDG_CACHE_HOME as not set.
+ */
+export function bunDirs(
+	vars: Record<string, string | undefined>,
+	home: string,
+): BunDirs {
+	const dir = (name: string): string => expandHome(vars[name] ?? "", home);
+	const root =
+		dir("BUN_INSTALL") || join(dir("XDG_CACHE_HOME") || home, ".bun");
+	return {
+		bin: dir("BUN_INSTALL_BIN") || join(root, "bin"),
+		packages: join(
+			dir("BUN_INSTALL_GLOBAL_DIR") || join(root, "install", "global"),
+			"node_modules",
+		),
+	};
 }
 
 /** This process's platform, or null on one the schema does not cover. */
@@ -756,20 +799,31 @@ function isExecutableFile(file: string): boolean {
 	}
 }
 
-/** The executable `tool` resolves to on `path`, or null. No shell involved. */
+/**
+ * The executable `tool` resolves to on `path`, or null. No shell involved.
+ * The answer is absolute: PATH can hold a relative entry (`node_modules/.bin`),
+ * and a check runs in the plugin's directory, where that path names nothing.
+ */
 export function onPath(tool: string, path: string): string | null {
-	if (tool.includes("/")) return isExecutableFile(tool) ? tool : null;
-	for (const dir of path.split(delimiter)) {
+	const dirs = tool.includes("/") ? ["."] : path.split(delimiter);
+	for (const dir of dirs) {
 		if (!dir) continue;
-		const candidate = join(dir, tool);
+		const candidate = resolve(dir, tool);
 		if (isExecutableFile(candidate)) return candidate;
 	}
 	return null;
 }
 
-/** `~/x` → `<home>/x`. */
+/** `~/…` for a directory under `home`, else the directory as given. */
+export function homeRelative(dir: string, home: string): string {
+	return dir === home || dir.startsWith(`${home}/`)
+		? `~${dir.slice(home.length)}`
+		: dir;
+}
+
+/** `~/x` → `<home>/x`, and `~` → `<home>`. */
 export function expandHome(dir: string, home: string): string {
-	return dir.startsWith("~/") ? join(home, dir.slice(2)) : dir;
+	return dir === "~" || dir.startsWith("~/") ? join(home, dir.slice(2)) : dir;
 }
 
 export interface UserPrefixInfo {
@@ -1166,14 +1220,24 @@ export function selectOption(
 	return r.install.find((o) => optionBlocker(o, env, has) === null) ?? null;
 }
 
-/** Why no option of `r` is usable here: each applicable option's blocker. */
+/**
+ * What to say when no option of `r` is usable here: each applicable option's
+ * blocker. An outdated copy is there without Homebrew, so a missing Homebrew is
+ * no answer for it: it gets the words for the copy that is installed.
+ */
 export function whyUnselectable(
 	r: Requirement,
-	env: Pick<ProbeEnv, "os" | "arch">,
+	env: Pick<ProbeEnv, "os" | "arch" | "home" | "path" | "bun">,
 	has: (tool: string) => boolean,
+	reason: InstallReason,
 ): string {
-	const reasons = r.install
-		.filter((o) => appliesTo(o.os, env.os))
+	const here = r.install.filter((o) => appliesTo(o.os, env.os));
+	const brew = here.find((o) => o.via === "brew");
+	if (reason === "outdated" && brew) {
+		const upgrade = chooseUpgrade(r, brew, env);
+		if (upgrade.kind === "by-hand") return upgrade.why;
+	}
+	const reasons = here
 		.map((o) => optionBlocker(o, env, has))
 		.filter((why): why is string => why !== null);
 	return reasons.length > 0
@@ -1318,6 +1382,286 @@ export function renderInstall(
 	}
 }
 
+/** What replaces an installed copy that is too old: an install, or words for the user. */
+export type Upgrade =
+	| { kind: "install"; option: InstallOption }
+	| { kind: "by-hand"; why: string };
+
+/** The real path of `path`; a part that does not exist stays as it is. */
+function realOf(path: string): string {
+	try {
+		return realpathSync(path);
+	} catch {
+		const parent = dirname(path);
+		return parent === path ? path : join(realOf(parent), basename(path));
+	}
+}
+
+/** Whether a file can be made in `dir`, or in what exists of the way to it. */
+function canWrite(dir: string): boolean {
+	try {
+		accessSync(dir, constants.W_OK | constants.X_OK);
+		return true;
+	} catch {
+		const parent = dirname(dir);
+		return !existsSync(dir) && parent !== dir && canWrite(parent);
+	}
+}
+
+/** Whether `path` lies below `dir`, also when a link leads to `dir`. */
+function liesIn(path: string, dir: string): boolean {
+	const target = realOf(dir);
+	let at = dirname(path);
+	while (realOf(at) !== target) {
+		if (dirname(at) === at) return false;
+		at = dirname(at);
+	}
+	return true;
+}
+
+interface HomebrewPackage {
+	prefix: string;
+	kind: "cask" | "formula";
+	name: string;
+}
+
+/**
+ * The Homebrew package the file at real path `real` belongs to, or null when
+ * Homebrew did not put it there. Homebrew links its bin directory into
+ * `<prefix>/Caskroom/<token>/` or `<prefix>/Cellar/<formula>/`, so the link
+ * says it. Asking `brew list` takes over a second, too long for a session start.
+ */
+function homebrewPackage(real: string): HomebrewPackage | null {
+	const parts = real.split("/");
+	for (const [dir, kind] of [
+		["Caskroom", "cask"],
+		["Cellar", "formula"],
+	] as const) {
+		const at = parts.lastIndexOf(dir);
+		const name = parts[at + 1];
+		// The package directory holds a version directory, which holds the file.
+		if (at > 0 && name && parts.length > at + 3) {
+			return { prefix: parts.slice(0, at).join("/"), kind, name };
+		}
+	}
+	return null;
+}
+
+type BrewOption = Extract<InstallOption, { via: "brew" }>;
+
+const brewKind = (o: BrewOption): HomebrewPackage["kind"] =>
+	o.cask === undefined ? "formula" : "cask";
+/** `owner/tap/tool` → `tool`, the name Homebrew's directories carry. */
+const brewName = (o: BrewOption): string => {
+	const declared = o.cask ?? o.formula ?? "";
+	return declared.slice(declared.lastIndexOf("/") + 1);
+};
+const brewLine = (verb: string, kind: string, name: string): string =>
+	`brew ${verb} ${kind === "cask" ? "--cask " : ""}${name}`;
+
+const byHand = (origin: string, advice: string): Upgrade => ({
+	kind: "by-hand",
+	why: `${origin} — ${advice}`,
+});
+
+/** A pin below `minVersion` would install a tool that is still outdated. */
+function pinTooLow(r: Requirement, chosen: InstallOption): Upgrade | null {
+	return chosen.via === "bun" &&
+		chosen.version !== undefined &&
+		r.minVersion !== undefined &&
+		compareVersions(chosen.version, r.minVersion) < 0
+		? byHand(
+				`the profile pins ${r.name} ${chosen.version}, but ${r.minVersion} or later is needed`,
+				"raise the pin",
+			)
+		: null;
+}
+
+/** Where `file` points in one step, or null when it is no link. */
+function firstHop(file: string): string | null {
+	try {
+		return resolve(realOf(dirname(file)), readlinkSync(file));
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Whether `bun add -g` can put its link at `file`. Measured with Bun 1.5.0: it
+ * replaces a link into its own packages, dangling or of another package too, and
+ * fails on anything else that has the name, also what PATH lookup skips.
+ */
+function bunCanLink(file: string, packages: string): boolean {
+	const hop = firstHop(file);
+	if (hop) return liesIn(hop, packages);
+	try {
+		lstatSync(file);
+		return false;
+	} catch {
+		return true;
+	}
+}
+
+/** Whether `file` is a script: a launcher or a shim, never a native program. */
+function isScript(file: string): boolean {
+	let fd: number | undefined;
+	try {
+		fd = openSync(file, "r");
+		const head = Buffer.alloc(2);
+		return readSync(fd, head, 0, 2, 0) === 2 && head.toString() === "#!";
+	} catch {
+		return false;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+}
+
+/**
+ * The upgrade that fits the copy PATH runs: one after which PATH runs the new
+ * version. `brew upgrade` fails on a package Homebrew did not install, and an
+ * installer that writes behind the old copy on PATH changes nothing the user
+ * runs. So Homebrew's own copy is upgraded by the Homebrew that owns it, a
+ * release or a `bun add` is used only where its copy comes first, and anything
+ * else is for the user: magus does not write into a directory somebody else
+ * manages.
+ */
+export function chooseUpgrade(
+	r: Requirement,
+	chosen: InstallOption,
+	env: Pick<ProbeEnv, "os" | "arch" | "home" | "path" | "bun">,
+): Upgrade {
+	const low = pinTooLow(r, chosen);
+	if (low) return low;
+	const file = onPath(r.check[0] ?? r.name, env.path);
+	if (!file) {
+		return chosen.via === "brew"
+			? { kind: "by-hand", why: "upgrade it the way you installed it" }
+			: { kind: "install", option: chosen };
+	}
+	const real = realOf(file);
+	const here = r.install.filter((o) => appliesTo(o.os, env.os));
+	const brews = here.filter((o): o is BrewOption => o.via === "brew");
+
+	const owner = homebrewPackage(real);
+	const owning = brews.find(
+		(o) => owner?.kind === brewKind(o) && owner.name === brewName(o),
+	);
+	const brew = onPath("brew", env.path);
+	const ownBrew =
+		owner !== null &&
+		brew !== null &&
+		realOf(brew).startsWith(`${owner.prefix}/`);
+	// No other option can give the version a pin names.
+	const pinned = chosen.via === "bun" && chosen.version !== undefined;
+	if (owning && ownBrew && !pinned) return { kind: "install", option: owning };
+
+	const dirs = env.path.split(delimiter).filter(Boolean).map(realOf);
+	const own = dirs.indexOf(realOf(dirname(file)));
+	const bun = env.bun ?? bunDirs({}, env.home);
+	const localAt = dirs.indexOf(realOf(expandHome(LOCAL_PREFIX, env.home)));
+	const bunAt = dirs.indexOf(realOf(bun.bin));
+	const bunLink = join(bun.bin, basename(file));
+	const bunWrites = canWrite(bun.bin);
+	// The release is a native program: a script is somebody's launcher or shim.
+	const script = isScript(real);
+	const release = here.find(
+		(o): o is Extract<InstallOption, { via: "release" }> =>
+			o.via === "release" && Boolean(o.sha256[platformOf(env)]),
+	);
+	const replaces = (o: InstallOption): boolean => {
+		if (o === release) {
+			return (
+				basename(file) === o.binary &&
+				localAt >= 0 &&
+				(localAt < own || (localAt === own && !script))
+			);
+		}
+		if (o.via !== "bun") return false;
+		const installed = `${realOf(bun.packages)}/${o.package}/`;
+		return (
+			(o === chosen || onPath("bun", env.path) !== null) &&
+			// With its own link in place Bun changes only the package.
+			(bunWrites
+				? bunCanLink(bunLink, bun.packages)
+				: realOf(bunLink).startsWith(installed)) &&
+			((bunAt >= 0 && bunAt <= own) || real.startsWith(installed))
+		);
+	};
+	const option = (pinned ? [chosen] : [chosen, ...here]).find(replaces);
+	if (option) return { kind: "install", option };
+	if (
+		chosen.via !== "brew" &&
+		chosen.via !== "release" &&
+		chosen.via !== "bun"
+	) {
+		return { kind: "install", option: chosen };
+	}
+
+	const noBrew = brew === null ? ", and brew is not on PATH" : "";
+	// Homebrew can be removed and leave its packages behind.
+	const gone =
+		owner && !ownBrew && !isExecutableFile(`${owner.prefix}/bin/brew`)
+			? byHand(
+					`${file} is left from a Homebrew in ${owner.prefix} that is gone`,
+					`remove it, then install ${r.name} again`,
+				)
+			: null;
+	if (owner && owning) {
+		if (gone) return gone;
+		return byHand(
+			`${file} belongs to the Homebrew in ${owner.prefix}${noBrew}`,
+			`run ${owner.prefix}/bin/${brewLine("upgrade", owner.kind, owning.cask ?? owning.formula ?? "")}`,
+		);
+	}
+	// A version manager's shim links to the manager, whose owner is not the tool's.
+	const packaged = real.includes("/node_modules/");
+	if (!packaged && !basename(real).startsWith(basename(file))) {
+		return byHand(
+			`${file} is a link to ${real}`,
+			"upgrade it the way you installed it",
+		);
+	}
+	if (owner) {
+		if (gone) return gone;
+		const renamed = brews.find((o) => brewName(o) === owner.name);
+		return byHand(
+			`${file} comes from the Homebrew ${owner.kind} ${owner.name}${noBrew}`,
+			renamed
+				? `run ${ownBrew ? "" : `${owner.prefix}/bin/`}${brewLine("uninstall", owner.kind, owner.name)}, then ${brew ? "" : `${owner.prefix}/bin/`}${brewLine("install", brewKind(renamed), renamed.cask ?? renamed.formula ?? "")}`
+				: "upgrade it there",
+		);
+	}
+	const [refused, at, dest] =
+		chosen.via === "bun"
+			? [`Bun does not replace ${file}`, bunAt, homeRelative(bun.bin, env.home)]
+			: [`${file} was not installed from the release`, localAt, LOCAL_PREFIX];
+	return byHand(
+		chosen.via === "brew"
+			? `${file} was not installed by Homebrew`
+			: at === own
+				? refused
+				: `PATH runs ${file}, not a copy in ${dest}`,
+		release && !pinned && !packaged && !script
+			? `replace it with ${release.tag} from https://github.com/${release.repo}/releases/tag/${release.tag}`
+			: "upgrade it the way you installed it",
+	);
+}
+
+/**
+ * How a requirement that is `missing` or `outdated` is fixed with the option
+ * selected for this machine: installed with it, or upgraded with what fits.
+ */
+export function fixFor(
+	r: Requirement,
+	chosen: InstallOption,
+	env: Pick<ProbeEnv, "os" | "arch" | "home" | "path" | "bun">,
+	reason: InstallReason,
+): Upgrade {
+	return reason === "outdated"
+		? chooseUpgrade(r, chosen, env)
+		: (pinTooLow(r, chosen) ?? { kind: "install", option: chosen });
+}
+
 /** Quote one word for display in a POSIX shell line. Display only. */
 export function shellWord(word: string): string {
 	return /^[A-Za-z0-9_@%+=:,./~-]+$/.test(word)
@@ -1440,9 +1784,15 @@ export function renderFix(
 		head.push(`unknown (no version) ${names(noVersion)}`);
 	}
 	const lines = [`magus-deps · ${plugin}: ${head.join("; ")}.`];
-	lines.push(
-		`  Fix all: ${magusOnPath ? "" : `${MAGUS_CLI_INSTALL}, then `}${doctorFixCommand(projectDir)}`,
-	);
+	if (outdated.length > 0) {
+		lines.push(
+			"  An outdated tool still runs, but features that need the newer version can be missing.",
+		);
+	}
+	const fixAll = `  Fix all: ${magusOnPath ? "" : `${MAGUS_CLI_INSTALL}, then `}${doctorFixCommand(projectDir)}`;
+	const fixAllAt = lines.length;
+	// Left out when every finding is an upgrade by hand: it could change nothing.
+	let canFix = missing.length > 0 || offPath.length > 0;
 
 	// "present or installed earlier in the same fix": a declared dep counts.
 	const has = (tool: string) =>
@@ -1456,11 +1806,20 @@ export function renderFix(
 	for (const p of toFix) {
 		const r = byName.get(p.name);
 		if (!r) continue;
-		const option = selectOption(r, env, has);
-		if (!option) {
-			byHand.push(`${p.name}: ${whyUnselectable(r, env, has)}`);
+		const reason: InstallReason =
+			p.status === "outdated" ? "outdated" : "missing";
+		const selected = selectOption(r, env, has);
+		if (!selected) {
+			byHand.push(`${p.name}: ${whyUnselectable(r, env, has, reason)}`);
 			continue;
 		}
+		const fix = fixFor(r, selected, env, reason);
+		if (fix.kind === "by-hand") {
+			byHand.push(`${p.name}: ${fix.why}`);
+			continue;
+		}
+		canFix = true;
+		const option = fix.option;
 		if (option.via === "apt") {
 			apt.push(...option.packages);
 			aptNames.push(p.name);
@@ -1468,8 +1827,6 @@ export function renderFix(
 		}
 		const blocked =
 			p.status === "missing" && p.blockedBy ? ` (after ${p.blockedBy})` : "";
-		const reason: InstallReason =
-			p.status === "outdated" ? "outdated" : "missing";
 		byHand.push(
 			`${p.name}${blocked}: ${describeStep(renderInstall(r, option, env, reason), env.os)}`,
 		);
@@ -1485,7 +1842,7 @@ export function renderFix(
 		byHand.unshift(`${label}: ${describeStep(merged, env.os)}`);
 	}
 	if (byHand.length > 0) {
-		lines.push("  Or by hand:");
+		lines.push(canFix ? "  Or by hand:" : "  By hand:");
 		for (const line of byHand) lines.push(`    ${line}`);
 	}
 	for (const p of offPath) {
@@ -1498,6 +1855,7 @@ export function renderFix(
 				: `  ${p.name} is in ${p.prefix}, which is not on the PATH Claude Code started with: add ${rc} to ${rcFile(shell)}`,
 		);
 	}
+	if (canFix) lines.splice(fixAllAt, 0, fixAll);
 	lines.push("  Then restart Claude Code from a new terminal.");
 	return lines.join("\n");
 }

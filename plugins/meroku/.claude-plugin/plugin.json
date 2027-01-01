@@ -1,6 +1,6 @@
 {
   "name": "meroku",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "description": "A command, an agent and skills for meroku projects: create and change env YAMLs, plan and deploy with its MCP tools, add AWS infrastructure beside meroku's own, and fix a failed operation. Asks before anything is replaced, deleted or lost. Leaves generic AWS and Terraform to the official plugins.",
   "author": {
     "name": "Jack Rudenko",

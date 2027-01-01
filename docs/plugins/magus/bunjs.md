@@ -7,7 +7,7 @@ Bun and TypeScript toolkit. A `/bunjs:bun` index routes any task to one of eight
 
 | | |
 |---|---|
-| Version | `0.6.0` |
+| Version | `0.6.1` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 9 |
 | Subagents | 0 |

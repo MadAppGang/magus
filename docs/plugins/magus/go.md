@@ -7,7 +7,7 @@ Go development toolkit. Ships the go-tui skill for Charm-stack terminal UIs (Bub
 
 | | |
 |---|---|
-| Version | `0.3.0` |
+| Version | `0.3.1` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 0 |
 | Subagents | 0 |

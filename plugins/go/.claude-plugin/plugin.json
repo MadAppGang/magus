@@ -1,6 +1,6 @@
 {
   "name": "go",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Go development toolkit. Ships the go-tui skill for Charm-stack terminal UIs (Bubble Tea, Lip Gloss, Bubbles, ntcharts) with a colour-accurate screenshot workflow, and gopls behind a wrapper that stops it when idle and lets sessions in one worktree share one gopls daemon.",
   "author": {
     "name": "Jack Rudenko",

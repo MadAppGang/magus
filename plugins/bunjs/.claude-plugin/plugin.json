@@ -1,6 +1,6 @@
 {
   "name": "bunjs",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Bun and TypeScript toolkit. A `/bunjs:bun` index routes any task to one of eight task-shaped skills (setup, HTTP, errors, testing, security, production, performance, TUI) with copyable code verified against Bun, plus a TypeScript/JavaScript language server that stops when idle. Only Bun is tested.",
   "author": {
     "name": "Jack Rudenko",

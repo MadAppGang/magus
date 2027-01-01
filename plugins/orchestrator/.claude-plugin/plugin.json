@@ -1,6 +1,6 @@
 {
   "name": "orchestrator",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "description": "Runs ticket work as three levels of Claude Code sessions: triage owns tickets and the plan, a manager per ticket works in its own tmux window or herdr tab and worktree, a child per isolated task beside it. A status band lists them; a guard leaves tickets to triage. Needs bun, git, tmux or herdr.",
   "author": {
     "name": "MadAppGang",

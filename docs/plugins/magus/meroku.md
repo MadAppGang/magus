@@ -7,7 +7,7 @@ A command, an agent and skills for meroku projects: create and change env YAMLs,
 
 | | |
 |---|---|
-| Version | `2.6.0` |
+| Version | `2.6.1` |
 | Marketplace | [`magus`](./index.md) |
 | Commands | 0 |
 | Subagents | 1 |

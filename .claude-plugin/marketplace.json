@@ -7,7 +7,7 @@
   },
   "metadata": {
     "description": "Curated collection of Claude Code plugins for modern full-stack development with LLM performance tracking and E2E skill testing",
-    "version": "14.0.0",
+    "version": "14.0.1",
     "pluginRoot": "./plugins"
   },
   "plugins": [
@@ -15,7 +15,7 @@
       "name": "code-search",
       "source": "./plugins/code-search",
       "description": "Read-only code search and investigation behind one stable tool surface. Finds code by meaning or structure, traces callers, callees and blast radius, and dispatches an analyze agent for deep dives. The search engine is named in project settings and is swappable.",
-      "version": "8.10.2",
+      "version": "8.10.3",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -37,6 +37,11 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "8.10.3",
+          "date": "2027-01-01",
+          "summary": "The shared session-start check of required tools is updated. code-search names no minimum\u2026"
+        },
         {
           "version": "8.10.2",
           "date": "2026-12-05",
@@ -68,14 +73,6 @@
             "Changed"
           ],
           "summary": "Setup's remedy for a project with no active profile names magus sync"
-        },
-        {
-          "version": "8.9.0",
-          "date": "2026-11-26",
-          "kinds": [
-            "Changed"
-          ],
-          "summary": "The analyze agent gets every tool of its session, MCP tools included"
         }
       ]
     },
@@ -83,7 +80,7 @@
       "name": "claudish",
       "source": "./plugins/claudish",
       "description": "MCP runtime for external AI models. Proxies OpenRouter, Ollama and LM Studio, runs blind team voting, manages async sessions, and shows the session's runs live above the prompt, with stop and live-screen tabs. Required by code-search, dev, multimodel and designer.",
-      "version": "2.20.0",
+      "version": "2.20.1",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -103,6 +100,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "2.20.1",
+          "date": "2027-01-01",
+          "kinds": [
+            "Fixed"
+          ],
+          "summary": "An outdated claudish is called outdated"
+        },
         {
           "version": "2.20.0",
           "date": "2026-12-30",
@@ -135,14 +140,6 @@
             "Changed"
           ],
           "summary": "The claudish-usage skill says that every team slot runs in the caller's own checkout"
-        },
-        {
-          "version": "2.18.3",
-          "date": "2026-11-26",
-          "kinds": [
-            "Fixed"
-          ],
-          "summary": "A slot that missed the required format is counted as \"wrong format\" in a run's tally, as its\u2026"
         }
       ]
     },
@@ -150,7 +147,7 @@
       "name": "mnemex",
       "source": "./plugins/mnemex",
       "description": "MCP runtime for semantic code search and AST analysis, ranking symbols by PageRank. Optional engine behind the code-search facade, and usable directly for its full tool surface.",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -171,6 +168,11 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "1.2.1",
+          "date": "2027-01-01",
+          "summary": "The shared session-start check of required tools is updated. mnemex names no minimum version,\u2026"
+        },
         {
           "version": "1.2.0",
           "date": "2026-10-20",
@@ -199,14 +201,6 @@
             "Added"
           ],
           "summary": "A missing mnemex binary is named at session start"
-        },
-        {
-          "version": "1.0.3",
-          "date": "2026-09-15",
-          "kinds": [
-            "Changed"
-          ],
-          "summary": "The description names the code-search facade. No behaviour change"
         }
       ]
     },
@@ -214,7 +208,7 @@
       "name": "multimodel",
       "source": "./plugins/multimodel",
       "description": "Multi-model collaboration and orchestration. Runs one task across several AI models under a task type (judge, research, plan, debug, brainstorm, implement, test, collaborate), each with its own result, or delegates it to one model running a full Claude Code session.",
-      "version": "6.5.0",
+      "version": "6.5.1",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -238,6 +232,11 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "6.5.1",
+          "date": "2027-01-01",
+          "summary": "The shared session-start check of required tools is updated. multimodel names no minimum\u2026"
+        },
         {
           "version": "6.5.0",
           "date": "2026-12-30",
@@ -270,14 +269,6 @@
             "Changed"
           ],
           "summary": "The deep-analyst agent gets every tool of its session, MCP tools included"
-        },
-        {
-          "version": "6.3.1",
-          "date": "2026-11-21",
-          "kinds": [
-            "Fixed"
-          ],
-          "summary": "/multimodel:team counts a SHAPE_MISMATCH slot as finished and not usable, beside FAILED and\u2026"
         }
       ]
     },
@@ -285,7 +276,7 @@
       "name": "dev",
       "source": "./plugins/dev",
       "description": "Universal development assistant. Detects the project stack and routes work to specialist agents for architecture, implementation, debugging, review and research, enforcing design-system guardrails on every UI change.",
-      "version": "9.11.0",
+      "version": "9.11.1",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -325,6 +316,11 @@
       "strict": true,
       "releases": [
         {
+          "version": "9.11.1",
+          "date": "2027-01-01",
+          "summary": "The shared session-start check of required tools is updated. dev names no minimum version, so\u2026"
+        },
+        {
           "version": "9.11.0",
           "date": "2026-12-30",
           "kinds": [
@@ -359,14 +355,6 @@
             "Changed"
           ],
           "summary": "The team gate's CLI-session reference names magus sync"
-        },
-        {
-          "version": "9.9.2",
-          "date": "2026-11-29",
-          "kinds": [
-            "Changed"
-          ],
-          "summary": "/dev:audit's UI scope follows designer 1.0.0's review contract"
         }
       ]
     },
@@ -374,7 +362,7 @@
       "name": "go",
       "source": "./plugins/go",
       "description": "Go development toolkit. Ships the go-tui skill for Charm-stack terminal UIs (Bubble Tea, Lip Gloss, Bubbles, ntcharts) with a colour-accurate screenshot workflow, and gopls behind a wrapper that stops it when idle and lets sessions in one worktree share one gopls daemon.",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -395,6 +383,11 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "0.3.1",
+          "date": "2027-01-01",
+          "summary": "The shared session-start check of required tools is updated. go names no minimum version, so\u2026"
+        },
         {
           "version": "0.3.0",
           "date": "2026-11-26",
@@ -420,14 +413,6 @@
             "Changed"
           ],
           "summary": "The README names dev:qa-engineer as the consumer of the tester knowledge base"
-        },
-        {
-          "version": "0.1.3",
-          "date": "2026-09-07",
-          "kinds": [
-            "Fixed"
-          ],
-          "summary": "go-tui's screenshot loop taught tools the terminal plugin no longer has"
         }
       ]
     },
@@ -494,7 +479,7 @@
       "name": "bunjs",
       "source": "./plugins/bunjs",
       "description": "Bun and TypeScript toolkit. A `/bunjs:bun` index routes any task to one of eight task-shaped skills (setup, HTTP, errors, testing, security, production, performance, TUI) with copyable code verified against Bun, plus a TypeScript/JavaScript language server that stops when idle. Only Bun is tested.",
-      "version": "0.6.0",
+      "version": "0.6.1",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -529,6 +514,11 @@
       "strict": true,
       "releases": [
         {
+          "version": "0.6.1",
+          "date": "2027-01-01",
+          "summary": "The shared session-start check of required tools is updated. bunjs names no minimum version, so\u2026"
+        },
+        {
           "version": "0.6.0",
           "date": "2026-11-26",
           "kinds": [
@@ -553,11 +543,6 @@
             "Fixed"
           ],
           "summary": "tui's screenshot Route B named tools the terminal plugin no longer has"
-        },
-        {
-          "version": "0.4.3",
-          "date": "2026-08-29",
-          "summary": "The README's discovery table and the bun index state their measured findings directly instead\u2026"
         }
       ]
     },
@@ -565,7 +550,7 @@
       "name": "setup",
       "source": "./plugins/setup",
       "description": "Project setup jobs in one plugin. Investigates a repository and provisions it \u2014 plugins, tools, framework best-practice references, and a seeded knowledge base \u2014 then installs the adaptive statusline and indexes every skill reachable from the project into browsable markdown.",
-      "version": "1.12.0",
+      "version": "1.12.1",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -585,6 +570,11 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "1.12.1",
+          "date": "2027-01-01",
+          "summary": "The shared session-start check of required tools is updated. setup names no minimum version, so\u2026"
+        },
         {
           "version": "1.12.0",
           "date": "2027-01-01",
@@ -617,14 +607,6 @@
             "Fixed"
           ],
           "summary": "The statusline's worktree chip follows the multiplexer that owns the pane"
-        },
-        {
-          "version": "1.11.0",
-          "date": "2026-11-14",
-          "kinds": [
-            "Removed"
-          ],
-          "summary": "The market skill moved to the magus plugin"
         }
       ]
     },
@@ -735,7 +717,7 @@
       "name": "browser-use",
       "source": "./plugins/browser-use",
       "description": "Full-platform browser automation through its own MCP server: navigation, clicks and typing, live-page JS eval, keyboard and focus, file screenshots, session export and a configurable agent LLM, on local or cloud browsers. Runs Playwright's own Chromium, never your real Chrome. Ships 6 skills.",
-      "version": "2.2.3",
+      "version": "2.2.4",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -757,6 +739,11 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "2.2.4",
+          "date": "2027-01-01",
+          "summary": "With uv on a relative PATH entry, such as .venv/bin, the session start no longer calls\u2026"
+        },
         {
           "version": "2.2.3",
           "date": "2026-11-29",
@@ -790,15 +777,6 @@
             "Added"
           ],
           "summary": "A browser tool call no longer brings the browser window to the front or takes focus from the\u2026"
-        },
-        {
-          "version": "2.1.0",
-          "date": "2026-11-12",
-          "kinds": [
-            "Changed",
-            "Fixed"
-          ],
-          "summary": "The full MCP server starts only when a browser tool is called"
         }
       ]
     },
@@ -806,7 +784,7 @@
       "name": "designer",
       "source": "./plugins/designer",
       "description": "Storybook-first UI design: designer:ui composes screens from shadcn library components with a story per state, designer:verify checks every iteration against one rule table, and designer:review measures a screen against its reference before a live-resolved vision model judges it.",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -829,6 +807,11 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "1.2.2",
+          "date": "2027-01-01",
+          "summary": "The shared session-start check of required tools is updated. designer names no minimum version,\u2026"
+        },
         {
           "version": "1.2.1",
           "date": "2026-12-11",
@@ -861,14 +844,6 @@
             "Removed"
           ],
           "summary": "designer is rebuilt around Storybook and the project's own shadcn library"
-        },
-        {
-          "version": "0.14.0",
-          "date": "2026-11-26",
-          "kinds": [
-            "Changed"
-          ],
-          "summary": "designer:ui and designer:review get every tool of their session, MCP tools included"
         }
       ]
     },
@@ -876,7 +851,7 @@
       "name": "terminal",
       "source": "./plugins/terminal",
       "description": "Slot-addressed terminal control over tmux or herdr. Runs interactive commands, dev servers, test watchers, CI waiters, REPLs and TUI apps in numbered helper slots \u2014 beside the user, in a window of their own, or isolated from view \u2014 that the server places and owns, so an agent never holds a pane id.",
-      "version": "5.10.0",
+      "version": "5.10.1",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -894,6 +869,11 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "5.10.1",
+          "date": "2027-01-01",
+          "summary": "The shared session-start check of required tools is updated. terminal names no minimum version,\u2026"
+        },
         {
           "version": "5.10.0",
           "date": "2026-12-30",
@@ -926,15 +906,6 @@
             "Changed"
           ],
           "summary": "Teaches the tmux-mcp v2.4.0 contract: bare commands, paged output, and borrowing a pane the\u2026"
-        },
-        {
-          "version": "5.8.0",
-          "date": "2026-12-02",
-          "kinds": [
-            "Added",
-            "Changed"
-          ],
-          "summary": "Window slots: a third kind of slot, for long jobs the user wants to look at"
         }
       ]
     },
@@ -942,7 +913,7 @@
       "name": "madbench",
       "source": "./plugins/madbench",
       "description": "Toolkit for madbench, MadAppGang's Go harness for benchmarking agentic coding tools. Carries madbench's own skills with /madbench:madbench as the entry point, checks them against the installed madbench, and runs benches in a visible pane through the madbench:bench agent.",
-      "version": "0.13.8",
+      "version": "0.13.9",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -963,6 +934,15 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "0.13.9",
+          "date": "2027-01-01",
+          "kinds": [
+            "Fixed",
+            "Changed"
+          ],
+          "summary": "An outdated madbench or magmux is called outdated"
+        },
         {
           "version": "0.13.8",
           "date": "2026-12-30",
@@ -994,14 +974,6 @@
             "Fixed"
           ],
           "summary": "The madbench skills are synced to madbench 0.65.1"
-        },
-        {
-          "version": "0.13.4",
-          "date": "2026-12-02",
-          "kinds": [
-            "Fixed"
-          ],
-          "summary": "The madbench skills are synced to madbench 0.64.0"
         }
       ]
     },
@@ -1009,7 +981,7 @@
       "name": "orchestrator",
       "source": "./plugins/orchestrator",
       "description": "Runs ticket work as three levels of Claude Code sessions: triage owns tickets and the plan, a manager per ticket works in its own tmux window or herdr tab and worktree, a child per isolated task beside it. A status band lists them; a guard leaves tickets to triage. Needs bun, git, tmux or herdr.",
-      "version": "0.17.0",
+      "version": "0.17.1",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -1027,6 +999,11 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "0.17.1",
+          "date": "2027-01-01",
+          "summary": "The shared session-start check of required tools is updated. orchestrator names no minimum\u2026"
+        },
         {
           "version": "0.17.0",
           "date": "2026-12-30",
@@ -1064,16 +1041,6 @@
             "Fixed"
           ],
           "summary": "Triage opens a board below itself"
-        },
-        {
-          "version": "0.13.0",
-          "date": "2026-12-29",
-          "kinds": [
-            "Fixed",
-            "Changed",
-            "Added"
-          ],
-          "summary": "A manager opens in your current workspace, and a child in its manager's tab"
         }
       ]
     },
@@ -1081,7 +1048,7 @@
       "name": "meroku",
       "source": "./plugins/meroku",
       "description": "A command, an agent and skills for meroku projects: create and change env YAMLs, plan and deploy with its MCP tools, add AWS infrastructure beside meroku's own, and fix a failed operation. Asks before anything is replaced, deleted or lost. Leaves generic AWS and Terraform to the official plugins.",
-      "version": "2.6.0",
+      "version": "2.6.1",
       "author": {
         "name": "Jack Rudenko",
         "email": "i@madappgang.com",
@@ -1099,6 +1066,14 @@
       ],
       "strict": true,
       "releases": [
+        {
+          "version": "2.6.1",
+          "date": "2027-01-01",
+          "kinds": [
+            "Fixed"
+          ],
+          "summary": "An outdated meroku is called outdated"
+        },
         {
           "version": "2.6.0",
           "date": "2027-01-01",
@@ -1135,14 +1110,6 @@
             "Changed"
           ],
           "summary": "The skills cover meroku 6.5.0's HMAC keys"
-        },
-        {
-          "version": "2.2.1",
-          "date": "2026-11-16",
-          "kinds": [
-            "Fixed"
-          ],
-          "summary": "The vault references name EVENT_DLQ_URL among the variables a vault secret cannot become on an\u2026"
         }
       ]
     },

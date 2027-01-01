@@ -4,6 +4,95 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [madbench 0.13.9] - 2027-01-01
+
+### Fixed
+
+- **An outdated madbench or magmux is called outdated.** The session start said that the plugin
+  "will fail until these are installed", also when the tool was installed and only old. It now
+  gives the version found and the version needed, and says that the tool still runs but that
+  features which need the newer version can be missing.
+- **`brew upgrade` is suggested only for a copy that Homebrew installed.** For any other copy the
+  notice names the file that runs and the release page, or says to upgrade it the way it was
+  installed. `magus doctor --fix` follows the same rule from the next magus release on.
+- **A tool found through a relative PATH entry**, such as `node_modules/.bin`, is no longer called
+  missing.
+- **The oldest magmux the plugin asks for is 0.20.9**, not 0.20.10. That is the version a madbench
+  user needs.
+- **The release installs move to madbench v0.67.3 and magmux v0.20.11**, for hosts without Homebrew.
+  Their checksums match each release's `checksums.txt` and the digests GitHub reports.
+
+### Changed
+
+- **The madbench skills are synced to madbench 0.67.3.** They now say how a slash command ends its
+  turn: an unknown one on its `Unknown command` line, one that only prints on its output, and one
+  that opens a panel, such as `/cost`, as an error. They also give 0.20.9 as the magmux version to run.
+
+---
+
+## [claudish 2.20.1] - 2027-01-01
+
+### Fixed
+
+- **An outdated claudish is called outdated.** The session start said that the plugin "will fail
+  until these are installed", also when claudish was installed and only old. It now gives the
+  version found and the version needed, and says that claudish still runs.
+- **The suggested upgrade is one that takes effect.** `brew upgrade` is suggested only for
+  Homebrew's own copy, and `bun add -g` or the release install only where the new copy comes first
+  on PATH, also when `BUN_INSTALL` or `XDG_CACHE_HOME` moves Bun's folder. In any other case the
+  notice names the file that runs. A shim of asdf, pnpm, mise or volta is never to be overwritten.
+  `magus doctor --fix` follows the same rule from the next magus release on.
+- **A claudish found through a relative PATH entry**, such as `node_modules/.bin`, is no longer called
+  missing.
+
+---
+
+## [meroku 2.6.1] - 2027-01-01
+
+### Fixed
+
+- **An outdated meroku is called outdated.** The session start said that the plugin "will fail until
+  these are installed", also when meroku was installed and only older than 6.18.0. It now gives the
+  version found and the version needed, and says that meroku still runs but that features which need
+  the newer version can be missing. The plugin's MCP server is one of them.
+- **`brew upgrade` is suggested only for a copy that Homebrew installed.** For any other copy the
+  notice names the file that runs and says to upgrade it the way it was installed. An outdated
+  meroku no longer leads to "Homebrew is missing": that line is for a meroku that is not installed.
+  A copy that is left from a removed Homebrew is called that.
+- **A meroku found through a relative PATH entry**, such as `node_modules/.bin`, is no longer called
+  missing.
+
+---
+
+## [Marketplace 14.0.1] - 2027-01-01
+
+### Changed
+
+- **`browser-use` v2.2.4**: with `uv` on a relative PATH entry, such as `.venv/bin`, the session start no
+  longer calls browser-use's Python environment and Chromium missing when they are installed.
+- **`bunjs` v0.6.1**: the shared session-start check of required tools is updated. bunjs names no
+  minimum version, so its notices stay the same.
+- **`code-search` v8.10.3**: the shared session-start check of required tools is updated. code-search names no
+  minimum version, so its notices stay the same.
+- **`designer` v1.2.2**: the shared session-start check of required tools is updated. designer names no
+  minimum version, so its notices stay the same.
+- **`dev` v9.11.1**: the shared session-start check of required tools is updated. dev names no
+  minimum version, so its notices stay the same.
+- **`go` v0.3.1**: the shared session-start check of required tools is updated. go names no
+  minimum version, so its notices stay the same.
+- **`mnemex` v1.2.1**: the shared session-start check of required tools is updated. mnemex names no
+  minimum version, so its notices stay the same.
+- **`multimodel` v6.5.1**: the shared session-start check of required tools is updated. multimodel names no
+  minimum version, so its notices stay the same.
+- **`orchestrator` v0.17.1**: the shared session-start check of required tools is updated. orchestrator names no
+  minimum version, so its notices stay the same.
+- **`setup` v1.12.1**: the shared session-start check of required tools is updated. setup names no
+  minimum version, so its notices stay the same.
+- **`terminal` v5.10.1**: the shared session-start check of required tools is updated. terminal names no
+  minimum version, so its notices stay the same.
+
+---
+
 ## [meroku 2.6.0] - 2027-01-01
 
 ### Added

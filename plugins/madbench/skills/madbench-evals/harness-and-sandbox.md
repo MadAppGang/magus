@@ -244,8 +244,8 @@ and pastes a Scenario's `image:` into turn 1 by its file path. A turn written as
 parts (`- type:` · `- paste:` · `- image:`, `clipboard: true`) pastes on purpose. An
 unrequested `<pasted_content>` ends the run as ERROR (madbench docs: *The Harness*, "A turn written as
 parts"). Interactive runs need magmux ≥ 0.20.4, which types each prompt only as fast as the
-agent's input box takes it; preflight refuses an older one. Run 0.20.10 or later: older builds can
-fail to deliver the first prompt, or one of several lines, and can hang on macOS. A typed part after a `paste:` in the
+agent's input box takes it; preflight refuses an older one. Run 0.20.9 or later: older builds can
+fail to deliver the first prompt, or one of several lines. A typed part after a `paste:` in the
 same turn is refused as not delivered.
 
 **An interactive agent can stop and ask** (`AskUserQuestion`). The **Driver** answers it:
@@ -288,6 +288,21 @@ conversation rather than a batch. One send, one turn, one entry in `Session.Turn
 This is the only way `Session.Turns` is ever longer than one entry. **`follow_ups` with
 `interactive: false` is rejected at load**: a `--print` run is a single pipe with no way back
 in, and grading a shorter conversation than the bench declared is worse than refusing to run.
+
+A prompt or follow-up that is a slash command Claude Code does not have (a typo, a plugin
+command or a skill that did not load) starts no turn. Claude Code prints
+`Unknown command: /x`, and the turn ends on that line, about 8 s after it was typed, at zero
+cost. The line is the Session's output,
+so `contains: "Unknown command"` passes when the command is missing; a Check that the command
+was registered asks for its absence. Under
+`interactive: false` the same prompt goes to the model instead, which answers in its own words,
+so that Check fails there (madbench docs: *Harness*, "A slash command as a follow-up").
+A command that only prints, such as `/context`, ends its turn on its output the same way, and a
+command that fails with an error line ends on that line; a command that prints and goes on to the
+model (`/goal` with a condition, `/init`), a custom `/command` or a skill waits for the model's
+answer. A command that opens a panel and waits for a key (`/cost`, `/status`, `/help`, `/model`)
+errors the Session about 11 s after it was typed, naming the command; nothing after it is typed,
+so never put one in `prompt:` or `follow_ups:`.
 
 ### Permission mode means different things on the two paths
 

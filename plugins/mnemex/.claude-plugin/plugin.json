@@ -1,6 +1,6 @@
 {
   "name": "mnemex",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "MCP runtime for semantic code search and AST analysis, ranking symbols by PageRank. Optional engine behind the code-search facade, and usable directly for its full tool surface.",
   "author": {
     "name": "Jack Rudenko",

@@ -74,7 +74,7 @@ A conclusion drawn from source you did not build is a conclusion about a differe
 | `param "x" is null — give it a value or remove the declaration` | a `params:` default is YAML null, or a caller sent null |
 | `--param x= and null are not allowed` | CLI param without a value. Note `--param flag=on` stays the STRING `"on"` |
 | claude-code: binary not found | `claude` not on PATH — checked at run and in preflight, never at load |
-| magmux not found | some Scenario is interactive (**the default**) and magmux ≥ 0.8.0 is not on PATH. Set `harness.magmux_binary`, `$MADBENCH_MAGMUX`, or declare `interactive: false` |
+| magmux not found | some Scenario is interactive (**the default**) and magmux ≥ 0.20.4 is not on PATH. Set `harness.magmux_binary`, `$MADBENCH_MAGMUX`, or declare `interactive: false` |
 | `claude CLI failed: exit status 1: <API message> (api_error_status NNN)` | the CLI's real API/auth error, surfaced from its stream-json stdout. "belongs to a disabled organization" = the key's org is disabled; billing, not madbench. A fast fail (~2s) is auth, not a model problem |
 | a Scenario ERRORs naming a thread and when it spawned | a subagent was still running when the settle window timed out. The Session is an incomplete capture, so it does not grade |
 

@@ -2,7 +2,7 @@
 // Pure: no import, no IO.
 
 /** The version of the plugin this module belongs to: the `version` of its plugin.json. */
-export const PLUGIN_VERSION = '0.17.0'
+export const PLUGIN_VERSION = '0.17.1'
 /** The note of the newest installed version is read again after this long. */
 export const VERSION_CHECK_MS = 30_000
 
