@@ -398,7 +398,7 @@ sandbox:
   image: node:22             # container only; XOR dockerfile
   dockerfile: ./Dockerfile   # container only
   network: none              # container only
-  user: root                 # container, Linux only
+  user: root                 # container only; ownership sweep at cleanup on Linux
   env: {CI: "1"}             # literal values — never secrets
   share:
     env: [GITHUB_TOKEN]           # forwarded BY NAME from resolved settings
@@ -413,6 +413,9 @@ At level `container` a `to:` on, above or inside a path root trusts (the one lis
 madbench docs: *Sandbox levels*, *The paths root trusts*) is refused, whatever the `access:` — as
 written, before the container is created, and where it lands through the image's symlinks,
 before the agent starts. Share tools under `/usr/local/bin` or `/opt` instead.
+
+`user: root` runs the container's processes as root, on every OS: for a command madbench starts in the container that must run as root (an `in_sandbox` Check or a provision command that needs root), or an image whose `setpriv` cannot take `--reuid`. On Linux its
+files in the workspace stay root's until the ownership sweep at cleanup. Claude Code refuses `--dangerously-skip-permissions` and `--permission-mode bypassPermissions` as root (measured on CLI 2.1.282), so a claude-code bench that uses either must not set `user: root`.
 
 Levels and what each protects: `harness-and-sandbox.md` §4.
 

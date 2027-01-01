@@ -4,6 +4,20 @@
 > The complete history across every plugin and channel lives in `CHANGELOG.md` at
 > [MadAppGang/magus-src](https://github.com/MadAppGang/magus-src).
 
+## [madbench 0.13.10] - 2027-01-01
+
+### Fixed
+
+- **The madbench skills are synced to madbench 0.67.4.** They now say what `user: root` does in a
+  container bench, when to use it, and that Claude Code refuses to skip permissions as root. They
+  name `cksum` among the programs a container image needs. They also say that a share on, above or
+  inside `~/.claude`, `~/.claude.json` or `~/.madbench-interactive` is refused unless it is
+  `access: copy`.
+- **The release install moves to madbench v0.67.4**, for hosts without Homebrew. Its checksums match
+  the release's `checksums.txt` and the digests GitHub reports.
+
+---
+
 ## [madbench 0.13.9] - 2027-01-01
 
 ### Fixed

@@ -482,7 +482,7 @@ scenarios:
       #   dockerfile: ./Dockerfile  # a recipe madbench builds and reuses
       dockerfile: ./Dockerfile
       network: none          # container only
-      user: root             # container, Linux only; enables a cleanup ownership sweep
+      user: root             # container only; on Linux it also arms an ownership sweep at cleanup
       share:
         env: [GITHUB_TOKEN]          # forwarded BY NAME from your resolved settings
         secret_env: [MY_VENDOR_KEY]  # forwarded AND redacted from the captured Session
@@ -682,6 +682,10 @@ that names a path glibc loads code or data from (`LD_PRELOAD`, `LD_LIBRARY_PATH`
 of them, and restores them for the container's user. A variable off that list reaches root as
 the image set it: `TZ`, which can name the zone file glibc reads, and musl's `MUSL_LOCPATH`.
 
+`user: root` runs the container's processes as root, on every OS. It is for a command madbench starts in the container that must run as root (an `in_sandbox` Check or a provision command that needs root), or an image whose `setpriv` cannot take `--reuid`. On Linux
+what it writes in the workspace stays root's until the ownership sweep at cleanup. Claude Code refuses `--dangerously-skip-permissions` and `--permission-mode bypassPermissions` as root (measured on CLI 2.1.282), so a claude-code bench that uses either must not set `user: root`;
+the same refusal is why the image must not run as root.
+
 The paths root trusts are one list, written out once: madbench docs: *Sandbox levels*, *The paths
 root trusts* (the PATH directories above, the loader's library directories and files,
 `/run/madbench-exec`, `/proc/self/status`). Two rules hold them:
@@ -710,7 +714,7 @@ root trusts* (the PATH directories above, the loader's library directories and f
   `/dev/null`, or a longer chain of links ending there, gets no exception. A symlink's
   target's own parent directories are not checked.
 
-The image also needs `od` and `tr`; `find`, `stat` and `readlink` unless its user is root;
+The image also needs `od`, `tr` and `cksum`; `find`, `stat` and `readlink` unless its user is root;
 and `readlink` when the bench declares `share.paths`. The container user's uid, gid and groups are read from
 `/proc/self/status` when the sandbox is made, in an exec of that user's with those load-path
 variables set empty, through `od` and `tr` looked up in `/usr/sbin:/usr/bin:/sbin:/bin` and never
@@ -718,6 +722,11 @@ in that user's PATH; an image without them there is refused with a message namin
 PATH and load-path variables given back to that user come from a second, ordinary exec, and
 reach only that user's own commands. madbench reads a command's stdout only, so a shell that
 warns on stderr as it starts does not change the reading.
+
+A share on, above or inside `~/.claude`, `~/.claude.json` or `~/.madbench-interactive` is refused
+here too, unless it is `access: copy`. The copy is mounted over the path, so the agent sees the copy
+and not the file madbench writes: a copy of `~/.claude.json` must itself hold what madbench would
+have written there (the list is in madbench docs: *Sandbox levels*).
 
 ---
 
